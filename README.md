@@ -12,7 +12,7 @@ See [the production launch gates](docs/production-launch.md) for completed contr
 
 The most recent review of the available branches and drafts is in the [repository audit](docs/repository-audit.md).
 
-The current isolated Cloudflare Preview and its deployment procedure are documented in [docs/deployment.md](docs/deployment.md). The current API surface and its limits are documented in [docs/api.md](docs/api.md).
+The current isolated Cloudflare Preview and its deployment procedure are documented in [docs/deployment.md](docs/deployment.md). The current API surface and its limits are documented in [docs/api.md](docs/api.md). Invite-only pilot setup requirements are in [docs/pilot-readiness.md](docs/pilot-readiness.md).
 
 ## Local development
 
