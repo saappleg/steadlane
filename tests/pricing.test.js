@@ -4,7 +4,7 @@ import {
   calculateFare,
   calculateFareBreakdown,
   DEFAULT_RATES,
-} from "../src/pricing.js";
+} from "../public/src/pricing.js";
 
 test("distance and duration are priced with the documented rates", () => {
   assert.equal(calculateFare({ distanceMiles: 10, durationMinutes: 20 }), 28);
