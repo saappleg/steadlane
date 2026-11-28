@@ -4,7 +4,7 @@ Reviewed on 2026-11-28 against the public GitHub repository and available branch
 
 ## Current branch and main
 
-`main` contains a static passenger fare preview, Node pricing tests, a basic test workflow, and a manual Cloudflare deploy workflow. Before this change, the Worker/D1 booking foundation was only in PR #3. The current workspace branch adds that foundation locally with improved request bounds, hashed idempotency, rate limits, static asset isolation, Worker tests, and a disabled booking flag. This work has not been deployed.
+`main` contains a static passenger fare preview, Node pricing tests, a basic test workflow, and a manual Cloudflare deploy workflow. Before this change, the Worker/D1 booking foundation was only in PR #3. The current workspace branch adds that foundation with improved request bounds, hashed idempotency, rate limits, static asset isolation, Worker tests, and a disabled booking flag. It is deployed as a separate `steadlane-preview` Worker; the existing `steadlane` Worker was not changed.
 
 ## Pull requests
 

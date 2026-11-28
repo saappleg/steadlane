@@ -12,13 +12,15 @@ See [the production launch gates](docs/production-launch.md) for completed contr
 
 The most recent review of the available branches and drafts is in the [repository audit](docs/repository-audit.md).
 
+The current isolated Cloudflare Preview and its deployment procedure are documented in [docs/deployment.md](docs/deployment.md). The current API surface and its limits are documented in [docs/api.md](docs/api.md).
+
 ## Local development
 
 Requirements: Node.js 20 or later and npm. Install the pinned dependencies with `npm ci`, then run the test suite with `npm test`.
 
 The passenger UI is static content under `public/`. Worker API source is under `worker/`; D1 schema migrations are under `migrations/`. Wrangler deploys only `public/` as assets, so repository documentation, tests, and configuration are not published as website files.
 
-The Wrangler config contains a placeholder D1 ID for local development. Create or configure a local D1 database before using `wrangler dev`; do not deploy the placeholder to a Cloudflare account. No API credentials are needed for the UI preview. Routing credentials, when a provider has been selected, belong in local Wrangler secrets or Cloudflare secrets and must never be committed.
+The Wrangler config targets the isolated `steadlane-preview` Worker and D1 database; it does not define a production environment. Local development uses a local D1 database. Run `npm run migrate:local` before `npm run dev`. No API credentials are needed for the UI preview. Routing credentials, when a provider has been selected, belong in local Wrangler secrets or Cloudflare secrets and must never be committed.
 
 Booking is disabled in `wrangler.jsonc`. Keep `BOOKING_ENABLED` false or unset in all environments until authentication, authorization, provider verification, availability/conflict handling, and the production gates are complete. Do not enter actual customer information in development.
 
