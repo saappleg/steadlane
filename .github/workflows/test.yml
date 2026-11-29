@@ -1,17 +1,35 @@
 name: Test
+
 on:
   push:
   pull_request:
+
+permissions:
+  contents: read
+
 jobs:
   test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
         with:
           node-version: '22'
           cache: npm
-      - run: npm ci
-      - run: npm test
-      - run: npm audit --audit-level=high
-      - run: npx wrangler deploy --dry-run
+
+      - name: Install locked dependencies
+        run: npm ci
+
+      - name: Build allowlisted public assets
+        run: npm run build
+
+      - name: Verify Workers deployment bundle
+        run: npx wrangler deploy --dry-run
+
+      - name: Run tests
+        run: npm test
+      - name: Audit production dependency tree
+        run: npm audit --audit-level=high

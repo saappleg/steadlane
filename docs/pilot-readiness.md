@@ -2,17 +2,17 @@
 
 ## Current state
 
-The isolated D1 preview at https://steadlane-preview.sapplegater.workers.dev serves the passenger fare preview. Ride API routes return `503`; no customer can submit a ride through this deployment.
+The current source and Preview deployment include the Supabase-backed passenger/driver beta. It has account UI, address and route flows, ride requests, scheduled recurring rides, driver availability/decisions, and a test-only Checkout path. The Preview URL is https://steadlane-preview.sapplegater.workers.dev. Public config/rates work, ride creation returns `503` because `BOOKING_ENABLED=false`, and address lookup returns `503` until the Geoapify secret is configured.
 
-The more complete PR #2 beta is at https://codex-steadlane-working-beta-steadlane.sapplegater.workers.dev. Its app and public configuration endpoints respond, but this audit did not complete sign-up, authenticated quoting, booking, driver acceptance, or email delivery. Do not invite passengers or drivers to rely on it until the steps below are complete.
+The Preview origin is new and must be added to Supabase Auth's redirect allowlist. This audit has not completed real sign-up, email verification, booking, driver acceptance, or payment flows. Do not invite external users until the setup and checks below pass.
 
-## Required owner setup for the existing beta
+## Required setup for an invite-only pilot
 
-1. In the Supabase beta project, configure custom SMTP and confirm email verification and password recovery work. Keep email confirmation enabled.
-2. In Cloudflare, add the Supabase server secret as `SUPABASE_SECRET_KEY` to the beta Preview Worker. Add a newly rotated `GEOAPIFY_API_KEY` there as well. Enter both in Cloudflare’s dashboard; do not send them in chat or commit them. The current `steadlane` Worker and the new D1 preview have no Worker secrets configured.
-3. Add the exact beta Preview origin to Supabase Auth’s allowed redirect URLs. Verify sign-up, email confirmation, sign-in, recovery, and sign-out on that origin.
-4. Review and apply the existing recurring-booking retry migration and the new driver overlap migration in the Supabase beta database. The overlap migration aborts if it finds existing overlapping assigned rides. Verify no overlap remains before enabling driver acceptance.
-5. Keep Stripe payments disabled during the invite pilot. If test Checkout is later needed, configure only rotated test-mode API and webhook secrets and test signed webhooks/refunds before use.
-6. Before accepting real paid passengers, confirm permits, commercial passenger insurance, vehicle rental terms, service-area requirements, approved prices, cancellation/refund policy, privacy/terms, and owner launch approval.
+1. In Cloudflare Preview secrets, set `SUPABASE_SECRET_KEY` and a rotated `GEOAPIFY_API_KEY`. Enter values directly in Cloudflare; do not put secrets in this repository or chat.
+2. In Supabase Auth, configure custom SMTP, keep email confirmation enabled, and allow the exact Preview origin for confirmation and recovery redirects.
+3. Review the existing beta database before applying pending migrations. The repo notes that recurring idempotency migration `20261117090155_fix_recurring_booking_idempotency_window.sql` is pending. Apply `20261128190000_prevent_driver_overlapping_bookings.sql` too; it aborts when existing assigned rides overlap. Apply `20261129000100_ride_lifecycle.sql` before deploying its status API. Confirm all three migrations succeeded.
+4. Verify sign-up, confirmation, sign-in, password recovery, sign-out, guest quote, signed-in quote persistence, booking creation, booking retry, passenger history, cancellation, driver availability, competing driver acceptance, and scheduled rides using synthetic accounts.
+5. Keep Stripe payments disabled during the first invite-only pilot. If test Checkout is needed, use only test-mode credentials, signature-verified webhook delivery, and test refunds.
+6. For real passenger operations, the owner must confirm applicable permits, independent commercial passenger insurance, vehicle rental terms, service area, approved pricing, cancellation/refund policies, and support procedures.
 
-No authentication or payment secret should be pasted into this chat. Once setup is complete, report which steps were completed and I can run the end-to-end verification against the beta Preview. Production operations remain gated on the legal, insurance, and business checks above.
+Do not paste credentials into chat. When the setup is complete, report that it is ready for end-to-end verification. Production paid rides remain off until the legal, insurance, payment, and owner-approval gates are satisfied.

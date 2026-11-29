@@ -1,6 +1,6 @@
 -- Serialize assignments per driver and reject overlapping accepted ride windows.
 -- Apply this only to the PR #2 Supabase beta database after reviewing its current
--- state. It does not modify the D1 preview created by this workspace.
+-- state. It does not modify the unused D1 database created during initial setup.
 
 do $migration$
 begin

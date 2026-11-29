@@ -1,43 +1,39 @@
 # Production launch gates
 
-Steadlane is a development preview. It is not ready to accept real passengers or payments. The Worker returns `503` for every API route unless `BOOKING_ENABLED=true`; keep that value unset in preview and production until every gate below is satisfied and the owner approves launch.
+Steadlane is an invite-oriented beta, not an approved commercial transportation service. Keep payments disabled and production traffic off until the owner has verified every gate below.
 
-## Foundation implemented
+## Existing beta capabilities
 
-- Worker API paths are separated from the static asset handler. Wrangler serves only `public/`, never the repository root.
-- Quote prices are recalculated by the Worker from a route provider response; browser-supplied distance and fare values are not accepted by the API.
-- API requests have an 8 KiB body limit, exact same-origin check, HTTPS-only configured routing URL, redirect rejection, response bounds, and generic client errors.
-- D1 stores quote snapshots and unique quote consumption. Hashed idempotency keys make safe retries return the first result; reusing a key for a different payload returns `409`.
-- D1 enforces per-IP, per-minute request limits (10 quote attempts and 5 booking attempts) and stores only a hash of the edge-provided IP address.
-- Booking requests remain `requested`; this API never reports driver acceptance.
+- Passenger email/password sign-up, sign-in, recovery, profile, and ride history.
+- Geoapify address search, canonical location checks, route estimates, map tiles, and server-calculated provisional fares.
+- Single and weekly recurring ride requests with idempotency.
+- Invite-only driver role, weekly availability, and accept/decline decisions.
+- Driver ride-status transitions are implemented in the Worker and a new Supabase migration; they are not deployable until that migration is applied and integration-tested.
+- Optional hosted Stripe test Checkout with signature-verified webhooks.
+- Service-worker app shell; authenticated API responses are not cached.
 
-These controls do not replace identity or ownership checks. The booking endpoint currently accepts a name and contact value without a verified account. Do not set `BOOKING_ENABLED=true` until customer and driver authentication, authorization, privacy controls, and operational workflows are implemented and verified.
+## Code and staging gates
 
-## Required before staging booking tests
+- Configure Supabase server and Geoapify secrets in Cloudflare Preview, custom SMTP in Supabase, and the exact Preview redirect origin.
+- Apply and verify the recurring idempotency and driver-overlap migrations. The overlap migration serializes assignments and rejects overlapping trip windows.
+- Test a competing acceptance race for the same driver, expired quotes, duplicate requests, schedule conflicts, customer isolation, role boundaries, and webhook retry behavior against staging.
+- Verify mobile install/update, keyboard and safe-area behavior, offline recovery, accessibility, and no sensitive data in caches or logs.
+- Add monitoring, alerts, backups, restore and rollback exercises, retention cleanup, account export/deletion, support, and incident procedures.
 
-1. Create isolated preview and production D1 databases. Replace the local placeholder binding in `wrangler.jsonc`; add environment-specific IDs and secrets through Cloudflare, never source control.
-2. Implement a routing adapter with a verified provider, canonical geocoding, service-area checks, configured timeouts, and validated provider response. `ROUTING_URL` must be a trusted HTTPS endpoint and `ROUTING_TOKEN` a Cloudflare secret. Compare Mapbox and alternatives for current commercial terms, route quality, and projected volume before selecting a provider.
-3. Integrate verified customer and driver identity. Scope reads and writes by authenticated subject, add driver assignment authorization, and prevent customer contact or trip data from being exposed to other users.
-4. Add booking availability and a transactional assignment state machine, including scheduled rides and driver conflict prevention. Requested is not accepted; confirmation must follow a successful assignment.
-5. Add migrations for users/roles, drivers, vehicles, availability, service areas, stops, ride events, payments, notifications, ratings, expenses, audit events, and business settings as those features are implemented.
-6. Add abuse controls appropriate to public traffic (including Turnstile or equivalent), operational monitoring, alerting, retention cleanup, account deletion/export, and recovery procedures. Current D1 limits are a basic per-IP safeguard, not bot protection.
-7. Run local Worker/D1 integration tests for migrations, rate limits, origin rejection, body limits, provider errors, duplicate requests, quote expiry, and concurrent quote consumption. Then run equivalent staging tests.
+## Owner and regulatory gates
 
-## Required before real customer launch
+- Verify the vehicle rental agreement and commercial insurance explicitly allow independent paid passenger transport outside Uber and Lyft.
+- Confirm applicable licensing, permits, taxes, and operating requirements for Ohio and any Kentucky/Indiana service areas.
+- Approve fare rates and all customer-facing fees, cancellation/refund rules, accessibility commitments, and driver/customer conduct policies.
+- Publish reviewed terms, privacy, cancellation/refund, accessibility, service-area, and contact pages.
+- Verify payment merchant ownership, test authorization/capture/refund flows, signed webhooks, reconciliation, and support. Do not enable live Stripe keys until those checks pass.
+- Conduct controlled pilot rides and obtain explicit owner approval before real customer service.
 
-- Owner-approved pricing, cancellation, refund, tax, waiting, toll, airport, and accessibility policies.
-- Verified merchant account and test-mode authorization/capture/refund/webhook flows; no raw card data in Steadlane.
-- Verified permits and commercial insurance for independent paid passenger service in each operating jurisdiction, including the vehicle rental agreement.
-- Published, reviewed terms, privacy, cancellation/refund, accessibility, conduct, service area, and support information.
-- Customer and driver applications, notifications, receipts, support and incident handling tested on supported devices.
-- Backup/restore and rollback procedure exercised; security, accessibility, and end-to-end review completed.
-- Explicit owner approval after a controlled pilot. Production bookings and payments remain off until then.
+## Known product gaps
 
-## Known limitations
-
-- Authentication, customer verification and account controls are not implemented.
-- Routing has no selected or verified provider adapter; configuring arbitrary endpoint variables is not sufficient for launch.
-- Bookings have no customer read/cancel API, driver dashboard, assignment, schedule conflict checks, or status state machine.
-- Payment, notifications, location tracking, admin tools, PWA install support, and legal policy pages are not implemented.
-- Pricing rates are illustrative defaults and have not been approved for commercial use.
-- No database backup, retention, monitoring, or production rollback is configured.
+- Driver acceptance needs the new overlap migration applied and verified in the actual Supabase database.
+- Live driver tracking, secure trip sharing, and automated post-acceptance cancellation/refund remain incomplete. The ride lifecycle API exists in source but still requires its database migration and live integration tests.
+- Driver profitability, vehicle/expense accounting, administrator operations, web push, and full notification delivery are incomplete.
+- Fare rates are provisional; stops are unbookable while stop pricing is unset.
+- Stripe is test-only and disabled in the current Preview. Production payments are not authorized.
+- The D1 scaffold is not the active beta database; Supabase is currently the booking and auth system.

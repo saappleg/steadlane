@@ -1,7 +1,13 @@
-node_modules/
-.wrangler/
-.dev.vars
-.env*
+# Local account credentials and development settings
+.env
+.env.*
 !.env.example
-dist/
-coverage/
+.dev.vars
+.dev.vars.*
+!.dev.vars.example
+
+# Local tooling state
+.wrangler/
+.supabase/
+node_modules/
+public/

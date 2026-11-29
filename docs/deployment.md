@@ -1,35 +1,38 @@
 # Preview deployment
 
-## Current preview
+## Preview target
 
 - Worker: `steadlane-preview`
 - URL: https://steadlane-preview.sapplegater.workers.dev
-- D1: `steadlane-preview` (isolated, initialized with migration `0001_bookings.sql`)
-- Booking: disabled (`BOOKING_ENABLED=false`)
-- Production Worker `steadlane`: unchanged
+- Auth and booking database: the existing Supabase beta project configured in `wrangler.jsonc`
+- Payments: disabled (`STRIPE_PAYMENTS_ENABLED=false`)
+- Existing production Worker `steadlane`: unchanged
 
-The preview is public and currently serves only the illustrative passenger fare UI. Its API returns `503` by design. Do not invite customers to schedule rides through it yet.
+The Preview Worker uses public Supabase configuration from Wrangler vars. Set `SUPABASE_SECRET_KEY` and `GEOAPIFY_API_KEY` as Cloudflare Worker secrets in the dashboard. Never put their values in the repository or chat. Add `https://steadlane-preview.sapplegater.workers.dev/**` to Supabase Auth's allowed redirect URLs and set the Site URL to the Preview origin before testing email confirmation or password recovery. Verify SMTP delivery before inviting passengers.
+
+Wrangler serves only the generated `public/` directory. `npm run build` copies the allowlisted browser files there; do not change the assets directory back to the repository root.
 
 ## Local checks
 
 ```sh
 npm ci
 npm test
-npm run migrate:local
 npm run dev
 ```
 
-`npx wrangler deploy --dry-run` checks the Worker bundle and public asset directory without publishing.
+For signed-in route and booking tests, provide the required secrets through an ignored `.dev.vars` file. Do not use real customer information. Run `npx wrangler deploy --dry-run` to validate the Worker bundle and asset allowlist before publishing.
 
-## Deploy this preview
+## Deploy Preview
 
-The repository Wrangler config is deliberately named `steadlane-preview` and points only to the preview D1 database. After tests and a dry run pass:
+The root Wrangler config is explicitly named `steadlane-preview`; it does not define a production deployment. After applying the current Supabase migrations to the beta database and passing tests:
 
 ```sh
-npx wrangler d1 migrations apply DB --remote
+npx wrangler deploy --dry-run
 npx wrangler deploy
 ```
 
-Do not change `BOOKING_ENABLED` to true. Do not change the Worker name to `steadlane` or deploy this config as production. A future production environment needs its own database, configuration, secrets, monitoring, and explicit owner launch approval.
+The current GitHub Actions deploy workflow is manual and deploys this isolated Preview Worker from `main`. Production deployment needs a separate config, environment-scoped secrets, approval controls, and explicit owner launch authorization.
 
-Wrangler OAuth credentials are stored outside the repository. Never commit them or put API tokens in project files. For GitHub Actions, use environment-scoped secrets and an approval-gated deployment workflow; the current workflow is a manual preview deployment and checks the Worker bundle first.
+## Supabase migrations
+
+The PR #2 beta documentation reports the initial booking and payment migrations were applied manually in its staging Supabase project. It also reports the recurring-idempotency follow-up migration was not applied. The new driver-overlap migration is also pending. Review the database state first, then apply the pending SQL in Supabase's SQL Editor or establish the CLI migration baseline before using `supabase db push`. Never blindly replay the initial migrations against an initialized project.
