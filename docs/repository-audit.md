@@ -1,12 +1,12 @@
 # Repository and pull request audit
 
-Reviewed 2026-11-28 against the public repository, available branches, draft PRs, and public Preview endpoints.
+Reviewed 2026-11-28 against the public repository, available branches, draft PRs, and public Worker endpoints. Production deployment status updated 2026-11-29.
 
 ## Current workspace
 
 The workspace now contains the more complete PR #2 passenger/driver beta as the active app. It uses Cloudflare Workers, Supabase Auth/Postgres, Geoapify, and disabled test-only Stripe. This stack was selected for the invite-only pilot because managed identity and database RLS plus implemented booking/scheduling flows are substantially closer to usable than the unauthenticated D1 scaffold. The D1 scaffold and its empty database are not active.
 
-The beta source has been deployed under the separate name `steadlane-preview`; the existing `steadlane` Worker was left unchanged. The new Preview config exposes no server secrets, keeps ride requests and payments disabled, and needs a Supabase redirect allowlist entry plus provider secrets before full testing.
+The app is deployed to both `steadlane-preview` and the production Worker `steadlane`, using the production Supabase project. The production Geoapify secret is configured and verified with live autocomplete and a guest route quote. Ride requests, lifecycle transitions, and payments remain off. The production Worker still lacks `SUPABASE_SECRET_KEY`; production Supabase Auth redirects, email delivery, database migrations, and signed-in flows remain unverified.
 
 ## Pull requests
 

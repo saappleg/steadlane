@@ -4,7 +4,7 @@ Steadlane is an invite-oriented passenger and driver ride-request beta for the G
 
 ## Current launch state
 
-The isolated Preview Worker is [steadlane-preview.sapplegater.workers.dev](https://steadlane-preview.sapplegater.workers.dev). The integrated passenger/driver beta is deployed there. Ride requests and payments remain disabled. Address routing needs a Cloudflare Geoapify secret; sign-in needs the new Preview origin allowlisted in Supabase. Complete those setup steps and verify email delivery before external invitations. The preview is not approved for real paid passenger operations.
+The current passenger/driver app is deployed to the production Worker at [steadlane.sapplegater.workers.dev](https://steadlane.sapplegater.workers.dev), using the production Supabase project. Production address autocomplete and a guest Cincinnati route quote have been verified. Ride requests, ride lifecycle updates, and payments remain disabled. The Worker still needs `SUPABASE_SECRET_KEY`; Supabase production redirect and email delivery settings, database migrations, and end-to-end signed-in flows are unverified. This is not ready for customer bookings or paid rides.
 
 The active pilot uses Supabase because the existing implementation already provides managed accounts, row-level access controls, booking transactions and scheduling; the D1 branch was only an unauthenticated scaffold. A D1 database created during initial setup is currently unused. See [the repository audit](docs/repository-audit.md) for that decision and the open PR review.
 
@@ -38,7 +38,7 @@ The local Worker needs the public Supabase URL and publishable key, plus server 
 
 ## Hosting and secrets
 
-`wrangler.jsonc` targets the isolated Preview Worker named `steadlane-preview`; it does not configure production. Wrangler serves only the files allowlisted by `.assetsignore`. The Worker secrets `SUPABASE_SECRET_KEY` and `GEOAPIFY_API_KEY` belong in Cloudflare Preview secrets. Never put secret values in Git, static assets, logs, chat, or browser storage.
+`wrangler.jsonc` targets the Preview Worker; `wrangler.production.jsonc` targets the production Worker named `steadlane`. Both use the production Supabase project, and both keep booking and payment switches off. Wrangler serves only the generated `public/` directory. `GEOAPIFY_API_KEY` is configured as a secret on the production Worker; `SUPABASE_SECRET_KEY` is still required there before signed-in quotes and bookings can work. Never put secret values in Git, static assets, logs, or browser storage.
 
 Stripe remains disabled. If test Checkout is later configured, use only rotated test-mode credentials and a verified test webhook. Production payment processing is not implemented or authorized.
 

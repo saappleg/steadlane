@@ -1205,7 +1205,7 @@ function updateRequestPaymentCopy() {
   const recurring = $("#repeat-weekly-toggle").checked;
   const checkoutCopy = stripePaymentsEnabled
     ? "Test-mode card Checkout is available after a driver accepts."
-    : "Test-mode card Checkout is not configured in this preview yet.";
+    : "Test-mode card Checkout is not configured yet.";
   text("#request-ride-note", recurring
     ? `Each date is a separate pending ride request. Drivers accept each date individually. ${checkoutCopy}`
     : `No payment is taken when you send a ride request. ${checkoutCopy}`);
@@ -1223,7 +1223,7 @@ function paymentStatusCopy(status) {
     refunded: "This test payment was refunded.",
   };
   if (!stripePaymentsEnabled && ["unpaid", "pending", "failed", "expired", ""].includes(normalized)) {
-    return "Test-mode card Checkout is not configured in this preview yet.";
+    return "Test-mode card Checkout is not configured yet.";
   }
   return labels[normalized] || (normalized ? "Payment status is unavailable." : "Payment status is being checked.");
 }
@@ -1444,7 +1444,7 @@ async function requestRecurringRides() {
     $("#recurring-booking-state").hidden = false;
     const recurringPaymentCopy = stripePaymentsEnabled
       ? "Test-mode card Checkout is offered separately after each driver accepts."
-      : "Test-mode card Checkout is not configured in this preview yet.";
+      : "Test-mode card Checkout is not configured yet.";
     text("#recurring-booking-message", `${bookings.length} separate ride ${bookings.length === 1 ? "request was" : "requests were"} sent. Drivers accept each date individually. ${recurringPaymentCopy}`);
     bookingStatusMessage.textContent = "Weekly ride requests sent.";
     updateQuoteActions(currentQuote);

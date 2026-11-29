@@ -1,0 +1,37 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "steadlane",
+  "main": "src/worker.js",
+  "compatibility_date": "2026-11-14",
+  "workers_dev": true,
+  "vars": {
+    "SUPABASE_URL": "https://cfypnovyfipeqpfktuxc.supabase.co",
+    "SUPABASE_PUBLISHABLE_KEY": "sb_publishable_-f35M2RMXLbacJ3EPp6-fg_6LXaZUgZ",
+    "BOOKING_ENABLED": "false",
+    "RIDE_LIFECYCLE_ENABLED": "false",
+    "STRIPE_PAYMENTS_ENABLED": "false"
+  },
+  "ratelimits": [
+    {
+      "name": "ADDRESS_RATE_LIMITER",
+      "namespace_id": "84002911",
+      "simple": { "limit": 30, "period": 60 }
+    },
+    {
+      "name": "ROUTE_RATE_LIMITER",
+      "namespace_id": "84002912",
+      "simple": { "limit": 8, "period": 60 }
+    },
+    {
+      "name": "MAP_TILE_RATE_LIMITER",
+      "namespace_id": "84002913",
+      "simple": { "limit": 120, "period": 60 }
+    }
+  ],
+  "assets": {
+    "directory": "./public",
+    "binding": "ASSETS",
+    "run_worker_first": ["/api/*"],
+    "not_found_handling": "none"
+  }
+}

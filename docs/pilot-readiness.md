@@ -1,18 +1,18 @@
-# Invite-only pilot readiness
+# Invite pilot readiness
 
-## Current state
+## Current production state
 
-The current source and Preview deployment include the Supabase-backed passenger/driver beta. It has account UI, address and route flows, ride requests, scheduled recurring rides, driver availability/decisions, and a test-only Checkout path. The Preview URL is https://steadlane-preview.sapplegater.workers.dev. Public config/rates work, ride creation returns `503` because `BOOKING_ENABLED=false`, and address lookup returns `503` until the Geoapify secret is configured.
+Production app: https://steadlane.sapplegater.workers.dev. It uses the production Supabase project and serves the current passenger/driver app. Geoapify address autocomplete and a guest Cincinnati route quote were verified against the live Worker. The fare output is provisional.
 
-The Preview origin is new and must be added to Supabase Auth's redirect allowlist. This audit has not completed real sign-up, email verification, booking, driver acceptance, or payment flows. Do not invite external users until the setup and checks below pass.
+Ride requests, driver lifecycle actions, and payments are disabled. Cloudflare has the production `GEOAPIFY_API_KEY` secret, but `SUPABASE_SECRET_KEY` is not configured on the Worker. Supabase dashboard redirect/SMTP settings and the production database migration state are unverified. Signed-in booking and driver flows have not been tested against production. Do not invite customers to book rides yet.
 
-## Required setup for an invite-only pilot
+## Required setup and verification
 
-1. In Cloudflare Preview secrets, set `SUPABASE_SECRET_KEY` and a rotated `GEOAPIFY_API_KEY`. Enter values directly in Cloudflare; do not put secrets in this repository or chat.
-2. In Supabase Auth, configure custom SMTP, keep email confirmation enabled, and allow the exact Preview origin for confirmation and recovery redirects.
-3. Review the existing beta database before applying pending migrations. The repo notes that recurring idempotency migration `20261117090155_fix_recurring_booking_idempotency_window.sql` is pending. Apply `20261128190000_prevent_driver_overlapping_bookings.sql` too; it aborts when existing assigned rides overlap. Apply `20261129000100_ride_lifecycle.sql` before deploying its status API. Confirm all three migrations succeeded.
-4. Verify sign-up, confirmation, sign-in, password recovery, sign-out, guest quote, signed-in quote persistence, booking creation, booking retry, passenger history, cancellation, driver availability, competing driver acceptance, and scheduled rides using synthetic accounts.
-5. Keep Stripe payments disabled during the first invite-only pilot. If test Checkout is needed, use only test-mode credentials, signature-verified webhook delivery, and test refunds.
-6. For real passenger operations, the owner must confirm applicable permits, independent commercial passenger insurance, vehicle rental terms, service area, approved pricing, cancellation/refund policies, and support procedures.
+1. Add `SUPABASE_SECRET_KEY` as a secret on the production Cloudflare Worker `steadlane`. A key stored in Supabase is not automatically available to the Worker.
+2. In the production Supabase project's Auth settings, allow the production Worker's email confirmation and recovery URLs; set the Site URL to `https://steadlane.sapplegater.workers.dev`. Configure and verify custom SMTP delivery, keeping email confirmation enabled.
+3. Review the existing production database. Verify the recurring-idempotency migration `20261117090155_fix_recurring_booking_idempotency_window.sql`, the overlap guard `20261128190000_prevent_driver_overlapping_bookings.sql`, and ride lifecycle migration `20261129000100_ride_lifecycle.sql`. Apply only migrations that are missing. The overlap migration aborts when assigned rides overlap; resolve those rows first.
+4. Using synthetic accounts, test sign-up and confirmation, sign-in, recovery, sign-out, passenger quote persistence, booking creation/retry/cancellation/history, driver availability, competing acceptance, scheduling conflicts, lifecycle transitions, and passenger status refresh.
+5. Keep payments off until merchant setup, test-mode authorization/capture/refund flows, webhook signatures, reconciliation, and customer payment/cancellation policies are verified. The current Stripe integration remains test-only.
+6. Before real rides, confirm insurance and vehicle rental terms explicitly cover independent paid passenger transport outside Uber and Lyft; verify permits and operating rules for the service area; approve pricing, taxes, accessibility, cancellation/refund terms, support, and customer/driver conduct policies.
 
-Do not paste credentials into chat. When the setup is complete, report that it is ready for end-to-end verification. Production paid rides remain off until the legal, insurance, payment, and owner-approval gates are satisfied.
+Do not set `BOOKING_ENABLED=true` or `RIDE_LIFECYCLE_ENABLED=true` until the technical checks pass. Do not enable production payments until the payment and business gates pass. The production page is online, but the service is not open for customer rides.

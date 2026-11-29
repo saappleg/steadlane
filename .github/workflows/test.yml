@@ -29,6 +29,9 @@ jobs:
       - name: Verify Workers deployment bundle
         run: npx wrangler deploy --dry-run
 
+      - name: Verify production Worker configuration
+        run: npx wrangler deploy --config wrangler.production.jsonc --dry-run
+
       - name: Run tests
         run: npm test
       - name: Audit production dependency tree

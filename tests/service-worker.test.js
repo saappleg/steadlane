@@ -5,15 +5,15 @@ import { readFile } from "node:fs/promises";
 const indexHtml = await readFile(new URL("../index.html", import.meta.url), "utf8");
 const serviceWorker = await readFile(new URL("../service-worker.js", import.meta.url), "utf8");
 
-test("service worker v8 keeps the app module query and includes the map module", () => {
+test("service worker v9 keeps the app module query and includes the map module", () => {
   const appVersion = indexHtml.match(/src="\.\/src\/app\.js\?v=(\d+)"/)?.[1];
   const appShell = serviceWorker.match(/const APP_SHELL = \[([\s\S]*?)\];/)?.[1];
   const shellAppVersion = appShell?.match(/"\/src\/app\.js\?v=(\d+)"/)?.[1];
   const cacheVersion = serviceWorker.match(/const CACHE_NAME = "steadlane-shell-v(\d+)";/)?.[1];
 
   assert.ok(appVersion, "index.html should use an explicit app module version");
-  assert.equal(appVersion, "7", "index.html should use the current app module query");
+  assert.equal(appVersion, "8", "index.html should use the current app module query");
   assert.equal(shellAppVersion, appVersion, "the service worker must precache the same app module version");
-  assert.equal(cacheVersion, "8", "the service worker shell cache must be explicitly v8");
+  assert.equal(cacheVersion, "9", "the service worker shell cache must be explicitly v9");
   assert.match(appShell || "", /"\/src\/map\.js"/, "the service worker shell must include the map module");
 });

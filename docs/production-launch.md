@@ -1,6 +1,6 @@
 # Production launch gates
 
-Steadlane is an invite-oriented beta, not an approved commercial transportation service. Keep payments disabled and production traffic off until the owner has verified every gate below.
+Steadlane is an invite-oriented beta, not an approved commercial transportation service. The production site is deployed, but ride requests, lifecycle actions, and payments remain disabled until the technical and owner gates below are verified.
 
 ## Existing beta capabilities
 
@@ -14,8 +14,8 @@ Steadlane is an invite-oriented beta, not an approved commercial transportation 
 
 ## Code and staging gates
 
-- Configure Supabase server and Geoapify secrets in Cloudflare Preview, custom SMTP in Supabase, and the exact Preview redirect origin.
-- Apply and verify the recurring idempotency and driver-overlap migrations. The overlap migration serializes assignments and rejects overlapping trip windows.
+- Configure `SUPABASE_SECRET_KEY` on the production Worker, verify production Supabase auth redirects and custom SMTP, and confirm the production Geoapify secret works.
+- Apply and verify the recurring-idempotency, driver-overlap, and ride-lifecycle migrations in the production Supabase project. The overlap migration serializes assignments and rejects overlapping trip windows.
 - Test a competing acceptance race for the same driver, expired quotes, duplicate requests, schedule conflicts, customer isolation, role boundaries, and webhook retry behavior against staging.
 - Verify mobile install/update, keyboard and safe-area behavior, offline recovery, accessibility, and no sensitive data in caches or logs.
 - Add monitoring, alerts, backups, restore and rollback exercises, retention cleanup, account export/deletion, support, and incident procedures.
@@ -31,9 +31,9 @@ Steadlane is an invite-oriented beta, not an approved commercial transportation 
 
 ## Known product gaps
 
-- Driver acceptance needs the new overlap migration applied and verified in the actual Supabase database.
+- Driver acceptance must remain disabled until the overlap migration is applied and verified in the production Supabase database.
 - Live driver tracking, secure trip sharing, and automated post-acceptance cancellation/refund remain incomplete. The ride lifecycle API exists in source but still requires its database migration and live integration tests.
 - Driver profitability, vehicle/expense accounting, administrator operations, web push, and full notification delivery are incomplete.
 - Fare rates are provisional; stops are unbookable while stop pricing is unset.
-- Stripe is test-only and disabled in the current Preview. Production payments are not authorized.
+- Stripe is test-only and disabled in the production Worker. Production payments are not authorized.
 - The D1 scaffold is not the active beta database; Supabase is currently the booking and auth system.

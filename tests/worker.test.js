@@ -421,7 +421,7 @@ test("route map requests @2x tiles for high-density displays without changing ti
   assert.ok(retinaTiles.every(({ src, width, height }) => src.endsWith("@2x.png") && width === "256px" && height === "256px"));
 });
 
-test("service worker v8 precaches the app update, retires v7, and bypasses API caching", async () => {
+test("service worker v9 precaches the app update, retires v8, and bypasses API caching", async () => {
   const listeners = new Map();
   const openedCacheNames = [];
   const shellPaths = [];
@@ -446,7 +446,7 @@ test("service worker v8 precaches the app update, retires v7, and bypasses API c
       return Promise.resolve(null);
     },
     keys() {
-      return Promise.resolve(["steadlane-shell-v7", "unrelated-cache"]);
+      return Promise.resolve(["steadlane-shell-v8", "unrelated-cache"]);
     },
     delete(name) {
       deletedCacheNames.push(name);
@@ -474,14 +474,14 @@ test("service worker v8 precaches the app update, retires v7, and bypasses API c
   listeners.get("install")({ waitUntil(promise) { installPromise = promise; } });
   await installPromise;
 
-  assert.deepEqual(openedCacheNames, ["steadlane-shell-v8"]);
+  assert.deepEqual(openedCacheNames, ["steadlane-shell-v9"]);
   assert.ok(shellPaths.includes("/src/map.js"));
-  assert.ok(shellPaths.includes("/src/app.js?v=7"));
+  assert.ok(shellPaths.includes("/src/app.js?v=8"));
 
   let activatePromise;
   listeners.get("activate")({ waitUntil(promise) { activatePromise = promise; } });
   await activatePromise;
-  assert.deepEqual(deletedCacheNames, ["steadlane-shell-v7"]);
+  assert.deepEqual(deletedCacheNames, ["steadlane-shell-v8"]);
 
   let respondWithCalls = 0;
   for (const path of ["/api/config", "/api/map/3/2/4@2x.png"]) {
