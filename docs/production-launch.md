@@ -8,14 +8,14 @@ Steadlane is an invite-oriented beta, not an approved commercial transportation 
 - Geoapify address search, canonical location checks, route estimates, map tiles, and server-calculated provisional fares.
 - Single and weekly recurring ride requests with idempotency.
 - Invite-only driver role, weekly availability, and accept/decline decisions.
-- Driver ride-status transitions are implemented in the Worker and a new Supabase migration; they are not deployable until that migration is applied and integration-tested.
+- Driver ride-status transitions and the required Supabase migration are deployed; production integration flows still need testing.
 - Optional hosted Stripe test Checkout with signature-verified webhooks.
 - Service-worker app shell; authenticated API responses are not cached.
 
 ## Code and staging gates
 
-- Configure `SUPABASE_SECRET_KEY` on the production Worker, verify production Supabase auth redirects and custom SMTP, and confirm the production Geoapify secret works.
-- Apply and verify the recurring-idempotency, driver-overlap, and ride-lifecycle migrations in the production Supabase project. The overlap migration serializes assignments and rejects overlapping trip windows.
+- The production Worker has `SUPABASE_SECRET_KEY`; Supabase Site URL and allowed Worker redirects are configured. Custom SMTP delivery remains unconfigured.
+- The recurring-idempotency, driver-overlap, and ride-lifecycle migrations were applied and verified in production. The overlap migration serializes assignments and rejects overlapping trip windows; preflight found no conflicts.
 - Test a competing acceptance race for the same driver, expired quotes, duplicate requests, schedule conflicts, customer isolation, role boundaries, and webhook retry behavior against staging.
 - Verify mobile install/update, keyboard and safe-area behavior, offline recovery, accessibility, and no sensitive data in caches or logs.
 - Add monitoring, alerts, backups, restore and rollback exercises, retention cleanup, account export/deletion, support, and incident procedures.
@@ -26,7 +26,7 @@ Steadlane is an invite-oriented beta, not an approved commercial transportation 
 - Confirm applicable licensing, permits, taxes, and operating requirements for Ohio and any Kentucky/Indiana service areas.
 - Approve fare rates and all customer-facing fees, cancellation/refund rules, accessibility commitments, and driver/customer conduct policies.
 - Publish reviewed terms, privacy, cancellation/refund, accessibility, service-area, and contact pages.
-- Verify payment merchant ownership, test authorization/capture/refund flows, signed webhooks, reconciliation, and support. Do not enable live Stripe keys until those checks pass.
+- Stripe account charge capability is active, but test API and webhook secrets are not on the Worker and no webhook destination exists. Verify test authorization/capture/refund flows, signed webhooks, reconciliation, and support before enabling payment features. Do not enable live Stripe keys until those checks pass.
 - Conduct controlled pilot rides and obtain explicit owner approval before real customer service.
 
 ## Known product gaps

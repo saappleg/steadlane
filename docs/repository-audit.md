@@ -1,12 +1,12 @@
 # Repository and pull request audit
 
-Reviewed 2026-11-28 against the public repository, available branches, draft PRs, and public Worker endpoints. Production deployment status updated 2026-11-29.
+Reviewed 2026-11-28 against the public repository, available branches, draft PRs, and public Worker endpoints. Production setup rechecked 2026-12-01.
 
 ## Current workspace
 
 The workspace now contains the more complete PR #2 passenger/driver beta as the active app. It uses Cloudflare Workers, Supabase Auth/Postgres, Geoapify, and disabled test-only Stripe. This stack was selected for the invite-only pilot because managed identity and database RLS plus implemented booking/scheduling flows are substantially closer to usable than the unauthenticated D1 scaffold. The D1 scaffold and its empty database are not active.
 
-The app is deployed to both `steadlane-preview` and the production Worker `steadlane`, using the production Supabase project. The production Geoapify secret is configured and verified with live autocomplete and a guest route quote. Ride requests, lifecycle transitions, and payments remain off. The production Worker still lacks `SUPABASE_SECRET_KEY`; production Supabase Auth redirects, email delivery, database migrations, and signed-in flows remain unverified.
+The app is deployed to both `steadlane-preview` and the production Worker `steadlane`, using the production Supabase project. Production Geoapify routing is verified. On 2026-12-01, `SUPABASE_SECRET_KEY` was added as a production Worker secret; the Supabase Site URL was set to the production Worker. The recurring-idempotency, overlap, and lifecycle migrations were applied and verified, after a preflight found zero overlapping assigned ride pairs. Custom SMTP is still off, and production sign-in/booking/driver flows remain unverified. Stripe reports charges enabled, but there is no event destination configured; test-mode Worker keys are absent. Ride requests, lifecycle transitions, and payments remain off.
 
 ## Pull requests
 
@@ -18,7 +18,7 @@ Closed. Its passenger preview has been superseded by the later beta application.
 
 Open draft on `codex/steadlane-working-beta`. Its description reports 86 passing tests and a public Preview. During this audit the beta Preview returned HTTP 200 for the app, `/api/config`, and `/api/rates`; rates were provisional and payments disabled. Its documentation reports missing Supabase server secret, custom SMTP setup, a pending recurring-idempotency migration, and a Geoapify key rotation.
 
-Review finding: the original driver acceptance transaction serialized decisions only for one booking and did not stop one driver from accepting overlapping trips. A new migration at `supabase/migrations/20261128190000_prevent_driver_overlapping_bookings.sql` now adds a per-driver transaction lock and time-range overlap check. It has not been run against Supabase; it aborts if it finds existing overlapping assignments.
+Review finding: the original driver acceptance transaction serialized decisions only for one booking and did not stop one driver from accepting overlapping trips. The migration at `supabase/migrations/20261128190000_prevent_driver_overlapping_bookings.sql` adds a per-driver transaction lock and time-range overlap check. It was applied to production after the overlap preflight returned zero conflicts.
 
 ### PR #3 — production booking backend foundation
 
