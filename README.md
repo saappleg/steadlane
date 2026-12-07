@@ -172,3 +172,23 @@ This record separates local source checks from live settings. No production depl
 - The MacBook's current network has a residential Spectrum PTR. IP stability is not established. IPv4 TCP checks to an external MX on port 25 and authenticated submission on port 587 timed out from the MacBook network; SMTP reachability from the mail VM itself is untested.
 - Proxmox VM 108 `steadlane-mail` is running on `vmbr0`; its VM-level Firewall option reports `No` although the virtual NIC has a firewall flag, no VM firewall rules are configured, and the guest agent is not running. Network isolation and public forwarding were not verified. Do not route public SMTP traffic to this VM until isolation, IP/PTR, and connectivity gates pass.
 - Supabase custom SMTP settings, Stripe test keys/webhook, authenticated Production flows, and actual Gmail/Outlook delivery were not verified. Keep email confirmation enabled and do not invite external users until custom SMTP delivery passes Gmail/Outlook alignment checks. Self-hosted delivery is not ready on the observed residential network.
+
+## Readiness update — 2026-12-07
+
+This update supersedes the Dec 6 readiness record only where it reports newer live observations. No production deployment, database migration, DNS change, email send, Stripe transaction, or Proxmox configuration change was made.
+
+### Verified
+
+- The named-place search and bounded route retry are committed as `5f54c2e` on `codex/steadlane-macbook-sync`; the local branch head matches `origin/codex/steadlane-macbook-sync`, and the working tree was clean before this documentation update. The post-change test run passed 82 tests, and Wrangler 4.171.0 passed a deploy dry run. `npm run build` remains unavailable because `package.json` defines no `build` script.
+- The ignored local `.dev.vars` file contains `GEOAPIFY_API_KEY` (presence checked without displaying its value). `git check-ignore .dev.vars` confirms the file is ignored. The local Worker returns HTTP 200 from `/api/config`; booking and Stripe remain disabled. The live CVG search and route checks are recorded above.
+- Production `/api/config` and `/api/rates` returned HTTP 200 when queried with a browser-like user agent. The config reports booking, ride lifecycle, and Stripe payments disabled. Rates remain provisional with `stopFeePerStop: null`. A Python default user agent received HTTP 403 on a probe; the cause was not established, so this is not evidence of a browser-flow outage.
+- Cloudflare's Production Worker secret-name listing contains `GEOAPIFY_API_KEY` and `SUPABASE_SECRET_KEY`; `STRIPE_SECRET_KEY` and `STRIPE_WEBHOOK_SECRET` are absent. No secret values were read. Test-mode Stripe flows therefore remain unconfigured and were not exercised live.
+- Supabase CLI 2.117.0 can list two account projects, including the project matching the checked-in Preview URL. This checkout has no `supabase/config.toml`; `supabase migration list` reported that no project ref was linked. Its local-version output was not treated as remote migration history. No database migration was applied, and hosted schema/history remain unverified.
+
+### Email and local infrastructure update
+
+- Nominet RDAP reports the domain expiration as 2027-12-01 and Cloudflare nameservers. Apex MX currently points to Namecheap forwarding, and apex SPF authorizes that forwarding service. No `_dmarc` TXT record or common DKIM selector records were found. Gmail/Outlook SPF, DKIM, and DMARC alignment remains untested.
+- Two independent egress checks agreed on the public IPv4 address at one observation; that does not establish a stable or static address. The PTR identifies Spectrum residential service, does not match `steadlane.now`, and did not forward-confirm to the observed address.
+- On Dec 7, TCP connections from the MacBook to an external MX on port 25 and to submission on port 587 succeeded. This verifies TCP reachability only: authenticated SMTP, TLS submission, delivery from the mail VM, and Gmail/Outlook delivery were not tested. This supersedes the Dec 6 port-timeout observation.
+- The local Proxmox browser showed VM 108 `steadlane-mail` running with its guest agent not running. Network isolation, firewall behavior, and public forwarding remain unverified. No VM or network settings were changed.
+- Self-hosted mail is not ready: IP stability and aligned reverse DNS are unverified, and authenticated submission and recipient delivery have not been demonstrated. Keep Supabase custom SMTP unset until a delivery provider is selected, its credentials are entered through a secure UI, required DNS records are verified, and Gmail/Outlook alignment is tested. Do not invite external users before those checks pass.
