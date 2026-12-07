@@ -512,6 +512,7 @@ test("public address autocomplete filters to Ohio, Kentucky, and Indiana without
       assert.equal(url.searchParams.get("bias"), null);
       assert.equal(url.searchParams.get("format"), "geojson");
       assert.equal(url.searchParams.get("limit"), "20");
+      assert.equal(url.searchParams.get("type"), null);
       assert.equal(url.searchParams.get("apiKey"), GEOAPIFY_API_KEY);
       assert.equal(headers.has("authorization"), false);
       return jsonResponse({
@@ -557,24 +558,94 @@ test("public address autocomplete filters to Ohio, Kentucky, and Indiana without
   }
 });
 
-test("an empty autocomplete does not make a second provider request while the passenger is typing", async (t) => {
+test("autocomplete retries as an amenity search when no valid in-area matches are found", async (t) => {
   const requests = [];
   installFetchMock(t, async (input) => {
     const url = new URL(input);
-    requests.push(url.pathname);
+    requests.push({
+      pathname: url.pathname,
+      text: url.searchParams.get("text"),
+      type: url.searchParams.get("type"),
+      filter: url.searchParams.get("filter"),
+    });
     assert.equal(url.pathname, "/v1/geocode/autocomplete");
-    return jsonResponse({ features: [] });
+    assert.equal(url.searchParams.get("text"), "CVG airport");
+    assert.equal(url.searchParams.get("filter"), "rect:-90,36,-80,42.2|countrycode:us");
+    assert.equal(url.searchParams.get("format"), "geojson");
+    assert.equal(url.searchParams.get("apiKey"), GEOAPIFY_API_KEY);
+    if (requests.length === 1) {
+      assert.equal(url.searchParams.get("type"), null);
+      return jsonResponse({
+        features: [
+          {
+            properties: {
+              place_id: "pittsburgh-primary-result-id",
+              formatted: "Pittsburgh International Airport, Pittsburgh, PA, United States",
+              lat: 40.4961,
+              lon: -80.2567,
+              country_code: "us",
+              state_code: "PA",
+            },
+          },
+        ],
+      });
+    }
+    assert.equal(url.searchParams.get("type"), "amenity");
+    return jsonResponse({
+      features: [
+        {
+          properties: {
+            place_id: "cincinnati-nky-airport-place-id",
+            formatted: "Cincinnati/Northern Kentucky International Airport, Hebron, KY, United States",
+            lat: 39.0527,
+            lon: -84.6678,
+            country_code: "us",
+            state_code: "KY",
+          },
+        },
+        {
+          properties: {
+            place_id: "pittsburgh-airport-place-id",
+            formatted: "Pittsburgh International Airport, Pittsburgh, PA, United States",
+            lat: 40.4961,
+            lon: -80.2567,
+            country_code: "us",
+            state_code: "PA",
+          },
+        },
+      ],
+    });
   });
 
   const response = await worker.fetch(
-    apiRequest("/api/address?q=3214%20Goodwin%20Schoolhouse"),
+    apiRequest("/api/address?q=CVG%20airport"),
     makeEnv({ SUPABASE_URL: "", SUPABASE_PUBLISHABLE_KEY: "", SUPABASE_SECRET_KEY: undefined }),
   );
   const payload = await response.json();
 
   assert.equal(response.status, 200);
-  assert.deepEqual(payload.suggestions, []);
-  assert.deepEqual(requests, ["/v1/geocode/autocomplete"]);
+  assert.deepEqual(payload.suggestions, [
+    {
+      placeId: "cincinnati-nky-airport-place-id",
+      label: "Cincinnati/Northern Kentucky International Airport, Hebron, KY, United States",
+      lat: 39.0527,
+      lon: -84.6678,
+    },
+  ]);
+  assert.deepEqual(requests, [
+    {
+      pathname: "/v1/geocode/autocomplete",
+      text: "CVG airport",
+      type: null,
+      filter: "rect:-90,36,-80,42.2|countrycode:us",
+    },
+    {
+      pathname: "/v1/geocode/autocomplete",
+      text: "CVG airport",
+      type: "amenity",
+      filter: "rect:-90,36,-80,42.2|countrycode:us",
+    },
+  ]);
 });
 
 test("explicit full address search uses Geoapify geocoding and keeps the state filter", async (t) => {

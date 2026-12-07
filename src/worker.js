@@ -833,23 +833,30 @@ async function searchAddresses(request, env) {
   const query = requestUrl.searchParams.get("q")?.trim() || "";
   const mode = requestUrl.searchParams.get("mode") || "autocomplete";
   if (query.length < 2 || query.length > 160 || /[\u0000-\u001f]/.test(query)) {
-    fail(400, "invalid_query", "Enter an address between 2 and 160 characters.");
+    fail(400, "invalid_query", "Enter a location between 2 and 160 characters.");
   }
   if (mode !== "autocomplete" && mode !== "full") {
-    fail(400, "invalid_query", "Choose a supported address search mode.");
+    fail(400, "invalid_query", "Choose a supported location search mode.");
   }
   const apiKey = requireGeoapifyKey(env);
   const endpoint = mode === "full" ? "search" : "autocomplete";
-  const addressUrl = createGeoapifyAddressUrl(endpoint, query, apiKey);
-  const result = await fetchGeoapifyJson(addressUrl);
-  return { suggestions: addressSuggestions(result?.features) };
+  const addressResult = await fetchGeoapifyJson(createGeoapifyAddressUrl(endpoint, query, apiKey));
+  let suggestions = addressSuggestions(addressResult?.features);
+  if (!suggestions.length) {
+    const amenityResult = await fetchGeoapifyJson(
+      createGeoapifyAddressUrl(endpoint, query, apiKey, { type: "amenity" }),
+    );
+    suggestions = addressSuggestions(amenityResult?.features);
+  }
+  return { suggestions };
 }
 
-function createGeoapifyAddressUrl(endpoint, query, apiKey) {
+function createGeoapifyAddressUrl(endpoint, query, apiKey, { type } = {}) {
   const url = new URL(`https://api.geoapify.com/v1/geocode/${endpoint}`);
   url.searchParams.set("text", query);
   url.searchParams.set("limit", "20");
   url.searchParams.set("lang", "en");
+  if (type) url.searchParams.set("type", type);
   url.searchParams.set(
     "filter",
     `rect:${ADDRESS_SEARCH_AREA.westLongitude},${ADDRESS_SEARCH_AREA.southLatitude},${ADDRESS_SEARCH_AREA.eastLongitude},${ADDRESS_SEARCH_AREA.northLatitude}|countrycode:us`,
