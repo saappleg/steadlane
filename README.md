@@ -1,19 +1,172 @@
 # Steadlane
 
-Steadlane is a mobile-first private transportation booking platform.
+Steadlane is a passenger ride-request beta hosted as a Cloudflare Worker with static assets. Supabase Auth and Postgres store accounts and booking data; Geoapify provides address search, place details, driving routes, and map tiles.
 
-## Beta goals
-- Upfront fare quotes based on actual route distance and duration
-- Passenger booking requests and confirmation
-- Driver dashboard with accept/decline actions
-- Repeat customer experience
-- Cloudflare deployment using Workers and D1
+This is an early beta. Fare rates are provisional sample values. For a single ride, test-mode Stripe Checkout places a card authorization when the passenger books; Steadlane captures that held amount after a driver accepts. Cash, Cash App, Venmo, Zelle, Tap to Pay through the Stripe mobile app, and Other are collected on arrival and recorded by the driver. Weekly rides use an arrival method for every occurrence. Payment choices require the draft payment migration to be applied, and Stripe Checkout stays disabled until test credentials are configured in Preview. A ride is not confirmed until a driver accepts it.
 
-## Safety and launch
-This repository is under active development and is not yet a live booking service. No real passenger data should be entered until authentication, privacy controls, and server-side validation are deployed.
+## Current fare estimate
 
-## Pricing model
-Fare = max(minimumFare, baseFare + distanceMiles * perMile + durationMinutes * perMinute) + bookingFee. Server computes and stores the quote; clients never set their own final fare. Route distance and duration must come from a routing provider before a customer-facing firm quote is displayed.
+The Worker calculates the estimate using `src/pricing.js`; public `GET /api/rates` returns the current sample schedule:
 
-## Hosting
-GitHub stores the source; Cloudflare will host the web app/API and D1 database. Production credentials must be stored in Cloudflare secrets, never in this public repository.
+- $3 base fare
+- $1.80 per mile
+- $0.30 per driving minute
+- $8 minimum subtotal
+- $1 booking fee
+
+The passenger sees the quote as provisional. Approve the fare schedule before describing estimates as final customer prices.
+
+`stopFeePerStop` is currently `null`; no stop fee is assumed. Estimates with intermediate stops show the known subtotal and `bookable: false`, with a null total, until a fee is explicitly configured.
+
+## Ohio, Kentucky, and Indiana beta area
+
+The current beta accepts pickup, intermediate stop, and destination addresses in Ohio, Kentucky, and Indiana. Address search is limited to the United States and filters results to those three states. Before requesting a route or fare, the Worker checks each selected place against Geoapify's canonical state and country details. A suggestion outside the three-state area cannot be used to request a ride.
+
+## Account model
+
+- Anyone can create a passenger account with email and password.
+- Email confirmation stays enabled. Set the Supabase Auth Site URL and redirect allowlist to the deployed Steadlane origin. Add the local Wrangler origin when testing locally.
+- Configure a custom SMTP provider before inviting external passengers or drivers. Supabase's hosted default email service only sends to addresses on the Supabase organization team and is limited to 2 emails per hour. Keep email confirmation enabled; disabling it would let a user register an address they do not control. See [Supabase custom SMTP](https://supabase.com/docs/guides/auth/auth-smtp) and [email/password auth](https://supabase.com/docs/guides/auth/passwords).
+- New profiles always start with the `passenger` role. Signup metadata can set the passenger's name and phone, but cannot set a role.
+- Invite drivers from Supabase Auth after SMTP is working. After the invited user exists, inspect its profile and promote it through the Supabase SQL Editor as an administrator:
+
+  ```sql
+  select users.email, profiles.id, profiles.role
+  from auth.users as users
+  join public.profiles as profiles on profiles.id = users.id
+  where lower(users.email) = lower('invitee@example.com');
+  ```
+
+  Verify the account and then update the exact UUID shown above:
+
+  ```sql
+  update public.profiles
+  set role = 'driver'
+  where id = 'AUTH_USER_UUID'::uuid;
+  ```
+
+  Do not run that update for an unverified address. Passenger clients have no database permission or API endpoint to change `profiles.role`.
+
+## Supabase project setup
+
+Public address search, route estimates, fare rates, and map tiles work without Supabase configuration or passenger sign-in. The checked-in Preview values in `wrangler.jsonc` point to the Supabase project supplied for this beta; confirm it is intended for Preview/test data before applying migrations or entering ride details. The checked-in top-level production values are placeholders, while Cloudflare's live Production settings are separate. On 2026-12-06 the public production `/api/config` endpoint returned configured public Supabase settings; that does not verify its secrets, Auth settings, or database migration state. To enable accounts, configure the Supabase project URL and publishable key, then:
+
+1. Replace the two clearly marked public placeholders in `wrangler.jsonc`: `SUPABASE_URL` and `SUPABASE_PUBLISHABLE_KEY`. The URL and publishable key are returned by `/api/config`; the publishable key is intended to be public and is protected by Postgres grants and row-level security.
+2. In Supabase Auth, enable email signups and email confirmations. Configure Site URL and the deployed and local redirect URLs. Configure custom SMTP before using addresses outside the organization's team.
+3. Apply `supabase/migrations/20261115000100_steadlane_bookings.sql` once as the project database owner. The migration is the source-controlled schema definition. For a one-time setup, paste the full file into the Supabase SQL Editor and run it. If the repository is initialized with the Supabase CLI, link it to the project and use `supabase db push` to apply the tracked migration.
+4. Confirm that the migration created the Auth signup trigger and the `profiles`, `ride_quotes`, `driver_weekly_availability`, `booking_series`, `bookings`, `booking_contacts`, and `driver_responses` tables. Every public table enables RLS. The migration explicitly grants only the Data API permissions each role needs; new public tables are not automatically exposed by current Supabase defaults.
+5. Review `supabase/migrations/20261115000200_steadlane_stripe_payments.sql` before applying it to the intended test project. It adds the payment method, authorization/capture, driver receipt, and signed webhook processing paths. The local checkout does not establish whether this migration is applied to any hosted project; verify the live migration history and schema before applying it.
+
+The signup trigger copies only validated `full_name` and `phone` metadata into a profile. It always writes role `passenger`. Profile updates are limited to the name and phone columns.
+
+## Cloudflare configuration
+
+`wrangler.jsonc` points the Worker at `src/worker.js`, binds the root static asset directory as `ASSETS`, and runs the Worker first for `/api/*`. `.assetsignore` is an allowlist so tests, migrations, README, workflows, Wrangler config, and the Worker implementation are not public assets. It includes the browser app modules, PWA files, and Steadlane icon. The service worker bypasses `/api/*`; API data is never cached for offline use.
+
+Cloudflare Rate Limit bindings enforce approximate per-IP limits: 30 address searches per minute, 8 route estimates per minute, and 120 map tiles per minute. Cloudflare documents that these counters are approximate and per location, so a short burst may exceed the limit. Production and Preview use separate namespace IDs. All namespace IDs must be unique within the Cloudflare account; verify the production and Preview IDs do not collide with other bindings before deploying. Rate Limit bindings require Wrangler v4.36.0 or later. This configuration's `previews` block was dry-run validated with Wrangler v4.171.0; v4.36.0 warned that it did not recognize that block. Pin a Wrangler version that supports the checked-in Preview configuration for reproducible builds. See [Cloudflare Rate Limiting](https://developers.cloudflare.com/workers/runtime-apis/bindings/rate-limit/) and [Preview configuration](https://developers.cloudflare.com/workers/previews/configuration/).
+
+Replace the public placeholders in `wrangler.jsonc` before deploying. Set the service credentials as Cloudflare Worker secrets; do not commit them or send them in chat:
+
+- `GEOAPIFY_API_KEY` — Geoapify key with access to autocomplete, place details, routing, and map tiles.
+- `SUPABASE_SECRET_KEY` — Supabase `sb_secret_...` key. The Worker uses it only for server-calculated quote inserts and the narrowly allowlisted payment-session and signed-webhook RPCs. It is not returned by `/api/config`, is never used by browser code, and is not used for passenger/driver reads or ride changes. It remains a powerful project credential if compromised; protect and rotate it like any other server secret.
+- `STRIPE_SECRET_KEY` — a rotated Stripe test-mode secret beginning `sk_test_`. The Worker rejects live-mode keys. Never place this secret in browser code, GitHub, or chat.
+- `STRIPE_WEBHOOK_SECRET` — the signing secret for the Stripe test-mode webhook pointed at `/api/stripe/webhook`.
+
+`BOOKING_ENABLED` is a separate Worker variable. Leave it unset or set it to `false`; the Worker requires the exact string `true` before it accepts new rides, recurring rides, driver decisions, or arrival-payment receipt writes. Keep it off until the booking and operational launch gates are approved. Public estimates remain available and are not stored as passenger quotes while booking is off.
+
+Payment options require the `steadlane_stripe_payments` migration before ride requests can save a method. Keep `STRIPE_PAYMENTS_ENABLED=false` in the checked-in Wrangler settings. Set it to `true` only in the Preview Worker after reviewing and applying the migration to the intended test project and configuring all three payment secrets (`STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, and `SUPABASE_SECRET_KEY`). The app reports card payments enabled only when those test-mode credentials are present and Stripe Tax remains off. Keep payment secrets in Cloudflare Preview; do not configure production secrets for this beta. Configure a Stripe test-mode webhook for `/api/stripe/webhook` and subscribe to `checkout.session.completed`, `checkout.session.expired`, `payment_intent.amount_capturable_updated`, `payment_intent.succeeded`, `payment_intent.payment_failed`, `payment_intent.canceled`, and `charge.refunded`.
+
+Card authorization is requested while booking a single ride, and the saved fare is captured after acceptance. Stripe may expire an uncaptured authorization after seven days; if that happens before acceptance, the passenger must retry the authorization or choose an arrival method. The driver queue shows a card ride only after Stripe confirms the matching manual authorization. If the accepted ride’s hold can no longer be captured, the passenger can authorize a replacement through Checkout. Cancellation of a pending card ride releases its open hold. Refunds after capture are manual in the Stripe Dashboard. If Stripe reports a successful charge for an old or no-longer-current attempt, the ride is marked for reconciliation and the app blocks another payment until reviewed.
+
+Pause the Preview Worker for the full payment-migration run. It locks the bookings table while checking for active rides and stops if any pending or assigned rides exist. Resolve those rides through the current flow before applying the draft; it does not guess payment methods for existing requests. Cancelled historical rides are marked as cancelled for payment status.
+
+Arrival methods are Cash, Cash App, Venmo, Zelle, Tap to Pay in the Stripe Dashboard mobile app, and Other. For those methods the driver marks the payment received; Steadlane does not verify transfers made in another app. Tap to Pay is collected as a live payment in the Stripe mobile app; the app does not support test mode or show test data, so it cannot be exercised through the test connection in this preview. The Steadlane receipt is a driver confirmation, not a Stripe transaction reconciliation.
+
+Stripe Tax is not enabled by this beta. Setting `STRIPE_AUTOMATIC_TAX_ENABLED=true` keeps Checkout unavailable until a later tax implementation is reviewed. Before adding it, confirm where Steadlane is registered to collect tax and verify the correct product tax code, tax behavior, and location basis with a tax professional. Stripe Tax uses customer location and product tax configuration to calculate tax. See [Stripe Tax registrations](https://docs.stripe.com/tax/registrations), [automatic tax settings](https://docs.stripe.com/tax/checkout), and [tax calculation inputs](https://docs.stripe.com/tax/invoicing).
+
+The Geoapify key is sent only from the Worker to Geoapify. Map tiles are served through `/api/map/...`; the page displays Geoapify, OpenMapTiles, and OpenStreetMap attribution as required by the [Geoapify map tile documentation](https://apidocs.geoapify.com/docs/maps/).
+
+`STOP_FEE_CENTS` is an optional positive integer Worker variable. Leave it unset until the stop fee is approved. If configured, the Worker adds that fee for each stop before reporting a total or allowing a booking. Do not set it to zero; an unknown fee is represented as incomplete pricing, not as a free stop.
+
+## Deployment paths
+
+Cloudflare Worker Builds are already connected to this GitHub repository on the `main` production branch. The current dashboard command is `npx wrangler deploy`, with no separate build command. A commit merged to `main` therefore triggers Cloudflare's production deployment automatically. That native Cloudflare path does not run `npm test`; review the pull request checks before merging to `main`.
+
+Cloudflare preview branch builds and public Preview URLs are enabled. After a successful build, each branch has a public, branch-specific `workers.dev` URL; preview settings and secrets must be configured separately from production. The current working-beta preview address is `https://codex-steadlane-working-beta-steadlane.sapplegater.workers.dev/`. Treat this as a public test site, and use staging data only.
+
+The repository also has a separate, manually triggered GitHub Actions workflow. It runs `npm test` and then deploys with Wrangler, but only when dispatched from `main`. It requires `CLOUDFLARE_ACCOUNT_ID` and a least-privilege `CLOUDFLARE_API_TOKEN` in GitHub Actions secrets. Use one deployment path for a release; manually dispatching the workflow after Cloudflare has already deployed the same `main` commit would publish it twice. Neither path applies the Supabase migration or creates external resources.
+
+The Cloudflare build connection already has its own build token; do not copy that token into GitHub or the repository. Preview deployments use the separate `previews` settings in `wrangler.jsonc`; those values point to the supplied Supabase project. Add `GEOAPIFY_API_KEY` and `SUPABASE_SECRET_KEY` as secrets for this Preview in Cloudflare only after confirming the project is intended for test data. Rotate the Stripe test secret previously shared in chat, and add its replacement and webhook signing secret only after reviewing the migration and configuring the Stripe test endpoint. Leave `STRIPE_PAYMENTS_ENABLED=false` and `BOOKING_ENABLED=false` until their launch gates pass; then enable them in Preview only. Previews Base secrets seed new previews only, so configure this existing preview directly. Keep production secrets and values separate. The checked-in Production placeholders do not describe Cloudflare's separate live settings; check the public `/api/config` response and Cloudflare dashboard before relying on either.
+
+To preview the Worker locally, use a Wrangler version that supports the checked-in `previews` block with a local `.dev.vars` file (ignored by Git) containing the Supabase URL and publishable key, `SUPABASE_SECRET_KEY`, and `GEOAPIFY_API_KEY`. The project currently has no local Wrangler dependency or build script; use the Wrangler CLI and run `wrangler dev` from the repository root. The hosted `/api/config` endpoint returns the Supabase URL, publishable key, and booking/payment availability booleans; it never returns a secret.
+
+## API used by the browser app
+
+`src/booking-api.js` supplies `createBookingApi(authClient)` and can be created before Supabase is configured. Public address and route estimate requests do not require a Supabase account. If a route estimate includes a valid passenger access token, the Worker validates it and saves a short-lived quote only when its fare is complete and `BOOKING_ENABLED` is exactly `true`. Guest estimates never insert quote rows and cannot be used to request rides. Authenticated booking requests send the current Supabase access token in an Authorization header; the Worker validates it with Supabase Auth and then uses the caller's JWT and publishable key for user-scoped profile, booking, contact, availability, and RPC operations. API requests are same-origin only.
+
+| Request | Purpose |
+| --- | --- |
+| `GET /api/config` | Public Supabase URL and publishable key, plus booking and test Checkout availability booleans |
+| `GET /api/rates` | Current provisional fare schedule, with `stopFeePerStop: null` while unconfigured |
+| `GET /api/me` | Current profile and Auth email |
+| `PATCH /api/me` | Update the passenger name and phone; role is not writable |
+| `GET /api/address?q=...` | Public, rate-limited address suggestions with Geoapify place IDs |
+| `POST /api/route-quote` | Public, rate-limited route estimate; a passenger token saves a ten-minute quote only if priced completely |
+| `GET /api/bookings` | Passenger history or a driver's open queue and assigned rides, including recurring series IDs, as allowed by RLS |
+| `POST /api/bookings` | Create a ride request from a quote ID, idempotency key, and payment method; card requests start a test-mode authorization |
+| `POST /api/bookings/{id}/checkout-session` | Create or resume test Checkout for a pending card ride, retry capture after acceptance, or authorize a replacement hold if capture is no longer possible |
+| `POST /api/bookings/{id}/payment-received` | Record an assigned driver's receipt of an arrival payment |
+| `POST /api/stripe/webhook` | Verify and process signed Stripe authorization, capture, cancellation, and refund events; this endpoint uses Stripe's signature instead of a passenger session |
+| `POST /api/bookings/{id}/cancel` | Cancel an owned pending ride request |
+| `POST /api/driver-response` | Accept or decline a request as an invited driver |
+| `GET /api/driver/availability` | Read the driver's weekly schedule |
+| `PUT /api/driver/availability` | Replace the driver's weekly schedule atomically |
+| `POST /api/recurring-bookings` | Create a weekly series of individual ride requests |
+| `POST /api/recurring-bookings/{id}/cancel` | Cancel a series and its remaining pending occurrences |
+| `GET /api/map/{z}/{x}/{y}.png` | Same-origin Geoapify raster map tile proxy |
+
+The quote request accepts `{ pickup: { placeId }, stops: [{ placeId }], destination: { placeId }, pickupAt, passengerCount }`; `stops` is optional and limited to three ordered intermediate stops. The Worker resolves canonical labels and coordinates from Geoapify, verifies that each selected point is in Ohio, Kentucky, or Indiana, requests the complete driving route, and prices it on the server. Multi-leg GeoJSON is flattened to a LineString for the map and saved with canonical stop snapshots. The fare response contains `stopCount`, `stopCharge`, `knownSubtotal`, `bookable`, and nullable `total`. Without a configured stop fee, a stopped route returns its known subtotal with `stopCharge: null`, `bookable: false`, and `total: null`; it cannot be booked. The browser cannot create or change quote rows.
+
+Driver availability accepts one window per ISO weekday (Monday 1 through Sunday 7), using local `HH:mm` times in `America/New_York`. Windows cannot cross midnight. Queue visibility and both driver response decisions are checked against the saved availability window for that pickup. Recurring schedules use the same weekday numbering and timezone; their inclusive local date range is limited to 90 calendar days. Missing or repeated daylight-saving times are rejected. Each occurrence is created as an individual request and can be accepted separately. Cancelling the series cancels its pending occurrences; already accepted rides remain assigned.
+
+Booking creation calls `create_booking_from_quote`, which locks the owned quote, checks expiry and unused status, snapshots its server-computed route and fare, writes the passenger contact snapshot, and consumes the quote in one transaction. Retrying with the same idempotency key returns the existing booking. A second key cannot book the same quote. `respond_to_booking` serializes driver decisions under a booking row lock, so only one driver can accept. Driver declines are recorded per driver; the request remains available to other drivers. `cancel_booking` permits only the owning passenger to cancel a pending request; an assigned ride cannot be cancelled through this endpoint.
+
+RLS exposes passenger bookings to their owner, pending requests to promoted drivers who have not declined them and whose availability matches the pickup time, and assigned rides to their assigned driver. Passenger contact is stored separately; drivers can read it only after assignment. Route labels, coordinates, ordered stops, route geometry, pickup time, passenger count, and fare are stored with the quote and each booking. Pickup, stop, and destination points must be in Ohio, Kentucky, or Indiana.
+
+When the payment migration is applied and Preview test secrets are set, a passenger can open Checkout for a pending single card ride. Checkout amount and currency come from the stored server fare snapshot; Stripe places a manual hold. A signed webhook must confirm the full matching authorization before the ride appears in the driver queue. Acceptance triggers capture of that exact amount, and a signed, deduplicated success event marks the ride paid; a browser redirect alone never marks a payment authorized or paid. A failed or expired hold stays out of the driver queue until the passenger retries or selects an arrival method. Weekly ride occurrences use the selected arrival method separately. For arrival methods, the assigned driver records receipt; only Stripe Dashboard activity confirms Tap to Pay itself. Pending ride cancellation releases an uncaptured card hold; post-capture refunds remain manual in the Stripe Dashboard. Payment attempts are stored in the non-exposed `private` schema, while booking payment method and status are visible only through the existing owner/assigned-driver booking policies.
+
+## Build and validation
+
+Run the existing tests with:
+
+```sh
+npm test
+```
+
+The package currently defines no compilation/bundling step. The manual GitHub deploy workflow runs this test command before `wrangler deploy`; the connected Cloudflare Worker Builds path deploys `main` without running it. On 2026-12-06, `npm test` passed 76 tests before the follow-up fixes and 79 after them. `npm run build` is not defined; a Wrangler 4.171.0 dry run completed successfully.
+
+## Readiness record — 2026-12-06
+
+This record separates local source checks from live settings. No production deployment, database migration, DNS change, email send, Stripe transaction, or Proxmox configuration change was made during this review.
+
+### Verified
+
+- The MacBook sync branch `codex/steadlane-macbook-sync` is based on `main` at `5b9e319`, the same commit as `origin/main`. It preserves substantial pre-existing local work. At the start of the Dec 6 reconciliation, `freebuff/83a0a14c40b0ad5dd5750efa` was six commits ahead at `063d00a` and differed from the complete local working tree in 37 paths. The local Worker and payment migration contain different edits, so the branches were not merged or replaced. GitHub PR #2 remains a draft on the older working-beta branch; PR #3 is the D1 implementation.
+- After the local Worker fixes, `npm test` passes 79 tests. There is no `build` script; Wrangler 4.171.0 completes a local deploy dry run. Wrangler 4.36.0 completes a dry run but warns that it does not recognize the current `previews` block.
+- The public Production `/api/config` endpoint returns HTTP 200 and reports `bookingRequestsEnabled: false`, `rideLifecycleEnabled: false`, and `stripePaymentsEnabled: false`. `/api/rates` reports provisional USD rates with `stopFeePerStop: null`. The page, manifest, and service worker return HTTP 200. This does not verify signed-in flows, database migrations, provider secrets, or dashboard settings.
+- The local Worker now defaults `BOOKING_ENABLED` off. It gates new single and recurring rides, driver decisions, and arrival-payment receipt writes; public route estimates remain available and do not save passenger quote rows while the gate is off. Driver payment receipt routing is covered by a synthetic Worker test.
+- The browser now also reads `bookingRequestsEnabled` from `/api/config` and hides request/sign-in-to-request actions while that server gate is off. The Worker remains authoritative. The local route map stores its normalized route in the render closure, preserves the loading/error status nodes, and ignores stale tile failures after a rerender.
+
+### Product and data gates
+
+- Fare values remain sample estimates and are not approved customer pricing. The stop fee is unset, so multi-stop rides cannot be booked. No owner/admin console exists; driver promotion is a privileged Supabase SQL action.
+- The local migration directory contains only the initial booking and payment migrations. The later recurring-idempotency, driver-overlap, and ride-lifecycle migrations exist on the separate GitHub branch. Source review found the recurring-idempotency and driver-overlap migrations structurally compatible with the initial booking schema, but no live migration history or database schema was checked; the lifecycle migration also has no matching local Worker/UI integration. The local Stripe migration is a major rewrite under the same version as GitHub's older payment migration. Do not assume any hosted migration state or port/replay payment or lifecycle SQL without checking the live history and reconciling contracts.
+- A driver availability read failure currently re-enables Save with blank fields; saving after a transient failure could replace the stored weekly schedule. Fix this before inviting drivers. The client also does not yet use the new booking-availability flag to disable its submit controls, so the Worker safely rejects a request that the UI may still offer. The local PWA uses a fixed `steadlane-shell-v2` cache and an unversioned app module; production serves `steadlane-shell-v9` and a versioned app module. Reconcile cache versions with local edits before relying on installed clients.
+- Source review found semantic landmarks, keyboard handling, focus styles, and responsive/dark-mode rules. No browser-based mobile, screen-reader, or visual regression check was run. Retention/deletion rules, production RLS state, monitoring/alerts, backups, and a restore exercise remain unverified.
+
+### Email and infrastructure gates
+
+- Nominet RDAP reports `steadlane.now` registered through 2027-12-01 with Namecheap and Cloudflare nameservers. Current apex MX points to Namecheap forwarding and the SPF record authorizes that forwarding service. No DMARC TXT record or sender subdomain records were found; common DKIM selectors checked were absent. No SPF/DKIM/DMARC alignment test has been run with Gmail or Outlook.
+- The MacBook's current network has a residential Spectrum PTR. IP stability is not established. IPv4 TCP checks to an external MX on port 25 and authenticated submission on port 587 timed out from the MacBook network; SMTP reachability from the mail VM itself is untested.
+- Proxmox VM 108 `steadlane-mail` is running on `vmbr0`; its VM-level Firewall option reports `No` although the virtual NIC has a firewall flag, no VM firewall rules are configured, and the guest agent is not running. Network isolation and public forwarding were not verified. Do not route public SMTP traffic to this VM until isolation, IP/PTR, and connectivity gates pass.
+- Supabase custom SMTP settings, Stripe test keys/webhook, authenticated Production flows, and actual Gmail/Outlook delivery were not verified. Keep email confirmation enabled and do not invite external users until custom SMTP delivery passes Gmail/Outlook alignment checks. Self-hosted delivery is not ready on the observed residential network.
