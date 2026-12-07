@@ -84,6 +84,7 @@ let isCancellingBooking = false;
 let isLoadingHistory = false;
 let isLoadingDriverQueue = false;
 let isLoadingAvailability = false;
+let driverAvailabilityLoaded = false;
 let isSavingAvailability = false;
 let isRequestingRecurring = false;
 let signedInRole = null;
@@ -1762,11 +1763,28 @@ async function loadDriverQueue({ quiet = false } = {}) {
   }
 }
 
+function updateDriverAvailabilityControls() {
+  const canEditAvailability = driverAvailabilityLoaded && !isLoadingAvailability;
+  for (const row of $$(".availability-day")) {
+    const checkbox = row.querySelector('input[name="availability-day"]');
+    checkbox.disabled = !canEditAvailability;
+    for (const input of row.querySelectorAll('input[type="time"]')) {
+      input.disabled = !canEditAvailability || !checkbox.checked;
+      input.required = canEditAvailability && checkbox.checked;
+    }
+  }
+  $("#save-availability-button").disabled =
+    !canEditAvailability || !navigator.onLine || isSavingAvailability;
+}
+
 async function loadDriverAvailability() {
   if (!bookingApi || isLoadingAvailability || !navigator.onLine || signedInRole !== "driver") return;
   isLoadingAvailability = true;
+  driverAvailabilityLoaded = false;
   hidden("#availability-loading", false);
   hidden("#availability-error", true);
+  hidden("#availability-retry-button", true);
+  updateDriverAvailabilityControls();
   const form = $("#availability-form");
   for (const input of form.querySelectorAll("input, button")) input.disabled = true;
   try {
@@ -1788,27 +1806,26 @@ async function loadDriverAvailability() {
       start.value = enabled ? String(byDay.get(day).startTime || "").slice(0, 5) : "";
       end.value = enabled ? String(byDay.get(day).endTime || "").slice(0, 5) : "";
     }
+    driverAvailabilityLoaded = true;
     hidden("#availability-empty", availability.length > 0);
   } catch (error) {
     hidden("#availability-error", false);
+    hidden("#availability-retry-button", false);
     text("#availability-error", errorMessage(error, "We couldn’t load your availability. Try again."));
   } finally {
     hidden("#availability-loading", true);
-    for (const input of form.querySelectorAll("input, button")) input.disabled = false;
-    for (const row of $$(".availability-day")) {
-      const active = row.querySelector('input[name="availability-day"]').checked;
-      row.querySelectorAll('input[type="time"]').forEach((input) => {
-        input.disabled = !active;
-        input.required = active;
-      });
-    }
     isLoadingAvailability = false;
+    updateDriverAvailabilityControls();
   }
 }
 
 async function saveDriverAvailability(event) {
   event.preventDefault();
   if (signedInRole !== "driver" || !bookingApi || !navigator.onLine || isSavingAvailability) return;
+  if (!driverAvailabilityLoaded) {
+    setFormError($("#availability-form-error"), "Load your saved weekly availability before saving changes.");
+    return;
+  }
   const rows = $$(".availability-day");
   const availability = [];
   setFormError($("#availability-form-error"), "");
@@ -1850,7 +1867,7 @@ async function saveDriverAvailability(event) {
     text("#availability-save-status", "");
   } finally {
     isSavingAvailability = false;
-    $("#save-availability-button").disabled = !navigator.onLine;
+    updateDriverAvailabilityControls();
   }
 }
 
@@ -1949,6 +1966,7 @@ async function loadPublicPricing() {
 }
 
 async function initializeApplication() {
+  updateDriverAvailabilityControls();
   setMinimumPickupTime();
   showAuthTab("login");
   syncScheduleMode();
@@ -2051,7 +2069,7 @@ function updateNetworkState() {
   setCheckoutButton(payForRideButton, currentBookingStatus === "accepted" ? currentBooking : null, { opening: activeCheckoutBookingId === currentBooking?.id });
   setCheckoutButton(payForPendingRideButton, currentBookingStatus === "requested" ? currentBooking : null, { opening: activeCheckoutBookingId === currentBooking?.id });
   signInButton.disabled = !navigator.onLine || Boolean(authSetupError) || !authClient;
-  if (!isSavingAvailability) $("#save-availability-button").disabled = !navigator.onLine;
+  updateDriverAvailabilityControls();
   for (const button of $$("#driver-list [data-action]")) {
     const request = button.closest("[data-driver-request]");
     button.disabled = !navigator.onLine || !driverActionAllowed(button.dataset.action, request);
@@ -2346,6 +2364,7 @@ payForPendingRideButton.addEventListener("click", () => void startCheckout({
 $("#driver-list").addEventListener("click", (event) => void handleDriverAction(event));
 $("#history-list").addEventListener("click", (event) => void handleHistoryAction(event));
 $("#availability-form").addEventListener("submit", (event) => void saveDriverAvailability(event));
+$("#availability-retry-button").addEventListener("click", () => void loadDriverAvailability());
 for (const checkbox of $$(".availability-day input[name='availability-day']")) {
   checkbox.addEventListener("change", () => {
     const row = checkbox.closest(".availability-day");
