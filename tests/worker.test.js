@@ -433,6 +433,191 @@ test("anonymous route estimates work without Supabase and never persist a quote"
   assert.equal(calls.some((url) => url.origin === SUPABASE_URL), false);
 });
 
+test("route quotes retry an unreachable named place with the exact in-area Geoapify result", async (t) => {
+  const calls = [];
+  let storedQuote;
+  let routeCalls = 0;
+  installFetchMock(t, async (input, init = {}) => {
+    const url = new URL(input);
+    const method = (init.method || "GET").toUpperCase();
+    const headers = new Headers(init.headers);
+    calls.push({ url, method, headers, body: init.body });
+
+    if (url.href === `${SUPABASE_URL}/auth/v1/user`) {
+      return jsonResponse({ id: USER_ID, email: "passenger@example.test" });
+    }
+    if (url.origin === SUPABASE_URL && url.pathname === "/rest/v1/profiles") {
+      return jsonResponse([{ id: USER_ID, role: "passenger", full_name: "Passenger Example", phone: "+1 555 0100" }]);
+    }
+    if (url.origin === "https://api.geoapify.com" && url.pathname === "/v2/place-details") {
+      const airport = url.searchParams.get("id") === "cvg-airport-place-id-001";
+      return jsonResponse({
+        features: [{
+          properties: airport
+            ? {
+                feature_type: "details",
+                place_id: "canonical-cvg-airport-place-id-001",
+                formatted: "Cincinnati/Northern Kentucky International Airport, Hebron, KY",
+                lat: 39.0499064,
+                lon: -84.6651575,
+                country_code: "us",
+                state_code: "KY",
+                name: "Cincinnati/Northern Kentucky International Airport",
+                datasource: { sourcename: "openstreetmap", raw: { osm_type: "r", osm_id: 9267410 } },
+              }
+            : {
+                feature_type: "details",
+                place_id: "canonical-union-terminal-place-id-002",
+                formatted: "Cincinnati Union Terminal, Cincinnati, OH",
+                lat: 39.1099541,
+                lon: -84.5374729,
+                country_code: "us",
+                state_code: "OH",
+              },
+        }],
+      });
+    }
+    if (url.origin === "https://api.geoapify.com" && url.pathname === "/v1/routing") {
+      routeCalls += 1;
+      if (routeCalls === 1) {
+        assert.equal(url.searchParams.get("waypoints"), "39.0499064,-84.6651575|39.1099541,-84.5374729");
+        return jsonResponse({ statusCode: 400, error: "Bad Request", message: "No suitable edges near location. Please check waypoint coordinate order (lat/lon)." }, 400);
+      }
+      assert.equal(routeCalls, 2);
+      assert.equal(url.searchParams.get("waypoints"), "39.0552484,-84.6561674|39.1099541,-84.5374729");
+      return jsonResponse({
+        features: [{
+          properties: { distance: 8_046.72, time: 600 },
+          geometry: { type: "LineString", coordinates: [[-84.6561674, 39.0552484], [-84.5374729, 39.1099541]] },
+        }],
+      });
+    }
+    if (url.origin === "https://api.geoapify.com" && url.pathname === "/v1/geocode/search") {
+      assert.equal(url.searchParams.get("name"), "Cincinnati/Northern Kentucky International Airport");
+      assert.equal(url.searchParams.get("type"), "amenity");
+      assert.equal(url.searchParams.get("filter"), "rect:-90,36,-80,42.2|countrycode:us");
+      assert.equal(url.searchParams.get("apiKey"), GEOAPIFY_API_KEY);
+      return jsonResponse({
+        features: [
+          {
+            properties: {
+              place_id: "cvg-airport-place-id-001",
+              formatted: "Same airport outside the service area",
+              lat: 40.5,
+              lon: -80.2,
+              country_code: "us",
+              state_code: "PA",
+              result_type: "amenity",
+            },
+          },
+          {
+            properties: {
+              place_id: "different-airport-place-id-999",
+              formatted: "Cincinnati/Northern Kentucky International Airport, Hebron, KY",
+              lat: 39.04,
+              lon: -84.66,
+              country_code: "us",
+              state_code: "KY",
+              result_type: "amenity",
+              datasource: { sourcename: "openstreetmap" },
+            },
+          },
+          {
+            properties: {
+              place_id: "cvg-airport-place-id-001",
+              formatted: "Cincinnati/Northern Kentucky International Airport, Hebron, KY",
+              lat: 39.0552484,
+              lon: -84.6561674,
+              country_code: "us",
+              state_code: "KY",
+              result_type: "amenity",
+              datasource: { sourcename: "openstreetmap" },
+            },
+          },
+        ],
+      });
+    }
+    if (url.origin === SUPABASE_URL && url.pathname === "/rest/v1/ride_quotes") {
+      assert.equal(method, "POST");
+      assert.equal(headers.get("apikey"), SUPABASE_SECRET_KEY);
+      storedQuote = JSON.parse(init.body);
+      return new Response(null, { status: 201 });
+    }
+    assert.fail(`Unexpected mocked request: ${method} ${url.href}`);
+  });
+
+  const response = await worker.fetch(
+    apiRequest("/api/route-quote", {
+      method: "POST",
+      headers: { authorization: `Bearer ${USER_TOKEN}` },
+      body: {
+        pickup: { placeId: "cvg-airport-place-id-001" },
+        destination: { placeId: "union-terminal-place-id-002" },
+        pickupAt: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
+        passengerCount: 1,
+      },
+    }),
+    makeEnv({ BOOKING_ENABLED: "true" }),
+  );
+  const payload = await response.json();
+
+  assert.equal(response.status, 201);
+  assert.equal(payload.quote.bookingEligible, true);
+  assert.equal(payload.quote.route.distanceMiles, 5);
+  assert.equal(storedQuote.pickup_latitude, 39.0552484);
+  assert.equal(storedQuote.pickup_longitude, -84.6561674);
+  assert.equal(storedQuote.destination_latitude, 39.1099541);
+  assert.equal(storedQuote.destination_longitude, -84.5374729);
+  assert.equal(calls.filter(({ url }) => url.pathname === "/v1/routing").length, 2);
+  assert.equal(calls.filter(({ url }) => url.pathname === "/v1/geocode/search").length, 1);
+});
+
+test("route quotes do not retry non-placement Geoapify errors", async (t) => {
+  let routeCalls = 0;
+  let nameSearchCalls = 0;
+  installFetchMock(t, async (input) => {
+    const url = new URL(input);
+    if (url.origin === "https://api.geoapify.com" && url.pathname === "/v2/place-details") {
+      const airport = url.searchParams.get("id") === "no-path-airport-place-id-001";
+      return jsonResponse({
+        features: [{
+          properties: airport
+            ? { feature_type: "details", place_id: "no-path-airport-place-id-001", formatted: "Airport, Hebron, KY", lat: 39.0499, lon: -84.6651, country_code: "us", state_code: "KY", name: "Airport" }
+            : { feature_type: "details", place_id: "no-path-destination-place-id-002", formatted: "Cincinnati, OH", lat: 39.1099, lon: -84.5374, country_code: "us", state_code: "OH" },
+        }],
+      });
+    }
+    if (url.origin === "https://api.geoapify.com" && url.pathname === "/v1/routing") {
+      routeCalls += 1;
+      return jsonResponse({ statusCode: 400, error: "Bad Request", message: "No path could be found for input." }, 400);
+    }
+    if (url.origin === "https://api.geoapify.com" && url.pathname === "/v1/geocode/search") {
+      nameSearchCalls += 1;
+      return jsonResponse({ features: [] });
+    }
+    assert.fail(`Unexpected request: ${url.href}`);
+  });
+
+  const response = await worker.fetch(
+    apiRequest("/api/route-quote", {
+      method: "POST",
+      body: {
+        pickup: { placeId: "no-path-airport-place-id-001" },
+        destination: { placeId: "no-path-destination-place-id-002" },
+        pickupAt: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
+        passengerCount: 1,
+      },
+    }),
+    makeEnv({ SUPABASE_URL: "", SUPABASE_PUBLISHABLE_KEY: "", SUPABASE_SECRET_KEY: undefined }),
+  );
+  const payload = await response.json();
+
+  assert.equal(response.status, 502);
+  assert.equal(payload.error.code, "maps_unavailable");
+  assert.equal(routeCalls, 1);
+  assert.equal(nameSearchCalls, 0);
+});
+
 test("multi-stop route estimates preserve stops, flatten route legs, and remain unbookable without a stop fee", async (t) => {
   const calls = [];
   installFetchMock(t, async (input) => {
@@ -523,7 +708,7 @@ test("public address autocomplete filters to Ohio, Kentucky, and Indiana without
           { properties: { place_id: "michigan-result-004", formatted: "Detroit, MI", lat: 42.331, lon: -83.046, country_code: "us", state_code: "MI" } },
           { properties: { place_id: "virginia-result-005", formatted: "Bristol, VA", lat: 36.596, lon: -82.188, country_code: "us", state_code: "VA" } },
           { properties: { place_id: "pennsylvania-result-006", formatted: "Erie, PA", lat: 42.129, lon: -80.085, country_code: "us", state_code: "PA" } },
-          { properties: { place_id: "ohio-result-001", formatted: "Cincinnati, OH", lat: 39.1, lon: -84.5, country_code: "us", state_code: "OH" } },
+          { properties: { place_id: "ohio-result-001", formatted: "Cincinnati, OH", lat: 39.1, lon: -84.5, country_code: "us", state_code: "OH", result_type: "city" } },
           { properties: { place_id: "kentucky-result-002", formatted: "Louisville, KY", lat: 38.25, lon: -85.75, country_code: "us", state_code: "US-KY" } },
           { properties: { place_id: "indiana-result-003", formatted: "Indianapolis, IN", lat: 39.77, lon: -86.16, country_code: "us", state_code: "Indiana" } },
           { properties: { place_id: "western-kentucky-result-004", formatted: "Paducah, KY", lat: 37.083, lon: -88.6, country_code: "us", state_code: "KY" } },
@@ -558,47 +743,66 @@ test("public address autocomplete filters to Ohio, Kentucky, and Indiana without
   }
 });
 
-test("autocomplete retries as an amenity search when no valid in-area matches are found", async (t) => {
+test("named-place search finds the Cincinnati airport and filters other states", async (t) => {
   const requests = [];
   installFetchMock(t, async (input) => {
     const url = new URL(input);
     requests.push({
       pathname: url.pathname,
       text: url.searchParams.get("text"),
+      name: url.searchParams.get("name"),
       type: url.searchParams.get("type"),
+      limit: url.searchParams.get("limit"),
       filter: url.searchParams.get("filter"),
     });
-    assert.equal(url.pathname, "/v1/geocode/autocomplete");
-    assert.equal(url.searchParams.get("text"), "CVG airport");
     assert.equal(url.searchParams.get("filter"), "rect:-90,36,-80,42.2|countrycode:us");
     assert.equal(url.searchParams.get("format"), "geojson");
     assert.equal(url.searchParams.get("apiKey"), GEOAPIFY_API_KEY);
     if (requests.length === 1) {
+      assert.equal(url.pathname, "/v1/geocode/autocomplete");
+      assert.equal(url.searchParams.get("text"), "CVG airport in Cincinnati/Hebron KY");
+      assert.equal(url.searchParams.get("name"), null);
       assert.equal(url.searchParams.get("type"), null);
+      assert.equal(url.searchParams.get("limit"), "20");
       return jsonResponse({
         features: [
           {
             properties: {
-              place_id: "pittsburgh-primary-result-id",
-              formatted: "Pittsburgh International Airport, Pittsburgh, PA, United States",
-              lat: 40.4961,
-              lon: -80.2567,
+              place_id: "cvg-fire-station-place-id",
+              formatted: "CVG Airport Fire Station #2, Clay Drive, Boone County, KY 41025, United States",
+              lat: 39.0623537,
+              lon: -84.6649254,
               country_code: "us",
-              state_code: "PA",
+              state_code: "KY",
+              result_type: "amenity",
             },
           },
         ],
       });
     }
+    assert.equal(url.pathname, "/v1/geocode/search");
+    assert.equal(url.searchParams.get("text"), null);
+    assert.equal(url.searchParams.get("name"), "CVG airport");
     assert.equal(url.searchParams.get("type"), "amenity");
+    assert.equal(url.searchParams.get("limit"), "10");
     return jsonResponse({
       features: [
         {
           properties: {
             place_id: "cincinnati-nky-airport-place-id",
-            formatted: "Cincinnati/Northern Kentucky International Airport, Hebron, KY, United States",
-            lat: 39.0527,
-            lon: -84.6678,
+            formatted: "Cincinnati/Northern Kentucky International Airport, Wendell Ford Boulevard, Boone County, KY 41025, United States of America",
+            lat: 39.0552484,
+            lon: -84.6561674,
+            country_code: "us",
+            state_code: "KY",
+          },
+        },
+        {
+          properties: {
+            place_id: "cvg-fire-station-place-id",
+            formatted: "CVG Airport Fire Station #2, Clay Drive, Boone County, KY 41025, United States",
+            lat: 39.0623537,
+            lon: -84.6649254,
             country_code: "us",
             state_code: "KY",
           },
@@ -618,7 +822,7 @@ test("autocomplete retries as an amenity search when no valid in-area matches ar
   });
 
   const response = await worker.fetch(
-    apiRequest("/api/address?q=CVG%20airport"),
+    apiRequest("/api/address?q=CVG%20airport%20in%20Cincinnati%2FHebron%20KY"),
     makeEnv({ SUPABASE_URL: "", SUPABASE_PUBLISHABLE_KEY: "", SUPABASE_SECRET_KEY: undefined }),
   );
   const payload = await response.json();
@@ -627,25 +831,78 @@ test("autocomplete retries as an amenity search when no valid in-area matches ar
   assert.deepEqual(payload.suggestions, [
     {
       placeId: "cincinnati-nky-airport-place-id",
-      label: "Cincinnati/Northern Kentucky International Airport, Hebron, KY, United States",
-      lat: 39.0527,
-      lon: -84.6678,
+      label: "Cincinnati/Northern Kentucky International Airport, Wendell Ford Boulevard, Boone County, KY 41025, United States of America",
+      lat: 39.0552484,
+      lon: -84.6561674,
+    },
+    {
+      placeId: "cvg-fire-station-place-id",
+      label: "CVG Airport Fire Station #2, Clay Drive, Boone County, KY 41025, United States",
+      lat: 39.0623537,
+      lon: -84.6649254,
     },
   ]);
   assert.deepEqual(requests, [
     {
       pathname: "/v1/geocode/autocomplete",
-      text: "CVG airport",
+      text: "CVG airport in Cincinnati/Hebron KY",
+      name: null,
       type: null,
+      limit: "20",
       filter: "rect:-90,36,-80,42.2|countrycode:us",
     },
     {
-      pathname: "/v1/geocode/autocomplete",
-      text: "CVG airport",
+      pathname: "/v1/geocode/search",
+      text: null,
+      name: "CVG airport",
       type: "amenity",
+      limit: "10",
       filter: "rect:-90,36,-80,42.2|countrycode:us",
     },
   ]);
+});
+
+test("named-place search removes only the trailing location qualifier", async (t) => {
+  const requests = [];
+  installFetchMock(t, async (input) => {
+    const url = new URL(input);
+    requests.push(url);
+    assert.equal(url.searchParams.get("filter"), "rect:-90,36,-80,42.2|countrycode:us");
+    assert.equal(url.searchParams.get("format"), "geojson");
+    assert.equal(url.searchParams.get("apiKey"), GEOAPIFY_API_KEY);
+    if (url.pathname === "/v1/geocode/autocomplete") {
+      assert.equal(url.searchParams.get("text"), "Hole in the Wall in Newport KY");
+      return jsonResponse({ features: [] });
+    }
+    assert.equal(url.pathname, "/v1/geocode/search");
+    assert.equal(url.searchParams.get("text"), null);
+    assert.equal(url.searchParams.get("name"), "Hole in the Wall");
+    assert.equal(url.searchParams.get("type"), "amenity");
+    return jsonResponse({
+      features: [
+        {
+          properties: {
+            place_id: "hole-in-the-wall-newport-place-id",
+            formatted: "Hole in the Wall, Newport, KY, United States",
+            lat: 38.9517,
+            lon: -84.3491,
+            country_code: "us",
+            state_code: "KY",
+          },
+        },
+      ],
+    });
+  });
+
+  const response = await worker.fetch(
+    apiRequest("/api/address?q=Hole%20in%20the%20Wall%20in%20Newport%20KY"),
+    makeEnv({ SUPABASE_URL: "", SUPABASE_PUBLISHABLE_KEY: "", SUPABASE_SECRET_KEY: undefined }),
+  );
+  const payload = await response.json();
+
+  assert.equal(response.status, 200);
+  assert.equal(payload.suggestions[0]?.label, "Hole in the Wall, Newport, KY, United States");
+  assert.deepEqual(requests.map((url) => url.pathname), ["/v1/geocode/autocomplete", "/v1/geocode/search"]);
 });
 
 test("explicit full address search uses Geoapify geocoding and keeps the state filter", async (t) => {
@@ -659,6 +916,8 @@ test("explicit full address search uses Geoapify geocoding and keeps the state f
     assert.equal(url.searchParams.get("filter"), "rect:-90,36,-80,42.2|countrycode:us");
     assert.equal(url.searchParams.get("format"), "geojson");
     assert.equal(url.searchParams.get("limit"), "20");
+    assert.equal(url.searchParams.get("name"), null);
+    assert.equal(url.searchParams.get("type"), null);
     assert.equal(url.searchParams.get("apiKey"), GEOAPIFY_API_KEY);
     return jsonResponse({
       features: [

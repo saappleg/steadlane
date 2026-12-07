@@ -349,6 +349,33 @@ async function fetchGeoapifyJson(url) {
   }
 }
 
+async function fetchGeoapifyRouteJson(url) {
+  let response;
+  try {
+    response = await fetch(url, { signal: AbortSignal.timeout(12_000), cache: "no-store" });
+  } catch {
+    fail(502, "maps_unavailable", "The address or route service could not be reached.");
+  }
+  let payload;
+  try {
+    payload = await response.json();
+  } catch {
+    fail(502, "maps_invalid_response", "The address or route service returned an invalid response.");
+  }
+  if (!response.ok) {
+    if (response.status === 429) fail(503, "maps_busy", "The address or route service is busy. Try again shortly.");
+    if (
+      response.status === 400 &&
+      typeof payload?.message === "string" &&
+      payload.message.startsWith("No suitable edges near location.")
+    ) {
+      return null;
+    }
+    fail(502, "maps_unavailable", "The address or route service could not complete the request.");
+  }
+  return payload;
+}
+
 async function supabaseRequest(env, path, { method = "GET", accessToken, secretKey, body, prefer } = {}) {
   const config = currentConfig(env);
   if (!config) fail(503, "supabase_not_configured", "The booking service is not configured yet.");
@@ -568,6 +595,15 @@ async function getPlaceDetails(placeId, apiKey) {
     ? properties.country_code.trim().toLowerCase()
     : "";
   const stateCode = normalizeServiceStateCode(properties);
+  const sourceName = typeof properties?.datasource?.sourcename === "string"
+    ? properties.datasource.sourcename.trim().toLowerCase()
+    : "";
+  const rawOsmType = properties?.datasource?.raw?.osm_type;
+  const osmType = typeof rawOsmType === "string" && /^[nwr]$/i.test(rawOsmType)
+    ? rawOsmType.toLowerCase()
+    : "";
+  const rawOsmId = Number(properties?.datasource?.raw?.osm_id);
+  const osmId = Number.isSafeInteger(rawOsmId) && rawOsmId > 0 ? rawOsmId : null;
   if (
     !validCoordinate(latitude, longitude) ||
     !label ||
@@ -579,7 +615,74 @@ async function getPlaceDetails(placeId, apiKey) {
   ) {
     fail(400, "invalid_place", "Choose an address returned by the address suggestions.");
   }
-  return { label, latitude, longitude, placeId: returnedPlaceId, countryCode, stateCode };
+  const name = typeof properties?.name === "string" ? properties.name.trim() : "";
+  return {
+    label,
+    latitude,
+    longitude,
+    placeId: returnedPlaceId,
+    requestedPlaceId: placeId,
+    countryCode,
+    stateCode,
+    sourceName,
+    osmType,
+    osmId,
+    name: name.length <= MAX_LABEL_LENGTH ? name : "",
+  };
+}
+
+async function resolveRouteablePlace(place, apiKey) {
+  if (!place.name) return place;
+  const result = await fetchGeoapifyJson(
+    createGeoapifyAddressUrl("search", place.name, apiKey, { type: "amenity", nameSearch: true }),
+  );
+  const acceptedPlaceIds = new Set([place.placeId, place.requestedPlaceId]);
+  const inAreaSuggestions = addressSuggestions(result?.features);
+  const matchingPlace = inAreaSuggestions.find((suggestion) =>
+    acceptedPlaceIds.has(suggestion.placeId) && suggestion.label === place.label,
+  );
+  const matchingFeature = Array.isArray(result?.features)
+    ? result.features.find((feature) => {
+        const properties = feature?.properties;
+        const featureLabel = typeof properties?.formatted === "string" ? properties.formatted.trim() : "";
+        return properties?.place_id === matchingPlace?.placeId &&
+          properties?.result_type === "amenity" &&
+          featureLabel === place.label &&
+          isInsideServiceArea({
+            latitude: Number(properties?.lat),
+            longitude: Number(properties?.lon),
+            countryCode: typeof properties?.country_code === "string" ? properties.country_code.trim().toLowerCase() : "",
+            stateCode: normalizeServiceStateCode(properties),
+          });
+      })
+    : null;
+  const matchingSourceName = typeof matchingFeature?.properties?.datasource?.sourcename === "string"
+    ? matchingFeature.properties.datasource.sourcename.trim().toLowerCase()
+    : "";
+  if (
+    !matchingPlace ||
+    !place.sourceName ||
+    !place.osmType ||
+    !place.osmId ||
+    matchingSourceName !== place.sourceName
+  ) return place;
+  return {
+    ...place,
+    latitude: Number(matchingFeature.properties.lat),
+    longitude: Number(matchingFeature.properties.lon),
+  };
+}
+
+function createGeoapifyRouteUrl(places, stopCount, apiKey) {
+  const url = new URL("https://api.geoapify.com/v1/routing");
+  url.searchParams.set(
+    "waypoints",
+    places.map((place) => `${place.latitude},${place.longitude}`).join("|"),
+  );
+  url.searchParams.set("mode", "drive");
+  if (stopCount) url.searchParams.set("intermediate_waypoint_mode", "stopover");
+  url.searchParams.set("apiKey", apiKey);
+  return url;
 }
 
 function normalizeRouteGeometry(geometry) {
@@ -668,24 +771,34 @@ async function createRouteQuote(request, env) {
   if (resolvedPlaces.some((place) => !isInsideServiceArea(place))) {
     fail(422, "outside_service_area", "Pickup, stops, and destination must be within Ohio, Kentucky, or Indiana.");
   }
-  const pickup = resolvedPlaces[0];
-  const destination = resolvedPlaces.at(-1);
-  const stops = resolvedPlaces.slice(1, -1).map((place) => ({
+  let routePlaces = resolvedPlaces;
+  let routePayload = await fetchGeoapifyRouteJson(
+    createGeoapifyRouteUrl(routePlaces, stopPlaceIds.length, apiKey),
+  );
+  if (routePayload === null) {
+    const routeablePlaces = await Promise.all(resolvedPlaces.map((place) => resolveRouteablePlace(place, apiKey)));
+    const hasAlternateWaypoint = routeablePlaces.some((place, index) =>
+      place.latitude !== resolvedPlaces[index].latitude || place.longitude !== resolvedPlaces[index].longitude,
+    );
+    if (hasAlternateWaypoint) {
+      routePlaces = routeablePlaces;
+      routePayload = await fetchGeoapifyRouteJson(
+        createGeoapifyRouteUrl(routePlaces, stopPlaceIds.length, apiKey),
+      );
+    }
+  }
+  if (routePayload === null) {
+    fail(422, "route_unavailable", "A valid driving route could not be calculated for those addresses.");
+  }
+
+  const pickup = routePlaces[0];
+  const destination = routePlaces.at(-1);
+  const stops = routePlaces.slice(1, -1).map((place) => ({
     place_id: place.placeId,
     label: place.label,
     latitude: place.latitude,
     longitude: place.longitude,
   }));
-
-  const routeUrl = new URL("https://api.geoapify.com/v1/routing");
-  routeUrl.searchParams.set(
-    "waypoints",
-    resolvedPlaces.map((place) => `${place.latitude},${place.longitude}`).join("|"),
-  );
-  routeUrl.searchParams.set("mode", "drive");
-  if (stops.length) routeUrl.searchParams.set("intermediate_waypoint_mode", "stopover");
-  routeUrl.searchParams.set("apiKey", apiKey);
-  const routePayload = await fetchGeoapifyJson(routeUrl);
   const routeFeature = Array.isArray(routePayload?.features) ? routePayload.features[0] : null;
   const distanceMeters = Number(routeFeature?.properties?.distance);
   const durationSeconds = Math.ceil(Number(routeFeature?.properties?.time));
@@ -841,20 +954,63 @@ async function searchAddresses(request, env) {
   const apiKey = requireGeoapifyKey(env);
   const endpoint = mode === "full" ? "search" : "autocomplete";
   const addressResult = await fetchGeoapifyJson(createGeoapifyAddressUrl(endpoint, query, apiKey));
-  let suggestions = addressSuggestions(addressResult?.features);
-  if (!suggestions.length) {
-    const amenityResult = await fetchGeoapifyJson(
-      createGeoapifyAddressUrl(endpoint, query, apiKey, { type: "amenity" }),
-    );
-    suggestions = addressSuggestions(amenityResult?.features);
+  const addressMatches = addressSuggestions(addressResult?.features);
+  const nameQuery = placeNameSearchQuery(query);
+  if (!shouldSearchPlaceName(nameQuery, addressResult?.features, addressMatches)) {
+    return { suggestions: addressMatches };
   }
-  return { suggestions };
+
+  const placeResult = await fetchGeoapifyJson(
+    createGeoapifyAddressUrl("search", nameQuery, apiKey, { type: "amenity", nameSearch: true }),
+  );
+  const placeMatches = addressSuggestions(placeResult?.features);
+  return { suggestions: mergeAddressSuggestions(placeMatches, addressMatches) };
 }
 
-function createGeoapifyAddressUrl(endpoint, query, apiKey, { type } = {}) {
+function placeNameSearchQuery(query) {
+  let withoutLocation = query.trim();
+  if (/\b(?:OH|Ohio|KY|Kentucky|IN|Indiana)\s*$/i.test(withoutLocation)) {
+    const locationSeparator = withoutLocation.toLowerCase().lastIndexOf(" in ");
+    if (locationSeparator > 0) {
+      withoutLocation = withoutLocation.slice(0, locationSeparator).trim();
+    } else {
+      withoutLocation = withoutLocation
+        .replace(/,\s*[^,]+,\s*(?:OH|Ohio|KY|Kentucky|IN|Indiana)\s*$/i, "")
+        .replace(/,\s*[^,]*\b(?:OH|Ohio|KY|Kentucky|IN|Indiana)\s*$/i, "")
+        .trim();
+    }
+  }
+  const streetNameSuffix = /(?:^|\s)(?:street|st\.?|road|rd\.?|avenue|ave\.?|boulevard|blvd\.?|drive|dr\.?|lane|ln\.?|court|ct\.?|circle|cir\.?|highway|hwy\.?|parkway|pkwy\.?|route)\s*$/i;
+  if (
+    !withoutLocation ||
+    /^\d/.test(withoutLocation) ||
+    streetNameSuffix.test(withoutLocation)
+  ) {
+    return "";
+  }
+  return withoutLocation;
+}
+
+function shouldSearchPlaceName(nameQuery, features, addressMatches) {
+  if (!nameQuery) return false;
+  if (/\b(?:airport|hospital|clinic|university|college|school|hotel|mall|terminal|station|stadium|arena|museum|park)\b/i.test(nameQuery)) {
+    return true;
+  }
+  const matchedPlaceIds = new Set(addressMatches.map(({ placeId }) => placeId));
+  const clearAddressTypes = new Set(["building", "street", "suburb", "district", "postcode", "city", "county", "state", "country"]);
+  return !(
+    Array.isArray(features) &&
+    features.some((feature) =>
+      matchedPlaceIds.has(feature?.properties?.place_id) &&
+      clearAddressTypes.has(feature?.properties?.result_type),
+    )
+  );
+}
+
+function createGeoapifyAddressUrl(endpoint, query, apiKey, { type, nameSearch = false } = {}) {
   const url = new URL(`https://api.geoapify.com/v1/geocode/${endpoint}`);
-  url.searchParams.set("text", query);
-  url.searchParams.set("limit", "20");
+  url.searchParams.set(nameSearch ? "name" : "text", query);
+  url.searchParams.set("limit", nameSearch ? "10" : "20");
   url.searchParams.set("lang", "en");
   if (type) url.searchParams.set("type", type);
   url.searchParams.set(
@@ -895,6 +1051,15 @@ function addressSuggestions(features) {
     suggestions.push({ placeId, label, lat: latitude, lon: longitude });
   }
   return suggestions;
+}
+
+function mergeAddressSuggestions(preferredSuggestions, otherSuggestions) {
+  const seen = new Set();
+  return [...preferredSuggestions, ...otherSuggestions].filter((suggestion) => {
+    if (seen.has(suggestion.placeId)) return false;
+    seen.add(suggestion.placeId);
+    return true;
+  });
 }
 
 function validateAvailability(input) {
