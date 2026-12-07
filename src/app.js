@@ -2239,36 +2239,38 @@ $("#password-recovery-back").addEventListener("click", () => {
 });
 
 $("#login-form").addEventListener("submit", async (event) => {
+  const form = event.currentTarget;
   event.preventDefault();
   setFormError($("#login-error"), "");
-  if (!event.currentTarget.reportValidity()) return;
-  setAuthFormBusy(event.currentTarget, true);
+  if (!form.reportValidity()) return;
+  setAuthFormBusy(form, true);
   text("#login-status", "Signing in…");
   try {
-    const formData = new FormData(event.currentTarget);
+    const formData = new FormData(form);
     const { error } = await authClient.auth.signInWithPassword({
       email: String(formData.get("email")).trim(),
       password: String(formData.get("password")),
     });
     if (error) throw error;
-    event.currentTarget.reset();
+    form.reset();
     text("#login-status", "Signed in. Loading your Steadlane account…");
   } catch (error) {
     setFormError($("#login-error"), errorMessage(error, "We couldn’t sign you in. Check your email and password."));
     text("#login-status", "");
   } finally {
-    setAuthFormBusy(event.currentTarget, false);
+    setAuthFormBusy(form, false);
   }
 });
 
 $("#signup-form").addEventListener("submit", async (event) => {
+  const form = event.currentTarget;
   event.preventDefault();
   setFormError($("#signup-error"), "");
-  if (!event.currentTarget.reportValidity()) return;
-  setAuthFormBusy(event.currentTarget, true);
+  if (!form.reportValidity()) return;
+  setAuthFormBusy(form, true);
   text("#signup-status", "Creating your passenger account…");
   try {
-    const formData = new FormData(event.currentTarget);
+    const formData = new FormData(form);
     const fullName = String(formData.get("fullName") || "").trim();
     const phone = String(formData.get("phone") || "").trim();
     const { data, error } = await authClient.auth.signUp({
@@ -2280,18 +2282,18 @@ $("#signup-form").addEventListener("submit", async (event) => {
       },
     });
     if (error) throw error;
-    event.currentTarget.reset();
+    form.reset();
     text(
       "#signup-status",
       data.session
         ? "Your account is ready. Loading your ride dashboard…"
-        : "Check your email for a confirmation link. If it doesn’t arrive, account email delivery still needs to be configured.",
+        : "Check your email for a confirmation link. If it doesn’t arrive after a few minutes, check your spam folder or verify the address.",
     );
   } catch (error) {
     setFormError($("#signup-error"), errorMessage(error, "We couldn’t create your account. Please try again."));
     text("#signup-status", "");
   } finally {
-    setAuthFormBusy(event.currentTarget, false);
+    setAuthFormBusy(form, false);
   }
 });
 
