@@ -366,6 +366,196 @@ test("rate changes require the database pricing_admin field", async (t) => {
   assert.equal(writes, 0);
 });
 
+test("admin account search is owner-only, bounded, and returns a stable cursor", async (t) => {
+  const afterCreatedAt = "2026-01-15T00:00:00.000Z";
+  const afterId = "88888888-8888-4888-8888-888888888888";
+  const accounts = Array.from({ length: 26 }, (_, index) => ({
+    id: "77777777-7777-4777-8777-" + String(index + 1).padStart(12, "0"),
+    email: "passenger-" + (index + 1) + "@example.test",
+    full_name: "Passenger " + (index + 1),
+    role: "passenger",
+    email_confirmed_at: "2026-01-01T00:00:00.000Z",
+    created_at: new Date(Date.UTC(2026, 0, 26 - index)).toISOString(),
+  }));
+  const calls = [];
+  installFetchMock(t, async (input, init = {}) => {
+    const url = new URL(input);
+    const method = (init.method || "GET").toUpperCase();
+    const headers = new Headers(init.headers);
+    if (url.href === SUPABASE_URL + "/auth/v1/user") {
+      return jsonResponse({ id: USER_ID, email: "owner@example.test" });
+    }
+    if (url.origin === SUPABASE_URL && url.pathname === "/rest/v1/profiles") {
+      return jsonResponse([{ id: USER_ID, role: "passenger", full_name: "Owner" }]);
+    }
+    if (url.origin === SUPABASE_URL && url.pathname === "/rest/v1/rpc/get_my_pricing_admin") {
+      return jsonResponse(true);
+    }
+    if (url.origin === SUPABASE_URL && url.pathname === "/rest/v1/rpc/admin_list_accounts") {
+      calls.push({ method, headers, body: JSON.parse(init.body) });
+      return jsonResponse(accounts);
+    }
+    assert.fail("Unexpected request: " + method + " " + url.href);
+  });
+
+  const path = "/api/admin/accounts?search=" + encodeURIComponent("passenger%") +
+    "&afterCreatedAt=" + encodeURIComponent(afterCreatedAt) + "&afterId=" + afterId;
+  const response = await worker.fetch(apiRequest(path, {
+    headers: { authorization: "Bearer " + USER_TOKEN },
+  }), makeEnv());
+  const payload = await response.json();
+
+  assert.equal(response.status, 200);
+  assert.equal(payload.accounts.length, 25);
+  assert.deepEqual(payload.accounts[0], {
+    id: accounts[0].id,
+    email: accounts[0].email,
+    fullName: accounts[0].full_name,
+    role: "passenger",
+    emailConfirmedAt: accounts[0].email_confirmed_at,
+    createdAt: accounts[0].created_at,
+  });
+  assert.deepEqual(payload.nextCursor, {
+    createdAt: accounts[24].created_at,
+    id: accounts[24].id,
+  });
+  assert.equal(JSON.stringify(payload).includes("phone"), false);
+  assert.equal(JSON.stringify(payload).includes(SUPABASE_SECRET_KEY), false);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].method, "POST");
+  assert.equal(calls[0].headers.get("apikey"), PUBLISHABLE_KEY);
+  assert.equal(calls[0].headers.get("authorization"), "Bearer " + USER_TOKEN);
+  assert.deepEqual(calls[0].body, {
+    p_search: "passenger%",
+    p_after_created_at: afterCreatedAt,
+    p_after_id: afterId,
+    p_limit: 26,
+  });
+});
+
+test("admin account search rejects anonymous and non-owner requests", async (t) => {
+  let upstreamCalls = 0;
+  installFetchMock(t, async (input) => {
+    upstreamCalls += 1;
+    const url = new URL(input);
+    if (url.href === SUPABASE_URL + "/auth/v1/user") {
+      return jsonResponse({ id: USER_ID, email: "passenger@example.test" });
+    }
+    if (url.origin === SUPABASE_URL && url.pathname === "/rest/v1/profiles") {
+      return jsonResponse([{ id: USER_ID, role: "passenger" }]);
+    }
+    if (url.origin === SUPABASE_URL && url.pathname === "/rest/v1/rpc/get_my_pricing_admin") {
+      return jsonResponse(false);
+    }
+    assert.fail("A non-owner must not reach account-list RPCs: " + url.href);
+  });
+
+  const anonymousResponse = await worker.fetch(apiRequest("/api/admin/accounts"), makeEnv());
+  assert.equal(anonymousResponse.status, 401);
+  assert.equal((await anonymousResponse.json()).error.code, "sign_in_required");
+  assert.equal(upstreamCalls, 0);
+
+  const ownerResponse = await worker.fetch(apiRequest("/api/admin/accounts", {
+    headers: { authorization: "Bearer " + USER_TOKEN },
+  }), makeEnv());
+  assert.equal(ownerResponse.status, 403);
+  assert.equal((await ownerResponse.json()).error.code, "pricing_admin_required");
+  assert.equal(upstreamCalls, 3);
+});
+
+test("admin role updates validate choices and require verified target accounts", async (t) => {
+  const targetId = "22222222-2222-4222-8222-222222222222";
+  const activeDriverId = "55555555-5555-4555-8555-555555555555";
+  const updateCalls = [];
+  installFetchMock(t, async (input, init = {}) => {
+    const url = new URL(input);
+    const method = (init.method || "GET").toUpperCase();
+    if (url.href === SUPABASE_URL + "/auth/v1/user") {
+      return jsonResponse({ id: USER_ID, email: "owner@example.test" });
+    }
+    if (url.origin === SUPABASE_URL && url.pathname === "/rest/v1/profiles") {
+      return jsonResponse([{ id: USER_ID, role: "passenger", full_name: "Owner" }]);
+    }
+    if (url.origin === SUPABASE_URL && url.pathname === "/rest/v1/rpc/get_my_pricing_admin") {
+      return jsonResponse(true);
+    }
+    if (url.origin === SUPABASE_URL && url.pathname === "/rest/v1/rpc/admin_set_account_role") {
+      const body = JSON.parse(init.body);
+      updateCalls.push(body);
+      if (body.p_account_id === "33333333-3333-4333-8333-333333333333") {
+        return jsonResponse({ code: "P0001", message: "Account email not confirmed" }, 400);
+      }
+      if (body.p_account_id === "44444444-4444-4444-8444-444444444444") {
+        return jsonResponse({ code: "P0002", message: "Account not found" }, 400);
+      }
+      if (body.p_account_id === activeDriverId) {
+        return jsonResponse({ code: "P0001", message: "Driver has an active ride" }, 400);
+      }
+      return jsonResponse([{
+        id: targetId,
+        email: "driver@example.test",
+        full_name: "Driver Example",
+        role: body.p_role,
+        email_confirmed_at: "2026-01-01T00:00:00.000Z",
+        created_at: "2025-12-31T00:00:00.000Z",
+      }]);
+    }
+    assert.fail("Unexpected request: " + method + " " + url.href);
+  });
+
+  const baseHeaders = { authorization: "Bearer " + USER_TOKEN };
+  const invalidRole = await worker.fetch(apiRequest("/api/admin/accounts/" + targetId + "/role", {
+    method: "PATCH",
+    headers: baseHeaders,
+    body: { role: "both" },
+  }), makeEnv());
+  assert.equal(invalidRole.status, 400);
+  assert.equal((await invalidRole.json()).error.code, "invalid_account_role");
+  assert.equal(updateCalls.length, 0);
+
+  const driverResponse = await worker.fetch(apiRequest("/api/admin/accounts/" + targetId + "/role", {
+    method: "PATCH",
+    headers: baseHeaders,
+    body: { role: "driver" },
+  }), makeEnv());
+  assert.equal(driverResponse.status, 200);
+  assert.deepEqual((await driverResponse.json()).account, {
+    id: targetId,
+    email: "driver@example.test",
+    fullName: "Driver Example",
+    role: "driver",
+    emailConfirmedAt: "2026-01-01T00:00:00.000Z",
+    createdAt: "2025-12-31T00:00:00.000Z",
+  });
+
+  const unconfirmedResponse = await worker.fetch(apiRequest(
+    "/api/admin/accounts/33333333-3333-4333-8333-333333333333/role",
+    { method: "PATCH", headers: baseHeaders, body: { role: "driver" } },
+  ), makeEnv());
+  assert.equal(unconfirmedResponse.status, 409);
+  assert.equal((await unconfirmedResponse.json()).error.code, "account_email_unconfirmed");
+
+  const missingResponse = await worker.fetch(apiRequest(
+    "/api/admin/accounts/44444444-4444-4444-8444-444444444444/role",
+    { method: "PATCH", headers: baseHeaders, body: { role: "driver" } },
+  ), makeEnv());
+  assert.equal(missingResponse.status, 404);
+  assert.equal((await missingResponse.json()).error.code, "account_not_found");
+  const activeRideResponse = await worker.fetch(apiRequest("/api/admin/accounts/" + activeDriverId + "/role", {
+    method: "PATCH",
+    headers: baseHeaders,
+    body: { role: "passenger" },
+  }), makeEnv());
+  assert.equal(activeRideResponse.status, 409);
+  assert.equal((await activeRideResponse.json()).error.code, "driver_has_active_ride");
+  assert.deepEqual(updateCalls, [
+    { p_account_id: targetId, p_role: "driver" },
+    { p_account_id: "33333333-3333-4333-8333-333333333333", p_role: "driver" },
+    { p_account_id: "44444444-4444-4444-8444-444444444444", p_role: "driver" },
+    { p_account_id: activeDriverId, p_role: "passenger" },
+  ]);
+});
+
 test("API requests reject a mismatched origin before doing upstream work", async (t) => {
   let upstreamCalls = 0;
   installFetchMock(t, async () => {
@@ -1206,6 +1396,134 @@ test("CVG alias prioritizes the airport and keeps other in-area suggestions", as
   assert.deepEqual(requests.map((url) => url.pathname), [
     "/v1/geocode/autocomplete",
     "/v1/geocode/search",
+  ]);
+});
+
+test("CVG alias falls back to an exact official-name search and keeps other suggestions", async (t) => {
+  const requests = [];
+  installFetchMock(t, async (input) => {
+    const url = new URL(input);
+    requests.push({
+      pathname: url.pathname,
+      text: url.searchParams.get("text"),
+      name: url.searchParams.get("name"),
+      type: url.searchParams.get("type"),
+      limit: url.searchParams.get("limit"),
+    });
+    assert.equal(url.searchParams.get("filter"), "rect:-90,36,-80,42.2|countrycode:us");
+    assert.equal(url.searchParams.get("format"), "geojson");
+    assert.equal(url.searchParams.get("apiKey"), GEOAPIFY_API_KEY);
+
+    if (requests.length === 1) {
+      assert.equal(url.pathname, "/v1/geocode/autocomplete");
+      return jsonResponse({
+        features: [{
+          properties: {
+            place_id: "cvg-parking-place-id",
+            formatted: "CVG Parking Garage, Hebron, KY, United States",
+            lat: 39.055,
+            lon: -84.66,
+            country_code: "us",
+            state_code: "KY",
+          },
+        }],
+      });
+    }
+    if (requests.length === 2) {
+      assert.equal(url.pathname, "/v1/geocode/search");
+      assert.equal(url.searchParams.get("text"), null);
+      assert.equal(url.searchParams.get("name"), "Cincinnati/Northern Kentucky International Airport");
+      return jsonResponse({
+        features: [{
+          properties: {
+            place_id: "cvg-fire-station-place-id",
+            formatted: "CVG Airport Fire Station #2, Hebron, KY, United States",
+            lat: 39.062,
+            lon: -84.665,
+            country_code: "us",
+            state_code: "KY",
+          },
+        }],
+      });
+    }
+
+    assert.equal(requests.length, 3);
+    assert.equal(url.pathname, "/v1/geocode/search");
+    assert.equal(url.searchParams.get("text"), "Cincinnati/Northern Kentucky International Airport");
+    assert.equal(url.searchParams.get("name"), null);
+    assert.equal(url.searchParams.get("type"), null);
+    return jsonResponse({
+      features: [
+        {
+          properties: {
+            place_id: "cincinnati-nky-airport-place-id",
+            formatted: "Cincinnati/Northern Kentucky International Airport, Hebron, KY, United States",
+            lat: 39.0552,
+            lon: -84.6562,
+            country_code: "us",
+            state_code: "KY",
+          },
+        },
+        {
+          properties: {
+            place_id: "cvg-fire-station-place-id",
+            formatted: "CVG Airport Fire Station #2, Hebron, KY, United States",
+            lat: 39.062,
+            lon: -84.665,
+            country_code: "us",
+            state_code: "KY",
+          },
+        },
+        {
+          properties: {
+            place_id: "outside-service-area-airport",
+            formatted: "Pittsburgh International Airport, Pittsburgh, PA, United States",
+            lat: 40.4961,
+            lon: -80.2567,
+            country_code: "us",
+            state_code: "PA",
+          },
+        },
+      ],
+    });
+  });
+
+  const response = await worker.fetch(
+    apiRequest("/api/address?q=CVG"),
+    makeEnv({ SUPABASE_URL: "", SUPABASE_PUBLISHABLE_KEY: "", SUPABASE_SECRET_KEY: undefined }),
+  );
+  const payload = await response.json();
+
+  assert.equal(response.status, 200);
+  assert.deepEqual(payload.suggestions.map(({ placeId }) => placeId), [
+    "cincinnati-nky-airport-place-id",
+    "cvg-fire-station-place-id",
+    "cvg-parking-place-id",
+  ]);
+  assert.match(payload.suggestions[0].label, /^Cincinnati\/Northern Kentucky International Airport,/);
+  assert.equal(payload.suggestions.some(({ placeId }) => placeId === "outside-service-area-airport"), false);
+  assert.deepEqual(requests, [
+    {
+      pathname: "/v1/geocode/autocomplete",
+      text: "CVG",
+      name: null,
+      type: null,
+      limit: "20",
+    },
+    {
+      pathname: "/v1/geocode/search",
+      text: null,
+      name: "Cincinnati/Northern Kentucky International Airport",
+      type: "amenity",
+      limit: "10",
+    },
+    {
+      pathname: "/v1/geocode/search",
+      text: "Cincinnati/Northern Kentucky International Airport",
+      name: null,
+      type: null,
+      limit: "20",
+    },
   ]);
 });
 
@@ -3248,4 +3566,36 @@ test("stale card offers remain visible for decline while acceptance checks payme
   assert.match(response, /if p_decision = 'accept'\s+and \([\s\S]*?payment_authorized_at/);
   assert.match(response, /message = 'Payment is not ready for driver acceptance'/);
   assert.match(response, /else\s+update private\.booking_dispatch_candidates\s+set state = 'declined'/);
+});
+
+test("admin account migration keeps role changes behind confirmed owner-checked RPCs", async () => {
+  const sql = await readFile(new URL("../supabase/migrations/20261208000100_steadlane_admin_account_roles.sql", import.meta.url), "utf8");
+  const listDefinition = sql.match(/create or replace function public\.admin_list_accounts[\s\S]*?\$function\$;/)?.[0];
+  const updateDefinition = sql.match(/create or replace function public\.admin_set_account_role[\s\S]*?\$function\$;/)?.[0];
+
+  assert.deepEqual([...sql.matchAll(/^(begin|commit);$/gm)].map(([statement]) => statement), ["begin;", "commit;"]);
+  assert.ok(listDefinition, "the account list RPC is present");
+  assert.ok(updateDefinition, "the account role RPC is present");
+  for (const definition of [listDefinition, updateDefinition]) {
+    assert.match(definition, /security definer/);
+    assert.match(definition, /set search_path = ''/);
+    assert.match(definition, /auth\.uid\(\)/);
+    assert.match(definition, /administrator\.pricing_admin/);
+  }
+  assert.match(listDefinition, /from auth\.users as account/);
+  assert.match(listDefinition, /join public\.profiles as profile on profile\.id = account\.id/);
+  assert.match(listDefinition, /account\.email_confirmed_at/);
+  assert.match(listDefinition, /account\.created_at, account\.id/);
+  assert.match(listDefinition, /p_limit < 1 or p_limit > 26/);
+  assert.match(updateDefinition, /p_role not in \('passenger', 'driver'\)/);
+  assert.match(updateDefinition, /v_email_confirmed_at is null/);
+  assert.match(updateDefinition, /booking\.assigned_driver_id = p_account_id/);
+  assert.match(updateDefinition, /booking\.status in \('assigned', 'driver_en_route', 'arrived', 'in_progress'\)/);
+  assert.match(updateDefinition, /message = 'Driver has an active ride'/);
+  assert.match(updateDefinition, /update public\.profiles as profile\s+set role = p_role/);
+  assert.match(sql, /revoke all on function public\.admin_list_accounts\(text, timestamptz, uuid, integer\)\s+from public, anon, authenticated, service_role/);
+  assert.match(sql, /grant execute on function public\.admin_list_accounts\(text, timestamptz, uuid, integer\)\s+to authenticated/);
+  assert.match(sql, /revoke all on function public\.admin_set_account_role\(uuid, text\)\s+from public, anon, authenticated, service_role/);
+  assert.match(sql, /grant execute on function public\.admin_set_account_role\(uuid, text\)\s+to authenticated/);
+  assert.doesNotMatch(sql, /grant update[^;]*public\.profiles/);
 });

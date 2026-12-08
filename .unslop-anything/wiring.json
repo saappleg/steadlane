@@ -6,7 +6,8 @@
     "src/styles.css",
     "src/booking-api.js",
     "src/worker.js",
-    "service-worker.js"
+    "service-worker.js",
+    "android/app/src/main/java/now/steadlane/app/ui/SteadlaneApp.kt"
   ],
   "items": [
     {
@@ -35,7 +36,7 @@
     },
     {
       "kind": "link",
-      "value": "./src/styles.css?v=11",
+      "value": "./src/styles.css?v=12",
       "line": 15,
       "file": "index.html"
     },
@@ -2414,6 +2415,48 @@
       "value": "service-worker.js",
       "file": "service-worker.js",
       "line": 1
+    },
+    {
+      "kind": "file",
+      "value": "android/app/src/main/java/now/steadlane/app/ui/SteadlaneApp.kt",
+      "file": "android/app/src/main/java/now/steadlane/app/ui/SteadlaneApp.kt",
+      "line": 1
+    },
+    {
+      "kind": "handler",
+      "value": "onClick onRetry",
+      "line": 174,
+      "file": "android/app/src/main/java/now/steadlane/app/ui/SteadlaneApp.kt"
+    },
+    {
+      "kind": "handler",
+      "value": "onClick modeMenuExpanded",
+      "line": 332,
+      "file": "android/app/src/main/java/now/steadlane/app/ui/SteadlaneApp.kt"
+    },
+    {
+      "kind": "handler",
+      "value": "onClick if",
+      "line": 340,
+      "file": "android/app/src/main/java/now/steadlane/app/ui/SteadlaneApp.kt"
+    },
+    {
+      "kind": "handler",
+      "value": "onClick if",
+      "line": 356,
+      "file": "android/app/src/main/java/now/steadlane/app/ui/SteadlaneApp.kt"
+    },
+    {
+      "kind": "handler",
+      "value": "onClick selectedTabName",
+      "line": 400,
+      "file": "android/app/src/main/java/now/steadlane/app/ui/SteadlaneApp.kt"
+    },
+    {
+      "kind": "handler",
+      "value": "onClick selectedTabName",
+      "line": 430,
+      "file": "android/app/src/main/java/now/steadlane/app/ui/SteadlaneApp.kt"
     }
   ]
 }

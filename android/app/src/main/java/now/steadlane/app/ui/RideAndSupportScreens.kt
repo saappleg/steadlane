@@ -15,12 +15,14 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.Divider
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -37,8 +39,11 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
@@ -49,6 +54,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import now.steadlane.app.AppGraph
+import now.steadlane.app.data.AdminAccount
+import now.steadlane.app.data.AdminAccountCursor
 import now.steadlane.app.data.Booking
 import now.steadlane.app.data.Profile
 import now.steadlane.app.data.RideTracking
@@ -555,18 +562,200 @@ internal fun AccountScreen(
         SolidPanel {
             Text(profile.fullName?.takeIf(String::isNotBlank) ?: "Name not set", style = MaterialTheme.typography.headlineSmall)
             Text(profile.email ?: "Email not available", style = MaterialTheme.typography.bodyLarge)
-            Text(if (profile.role == "driver") "Driver account" else "Passenger account", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(
+                if (profile.role == "driver") "Driver + passenger access" else "Passenger only",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
         if (profile.role == "driver") {
             SolidPanel { DriverDirectoryEditor(graph) }
         }
         if (profile.pricingAdmin) {
             SolidPanel { OwnerRatesEditor(graph) }
+            SolidPanel { OwnerAccountRoleManager(graph, profile.id, onRefresh) }
         }
         OutlinedButton(onClick = onRefresh, enabled = !refreshing, modifier = Modifier.fillMaxWidth().height(48.dp)) {
             Text(if (refreshing) "Refreshing account…" else "Refresh account")
         }
         Text("Your ride and account data is loaded from the Steadlane service after sign-in.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Button(onClick = onSignOut, modifier = Modifier.fillMaxWidth().height(52.dp)) { Text("Sign out") }
+    }
+}
+
+@Composable
+private fun OwnerAccountRoleManager(
+    graph: AppGraph,
+    ownerId: String,
+    onRefreshOwnerProfile: () -> Unit,
+) {
+    val scope = rememberCoroutineScope()
+    var search by rememberSaveable { mutableStateOf("") }
+    var loadedSearch by remember { mutableStateOf<String?>(null) }
+    var accounts by remember { mutableStateOf<List<AdminAccount>?>(null) }
+    var nextCursor by remember { mutableStateOf<AdminAccountCursor?>(null) }
+    var loading by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var confirmation by remember { mutableStateOf<String?>(null) }
+    var savingAccountId by remember { mutableStateOf<String?>(null) }
+    var roleMenuAccountId by remember { mutableStateOf<String?>(null) }
+
+    fun loadAccounts(reset: Boolean) {
+        if (loading || savingAccountId != null) return
+        loading = true
+        error = null
+        confirmation = null
+        if (reset) {
+            accounts = null
+            nextCursor = null
+        }
+        val requestedCursor = if (reset) null else nextCursor
+        val requestedSearch = search.trim()
+        scope.launch {
+            try {
+                val page = graph.api.listAdminAccounts(requestedSearch, requestedCursor)
+                val previous = if (reset) emptyList() else accounts.orEmpty()
+                accounts = (previous + page.accounts).distinctBy(AdminAccount::id)
+                loadedSearch = requestedSearch
+                nextCursor = page.nextCursor
+            } catch (cause: Exception) {
+                error = cause.message ?: "Accounts could not be loaded."
+            } finally {
+                loading = false
+            }
+        }
+    }
+
+    fun changeAccountRole(account: AdminAccount, role: String) {
+        if (loading || savingAccountId != null || account.role == role) return
+        if (account.emailConfirmedAt.isNullOrBlank()) {
+            error = "Confirm this account’s email before changing its access."
+            return
+        }
+        if (role !in setOf("passenger", "driver")) return
+        savingAccountId = account.id
+        error = null
+        confirmation = null
+        roleMenuAccountId = null
+        scope.launch {
+            try {
+                val updated = graph.api.updateAdminAccountRole(account.id, role)
+                accounts = accounts.orEmpty().map { current ->
+                    if (current.id == updated.id) updated else current
+                }
+                val accessLabel = if (updated.role == "driver") "Driver + passenger" else "Passenger only"
+                confirmation = "Access updated for ${updated.fullName?.takeIf(String::isNotBlank) ?: updated.email ?: "this account"}: $accessLabel."
+                if (updated.id == ownerId) onRefreshOwnerProfile()
+            } catch (cause: Exception) {
+                error = cause.message ?: "Account access could not be updated."
+            } finally {
+                savingAccountId = null
+            }
+        }
+    }
+
+    LaunchedEffect(graph.api) { loadAccounts(reset = true) }
+
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        ScreenHeading("Owner tools", "Account access", "Search for an account and choose passenger-only access or driver and passenger access.")
+        OutlinedTextField(
+            value = search,
+            onValueChange = {
+                search = it.take(120)
+                loadedSearch = null
+                accounts = null
+                nextCursor = null
+                error = null
+                confirmation = null
+            },
+            modifier = Modifier.fillMaxWidth(),
+            label = { Text("Search by name or email") },
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.None, imeAction = ImeAction.Search),
+            keyboardActions = KeyboardActions(onSearch = { loadAccounts(reset = true) }),
+            enabled = !loading && savingAccountId == null,
+        )
+        OutlinedButton(
+            onClick = { loadAccounts(reset = true) },
+            enabled = !loading && savingAccountId == null,
+            modifier = Modifier.fillMaxWidth().height(48.dp),
+        ) { Text(if (loading && accounts == null) "Searching accounts…" else "Search accounts") }
+
+        if (loading && accounts == null) LoadingMessage("Loading accounts…")
+        error?.let {
+            ErrorMessage(it) {
+                loadAccounts(reset = accounts == null)
+            }
+        }
+        confirmation?.let {
+            Text(
+                it,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+            )
+        }
+
+        val rows = accounts.orEmpty()
+        if (!loading && error == null && loadedSearch != null && rows.isEmpty()) {
+            EmptyMessage("No matching accounts", "Try a different name or email address.")
+        } else if (!loading && error == null && loadedSearch == null && rows.isEmpty()) {
+            EmptyMessage("Search for an account", "Enter a name or email address, then search to view account access.")
+        }
+        rows.forEachIndexed { index, account ->
+            if (index > 0) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                Text(account.fullName ?: "Name not set", style = MaterialTheme.typography.titleMedium)
+                Text(account.email ?: "Email unavailable", style = MaterialTheme.typography.bodyMedium)
+                val verified = !account.emailConfirmedAt.isNullOrBlank()
+                Text(
+                    if (verified) "Email confirmed" else "Email not confirmed. Confirm it before granting driver access.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (verified) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.error,
+                )
+                androidx.compose.foundation.layout.Box {
+                    OutlinedButton(
+                        onClick = { roleMenuAccountId = account.id },
+                        enabled = verified && savingAccountId == null && !loading,
+                        modifier = Modifier.fillMaxWidth().height(48.dp).semantics {
+                            val accountName = account.fullName?.takeIf(String::isNotBlank) ?: account.email ?: "account"
+                            val currentAccess = if (account.role == "driver") "Driver and passenger" else "Passenger only"
+                            contentDescription = "Change access for $accountName. Current setting: $currentAccess."
+                        },
+                    ) {
+                        Text(
+                            when {
+                                savingAccountId == account.id -> "Saving access…"
+                                account.role == "driver" -> "Driver + passenger"
+                                else -> "Passenger only"
+                            },
+                        )
+                    }
+                    DropdownMenu(
+                        expanded = roleMenuAccountId == account.id,
+                        onDismissRequest = { roleMenuAccountId = null },
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text("Passenger only") },
+                            onClick = { changeAccountRole(account, "passenger") },
+                            enabled = account.role != "passenger" && savingAccountId == null,
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Driver + passenger") },
+                            onClick = { changeAccountRole(account, "driver") },
+                            enabled = account.role != "driver" && savingAccountId == null,
+                        )
+                    }
+                }
+            }
+        }
+        if (loading && accounts != null) LoadingMessage("Loading more accounts…")
+        if (nextCursor != null) {
+            OutlinedButton(
+                onClick = { loadAccounts(reset = false) },
+                enabled = !loading && savingAccountId == null,
+                modifier = Modifier.fillMaxWidth().height(48.dp),
+            ) { Text("Load more accounts") }
+        }
     }
 }

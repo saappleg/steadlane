@@ -1,5 +1,5 @@
 import { createAuthClient } from "./auth.js";
-import { createBookingApi } from "./booking-api.js?v=11";
+import { createBookingApi } from "./booking-api.js?v=12";
 import { createRouteMap } from "./map.js";
 
 const $ = (selector) => document.querySelector(selector);
@@ -22,6 +22,11 @@ const loginEmailInput = $("#login-email");
 const passwordRecoveryPanel = $("#password-recovery-panel");
 const signInButton = $("#nav-signin");
 const signOutButton = $("#sign-out-button");
+const ownerAccountManager = $("#owner-account-manager");
+const ownerAccountSearchForm = $("#owner-account-search-form");
+const ownerAccountSearchInput = $("#owner-account-search");
+const ownerAccountList = $("#owner-account-list");
+const ownerAccountRowTemplate = $("#owner-account-row-template");
 
 const pickupInput = $("#pickup");
 const destinationInput = $("#destination");
@@ -144,6 +149,11 @@ let driverQueueRequestSequence = 0;
 let pricingAdmin = false;
 let isSavingOwnerRates = false;
 let currentRateSchedule = null;
+let isLoadingOwnerAccounts = false;
+let ownerAccountsLoaded = false;
+let ownerAccountSearch = "";
+let ownerAccountNextCursor = null;
+let ownerAccountRequestSequence = 0;
 
 function text(selector, value) {
   const element = $(selector);
@@ -169,6 +179,28 @@ function errorMessage(error, fallback) {
   if (error instanceof Error && error.message.trim()) return error.message;
   if (typeof error === "string" && error.trim()) return error;
   return fallback;
+}
+
+function resetOwnerAccountManager() {
+  ownerAccountRequestSequence += 1;
+  isLoadingOwnerAccounts = false;
+  ownerAccountsLoaded = false;
+  ownerAccountSearch = "";
+  ownerAccountNextCursor = null;
+  if (!ownerAccountManager) return;
+  ownerAccountManager.open = false;
+  ownerAccountSearchInput.value = "";
+  ownerAccountList.replaceChildren();
+  ownerAccountList.hidden = true;
+  ownerAccountList.setAttribute("aria-busy", "false");
+  hidden("#owner-account-loading", true);
+  hidden("#owner-account-empty", true);
+  hidden("#owner-account-error", true);
+  hidden("#owner-account-status", true);
+  hidden("#owner-account-load-more", true);
+  text("#owner-account-status", "");
+  text("#owner-account-error", "");
+  updateOwnerAccountControls();
 }
 
 function formatter(currencyCode = "USD") {
@@ -281,6 +313,8 @@ function showPublicPlanner(message = "") {
   signedInRole = null;
   activePortalMode = null;
   pricingAdmin = false;
+  hidden("#owner-account-manager", true);
+  resetOwnerAccountManager();
   hidden("#owner-rate-form", true);
   clearDriverDistanceFix("Location has not been requested.");
   activePassengerPanel = "booking";
@@ -339,6 +373,7 @@ function clearPassengerSessionState() {
   previousPendingDriverOfferIds = new Set();
   pricingAdmin = false;
   isSavingOwnerRates = false;
+  resetOwnerAccountManager();
   driverOfferDialogReturnFocus = null;
   if ($("#driver-offer-dialog")?.open) $("#driver-offer-dialog").close();
   $("#customer-driver-list").replaceChildren();
@@ -506,6 +541,8 @@ function showRoleView(profile, email) {
   appShell.dataset.authState = "signed-in";
   signedInRole = role;
   pricingAdmin = profile?.pricingAdmin === true;
+  hidden("#owner-account-manager", !pricingAdmin);
+  if (!pricingAdmin) resetOwnerAccountManager();
   hidden("#owner-rate-form", !pricingAdmin);
   if (pricingAdmin && currentRateSchedule) renderPricingSchedule(currentRateSchedule);
 
@@ -3562,6 +3599,221 @@ async function saveDriverDirectoryProfile(event) {
   }
 }
 
+function validAdminAccount(account) {
+  const uuid = typeof account?.id === "string" &&
+    /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(account.id);
+  const validTimestamp = (value) => typeof value === "string" && Number.isFinite(new Date(value).getTime());
+  return Boolean(
+    uuid &&
+    (account.role === "passenger" || account.role === "driver") &&
+    (account.email === null || (typeof account.email === "string" && account.email.length <= 254)) &&
+    (account.fullName === null || (typeof account.fullName === "string" && account.fullName.length <= 120)) &&
+    (account.emailConfirmedAt === null || validTimestamp(account.emailConfirmedAt)) &&
+    validTimestamp(account.createdAt),
+  );
+}
+
+function validAdminAccountCursor(cursor) {
+  return cursor === null || Boolean(
+    cursor &&
+    typeof cursor === "object" &&
+    typeof cursor.id === "string" &&
+    /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(cursor.id) &&
+    typeof cursor.createdAt === "string" &&
+    Number.isFinite(new Date(cursor.createdAt).getTime()),
+  );
+}
+
+function updateOwnerAccountRowControls(row) {
+  const roleSelect = row.querySelector("[data-owner-account-role]");
+  const saveButton = row.querySelector("[data-owner-account-save]");
+  const confirmed = row.dataset.emailConfirmed === "true";
+  const saving = row.dataset.saving === "true";
+  roleSelect.disabled = !pricingAdmin || !confirmed || saving;
+  saveButton.disabled = !pricingAdmin || !confirmed || saving || !navigator.onLine || roleSelect.value === row.dataset.currentRole;
+}
+
+function updateOwnerAccountControls() {
+  if (!ownerAccountManager) return;
+  $("#owner-account-search-button").disabled = !pricingAdmin || !navigator.onLine || isLoadingOwnerAccounts;
+  $("#owner-account-load-more").disabled = !pricingAdmin || !navigator.onLine || isLoadingOwnerAccounts || !ownerAccountNextCursor;
+  for (const row of $$("#owner-account-list .owner-account-row")) updateOwnerAccountRowControls(row);
+}
+
+function renderOwnerAccountRow(account) {
+  const fragment = ownerAccountRowTemplate.content.cloneNode(true);
+  const row = fragment.querySelector(".owner-account-row");
+  const name = typeof account.fullName === "string" ? account.fullName.trim() : "";
+  const email = typeof account.email === "string" ? account.email : "";
+  const displayName = name || email || "Unnamed account";
+  const roleSelect = row.querySelector("[data-owner-account-role]");
+  const roleLabel = row.querySelector("[data-owner-account-role-label]");
+  const saveButton = row.querySelector("[data-owner-account-save]");
+  row.dataset.accountId = account.id;
+  row.dataset.currentRole = account.role;
+  row.dataset.emailConfirmed = String(Boolean(account.emailConfirmedAt));
+  row.dataset.saving = "false";
+  row.querySelector("[data-owner-account-name]").textContent = name || "Name not provided";
+  row.querySelector("[data-owner-account-email]").textContent = email || "Email not available";
+  row.querySelector("[data-owner-account-verification]").textContent = account.emailConfirmedAt
+    ? "Email confirmed"
+    : "Email not confirmed. Access changes are locked until the address is confirmed.";
+  roleSelect.id = `owner-account-role-${account.id}`;
+  roleLabel.htmlFor = roleSelect.id;
+  roleSelect.setAttribute("aria-label", `Account access for ${displayName}`);
+  roleSelect.value = account.role;
+  saveButton.setAttribute("aria-label", `Save access for ${displayName}`);
+  updateOwnerAccountRowControls(row);
+  return fragment;
+}
+
+function validAdminAccountResult(result) {
+  return Boolean(
+    result &&
+    Array.isArray(result.accounts) &&
+    result.accounts.every(validAdminAccount) &&
+    validAdminAccountCursor(result.nextCursor),
+  );
+}
+
+async function loadOwnerAccounts({ append = false } = {}) {
+  if (!pricingAdmin || !bookingApi || isLoadingOwnerAccounts) return;
+  if (!navigator.onLine) {
+    hidden("#owner-account-error", false);
+    text("#owner-account-error", "Connect to the internet to search accounts.");
+    return;
+  }
+  const search = append ? ownerAccountSearch : ownerAccountSearchInput.value.trim();
+  if (search.length > 120) {
+    hidden("#owner-account-error", false);
+    text("#owner-account-error", "Search terms must be 120 characters or fewer.");
+    return;
+  }
+  const cursor = append ? ownerAccountNextCursor : null;
+  if (append && !cursor) return;
+  ownerAccountSearch = search;
+  const requestSequence = ++ownerAccountRequestSequence;
+  const ownerSessionSequence = sessionSequence;
+  const ownerUserId = sessionUserId;
+  isLoadingOwnerAccounts = true;
+  hidden("#owner-account-error", true);
+  hidden("#owner-account-status", true);
+  hidden("#owner-account-empty", true);
+  hidden("#owner-account-load-more", true);
+  if (!append) {
+    ownerAccountNextCursor = null;
+    ownerAccountList.replaceChildren();
+    ownerAccountList.hidden = true;
+  }
+  ownerAccountList.setAttribute("aria-busy", "true");
+  text("#owner-account-loading", append ? "Loading more accounts…" : "Searching accounts…");
+  hidden("#owner-account-loading", false);
+  updateOwnerAccountControls();
+
+  try {
+    const result = await bookingApi.listAdminAccounts({ search, ...(cursor ? { cursor } : {}) });
+    if (
+      requestSequence !== ownerAccountRequestSequence ||
+      ownerSessionSequence !== sessionSequence ||
+      ownerUserId !== sessionUserId ||
+      !pricingAdmin
+    ) return;
+    if (!validAdminAccountResult(result)) throw new Error("The account service returned an invalid list.");
+    const existingIds = new Set([...ownerAccountList.children].map((row) => row.dataset.accountId));
+    for (const account of result.accounts) {
+      if (!existingIds.has(account.id)) {
+        ownerAccountList.append(renderOwnerAccountRow(account));
+        existingIds.add(account.id);
+      }
+    }
+    ownerAccountNextCursor = result.nextCursor;
+    ownerAccountsLoaded = true;
+    const hasAccounts = ownerAccountList.childElementCount > 0;
+    ownerAccountList.hidden = !hasAccounts;
+    hidden("#owner-account-empty", hasAccounts);
+    hidden("#owner-account-status", !hasAccounts);
+    if (!hasAccounts) {
+      text("#owner-account-empty", search ? "No accounts match this name or email." : "No accounts were found.");
+    } else {
+      const count = ownerAccountList.childElementCount;
+      text("#owner-account-status", `${count} ${count === 1 ? "account" : "accounts"} shown${ownerAccountNextCursor ? ". More accounts are available." : "."}`);
+    }
+    hidden("#owner-account-load-more", !ownerAccountNextCursor);
+  } catch (error) {
+    if (
+      requestSequence !== ownerAccountRequestSequence ||
+      ownerSessionSequence !== sessionSequence ||
+      ownerUserId !== sessionUserId
+    ) return;
+    hidden("#owner-account-error", false);
+    text("#owner-account-error", errorMessage(error, "We couldn’t load accounts. Try again."));
+  } finally {
+    if (requestSequence === ownerAccountRequestSequence) {
+      isLoadingOwnerAccounts = false;
+      ownerAccountList.setAttribute("aria-busy", "false");
+      hidden("#owner-account-loading", true);
+      updateOwnerAccountControls();
+    }
+  }
+}
+
+async function saveOwnerAccountRole(button) {
+  const row = button.closest(".owner-account-row");
+  const accountId = row?.dataset.accountId;
+  const roleSelect = row?.querySelector("[data-owner-account-role]");
+  const errorOutput = row?.querySelector("[data-owner-account-row-error]");
+  const statusOutput = row?.querySelector("[data-owner-account-row-status]");
+  const role = roleSelect?.value;
+  const previousRole = row?.dataset.currentRole;
+  if (
+    !row || !accountId || !roleSelect || !errorOutput || !statusOutput ||
+    !pricingAdmin || !bookingApi || !navigator.onLine || row.dataset.saving === "true" ||
+    !["passenger", "driver"].includes(role) || role === previousRole ||
+    row.dataset.emailConfirmed !== "true"
+  ) return;
+
+  const ownerSessionSequence = sessionSequence;
+  const ownerUserId = sessionUserId;
+  row.dataset.saving = "true";
+  row.setAttribute("aria-busy", "true");
+  errorOutput.hidden = true;
+  statusOutput.hidden = false;
+  statusOutput.textContent = "Saving account access…";
+  updateOwnerAccountRowControls(row);
+  try {
+    const result = await bookingApi.updateAdminAccountRole({ accountId, role });
+    if (ownerSessionSequence !== sessionSequence || ownerUserId !== sessionUserId || !pricingAdmin) return;
+    const savedAccount = result?.account;
+    if (savedAccount?.id !== accountId || savedAccount.role !== role) {
+      throw new Error("The account access change could not be confirmed.");
+    }
+    row.dataset.currentRole = role;
+    roleSelect.value = role;
+    statusOutput.textContent = `Saved: ${role === "driver" ? "Driver + passenger" : "Passenger only"}.`;
+    if (accountId === ownerUserId && authClient) {
+      try {
+        const { data, error } = await authClient.auth.getSession();
+        if (error) throw error;
+        if (data?.session) await synchronizeSession(data.session);
+      } catch {
+        statusOutput.textContent = "Access saved. Sign out and back in to refresh your current mode.";
+      }
+    }
+  } catch (error) {
+    if (ownerSessionSequence !== sessionSequence || ownerUserId !== sessionUserId) return;
+    roleSelect.value = previousRole;
+    errorOutput.hidden = false;
+    errorOutput.textContent = errorMessage(error, "We couldn’t update this account. Try again.");
+    statusOutput.hidden = true;
+  } finally {
+    if (row.isConnected) {
+      row.dataset.saving = "false";
+      row.removeAttribute("aria-busy");
+      updateOwnerAccountRowControls(row);
+    }
+  }
+}
+
 async function saveOwnerRates(event) {
   event.preventDefault();
   const form = $("#owner-rate-form");
@@ -3737,6 +3989,7 @@ function updateNetworkState() {
   $("#driver-directory-retry").disabled = !navigator.onLine;
   $("#customer-drivers-retry").disabled = !navigator.onLine;
   $("#owner-rate-save").disabled = !navigator.onLine || !pricingAdmin || isSavingOwnerRates;
+  updateOwnerAccountControls();
   const favoriteRows = [...$("#customer-favorites-list").children];
   for (const button of $$("#customer-favorites-list [data-favorite-action]")) {
     const index = favoriteRows.indexOf(button.closest("li"));
@@ -4117,6 +4370,27 @@ $("#driver-directory-name").addEventListener("input", () => {
 $("#driver-directory-retry").addEventListener("click", () => void loadDriverDirectoryProfile({ force: true }));
 $("#driver-distance-button").addEventListener("click", requestDriverDistanceFix);
 $("#owner-rate-form").addEventListener("submit", (event) => void saveOwnerRates(event));
+ownerAccountManager.addEventListener("toggle", () => {
+  if (ownerAccountManager.open && !ownerAccountsLoaded) void loadOwnerAccounts();
+});
+ownerAccountSearchForm.addEventListener("submit", (event) => {
+  event.preventDefault();
+  void loadOwnerAccounts();
+});
+$("#owner-account-load-more").addEventListener("click", () => void loadOwnerAccounts({ append: true }));
+ownerAccountList.addEventListener("change", (event) => {
+  const roleSelect = event.target.closest("[data-owner-account-role]");
+  const row = roleSelect?.closest(".owner-account-row");
+  if (!roleSelect || !row) return;
+  row.querySelector("[data-owner-account-row-error]").hidden = true;
+  row.querySelector("[data-owner-account-row-status]").hidden = true;
+  updateOwnerAccountRowControls(row);
+});
+ownerAccountList.addEventListener("click", (event) => {
+  const button = event.target.closest("[data-owner-account-save]");
+  if (!button || button.disabled) return;
+  void saveOwnerAccountRole(button);
+});
 for (const input of $$("#owner-rate-form input")) {
   input.addEventListener("input", () => {
     hidden("#owner-rate-error", true);

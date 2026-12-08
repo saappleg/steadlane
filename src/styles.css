@@ -308,7 +308,7 @@ a:focus-visible {
   line-height: 1.25;
   text-align: center;
   cursor: pointer;
-  transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease;
+  transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease, transform 120ms cubic-bezier(0.2, 0, 0, 1);
 }
 
 .button--primary {
@@ -746,6 +746,7 @@ a:focus-visible {
   font-weight: 640;
   line-height: 1.25;
   cursor: pointer;
+  transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease, transform 120ms cubic-bezier(0.2, 0, 0, 1);
 }
 
 .nav-button {
@@ -1837,6 +1838,29 @@ a:focus-visible {
   }
 }
 
+@media (prefers-reduced-motion: no-preference) {
+  .button:active:not(:disabled),
+  .nav-button:active:not(:disabled),
+  .local-nav__button:active:not(:disabled),
+  .auth-tab:active:not(:disabled) {
+    transform: scale(0.985);
+  }
+
+  .state-message:not([hidden]),
+  .booking-state:not([hidden]) {
+    transition: opacity 160ms ease-out, transform 160ms ease-out, display 160ms allow-discrete;
+    transition-behavior: allow-discrete;
+  }
+
+  @starting-style {
+    .state-message:not([hidden]),
+    .booking-state:not([hidden]) {
+      opacity: 0;
+      transform: translateY(4px);
+    }
+  }
+}
+
 .owner-rate-form {
   margin-top: 18px;
   padding-top: 16px;
@@ -2425,5 +2449,152 @@ a:focus-visible {
       -webkit-backdrop-filter: blur(10px);
       backdrop-filter: blur(10px);
     }
+  }
+}
+
+.owner-account-manager {
+  margin: 0 0 22px;
+  border-block: 1px solid var(--border);
+}
+
+.owner-account-manager > summary {
+  display: flex;
+  min-height: 48px;
+  align-items: center;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.owner-account-manager > summary:focus-visible {
+  outline: 3px solid var(--focus);
+  outline-offset: 3px;
+}
+
+.owner-account-manager__body {
+  padding: 0 0 18px;
+}
+
+.owner-account-manager__description {
+  max-width: 72ch;
+  margin: 0 0 14px;
+  color: var(--muted);
+}
+
+.owner-account-search {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  max-width: 760px;
+  margin-bottom: 14px;
+  align-items: end;
+  gap: 12px;
+}
+
+.owner-account-search .form-field {
+  min-width: 0;
+}
+
+.owner-account-search > .button {
+  margin-bottom: 1.4em;
+}
+
+.owner-account-list {
+  margin: 12px 0;
+  padding: 0;
+  border-top: 1px solid var(--border);
+  list-style: none;
+}
+
+.owner-account-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(240px, 0.85fr);
+  padding: 14px 0;
+  align-items: center;
+  gap: 10px 20px;
+  border-bottom: 1px solid var(--border);
+}
+
+.owner-account-row__identity {
+  min-width: 0;
+}
+
+.owner-account-row__identity p {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.owner-account-row__name {
+  font-weight: 680;
+}
+
+.owner-account-row__email,
+.owner-account-row__verification {
+  color: var(--muted);
+  font-size: 0.88rem;
+}
+
+.owner-account-row__access {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: end;
+  gap: 10px;
+}
+
+.owner-account-row__access .form-field label {
+  margin-bottom: 5px;
+  font-size: 0.86rem;
+}
+
+.owner-account-row__access select {
+  width: 100%;
+  min-height: 48px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  color: var(--ink);
+  background: var(--surface);
+}
+
+.owner-account-row__access select:focus-visible {
+  outline: 3px solid var(--focus);
+  outline-offset: 2px;
+}
+
+.owner-account-row__error,
+.owner-account-row__status {
+  grid-column: 1 / -1;
+  margin: 0;
+}
+
+#owner-account-load-more {
+  margin-top: 6px;
+}
+
+@media (max-width: 560px) {
+  .owner-account-search {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 8px;
+  }
+
+  .owner-account-search > .button {
+    width: 100%;
+    margin-bottom: 0;
+  }
+
+  .owner-account-row {
+    grid-template-columns: minmax(0, 1fr);
+    align-items: start;
+    gap: 12px;
+  }
+
+  .owner-account-row__access {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .owner-account-row__access .button {
+    width: 100%;
+  }
+
+  #owner-account-load-more {
+    width: 100%;
   }
 }

@@ -355,3 +355,104 @@ test("booking API forwards selected recurring drivers and omits an empty prefere
     ["/api/recurring-bookings", input],
   ]);
 });
+
+test("booking API lists owner accounts and changes passenger or combined driver access", async (t) => {
+  installBrowserWindow(t);
+  const requests = [];
+  const cursor = { createdAt: "2026-01-01T00:00:00.000Z", id: DRIVER_ID };
+  const passengerAccount = {
+    id: BOOKING_ID,
+    email: "passenger@example.test",
+    fullName: "Passenger Example",
+    role: "passenger",
+    emailConfirmedAt: "2026-01-02T00:00:00.000Z",
+    createdAt: "2026-01-01T00:00:00.000Z",
+  };
+  const unconfirmedAccount = {
+    id: DRIVER_ID,
+    email: "new-driver@example.test",
+    fullName: "New Driver",
+    role: "passenger",
+    emailConfirmedAt: null,
+    createdAt: "2025-12-30T00:00:00.000Z",
+  };
+  const driverAccount = { ...passengerAccount, role: "driver" };
+  installFetchMock(t, async (input, init = {}) => {
+    const url = new URL(input);
+    const body = init.body ? JSON.parse(init.body) : null;
+    requests.push({ path: url.pathname, search: url.search, method: init.method || "GET", body });
+    assert.equal(url.origin, ORIGIN);
+    assert.equal(new Headers(init.headers).get("authorization"), "Bearer android-test-token");
+    if (url.pathname === "/api/admin/accounts") {
+      assert.equal(url.searchParams.get("search"), "driver% name");
+      assert.equal(url.searchParams.get("afterCreatedAt"), cursor.createdAt);
+      assert.equal(url.searchParams.get("afterId"), cursor.id);
+      return jsonResponse({ accounts: [passengerAccount, unconfirmedAccount], nextCursor: null });
+    }
+    if (url.pathname === "/api/admin/accounts/" + BOOKING_ID + "/role") {
+      assert.equal((init.method || "GET"), "PATCH");
+      assert.deepEqual(body, { role: "driver" });
+      return jsonResponse({ account: driverAccount });
+    }
+    assert.fail("Unexpected request: " + url.pathname);
+  });
+
+  const api = createBookingApi({ getAccessToken: async () => "android-test-token" });
+  const page = await api.listAdminAccounts({ search: " driver% name ", cursor });
+  const updated = await api.updateAdminAccountRole({ accountId: BOOKING_ID, role: "driver" });
+
+  assert.deepEqual(page, { accounts: [passengerAccount, unconfirmedAccount], nextCursor: null });
+  assert.equal(updated.account.role, "driver");
+  assert.equal(updated.account.emailConfirmedAt, passengerAccount.emailConfirmedAt);
+  assert.deepEqual(requests.map(({ path, method }) => [path, method]), [
+    ["/api/admin/accounts", "GET"],
+    ["/api/admin/accounts/" + BOOKING_ID + "/role", "PATCH"],
+  ]);
+  assert.deepEqual(JSON.parse(requests[0].search ? JSON.stringify(Object.fromEntries(new URLSearchParams(requests[0].search))) : "{}"), {
+    search: "driver% name",
+    afterCreatedAt: cursor.createdAt,
+    afterId: cursor.id,
+  });
+
+  await assert.rejects(
+    () => api.updateAdminAccountRole({ accountId: BOOKING_ID, role: "both" }),
+    /passenger-only or driver and passenger access/,
+  );
+  await assert.rejects(
+    () => api.listAdminAccounts({ search: "x".repeat(121) }),
+    /up to 120 letters or numbers/,
+  );
+  await assert.rejects(
+    () => api.listAdminAccounts({ cursor: { createdAt: "bad", id: DRIVER_ID } }),
+    /cursor is invalid/,
+  );
+});
+
+test("booking API rejects malformed account pages and role updates", async (t) => {
+  installBrowserWindow(t);
+  let responsePayload = { accounts: [], nextCursor: null };
+  installFetchMock(t, async (input) => {
+    const url = new URL(input);
+    if (url.pathname === "/api/admin/accounts") return jsonResponse(responsePayload);
+    return jsonResponse({ account: {
+      id: BOOKING_ID,
+      email: "passenger@example.test",
+      fullName: "Passenger Example",
+      role: "passenger",
+      emailConfirmedAt: null,
+      createdAt: "2026-01-01T00:00:00.000Z",
+    } });
+  });
+  const api = createBookingApi({ getAccessToken: async () => "android-test-token" });
+
+  responsePayload = { accounts: [{ id: BOOKING_ID, email: "person@example.test", role: "owner" }], nextCursor: null };
+  await assert.rejects(() => api.listAdminAccounts(), /invalid details/);
+
+  responsePayload = { accounts: [], nextCursor: { createdAt: "bad", id: DRIVER_ID } };
+  await assert.rejects(() => api.listAdminAccounts(), /invalid details/);
+
+  await assert.rejects(
+    () => api.updateAdminAccountRole({ accountId: BOOKING_ID, role: "passenger" }),
+    /could not be confirmed/,
+  );
+});

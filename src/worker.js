@@ -11,6 +11,9 @@ import {
 } from "./stripe.js";
 
 const MAX_API_BODY_BYTES = 20_000;
+const ADMIN_ACCOUNT_PAGE_SIZE = 25;
+const ADMIN_ACCOUNT_FETCH_SIZE = ADMIN_ACCOUNT_PAGE_SIZE + 1;
+const MAX_ADMIN_ACCOUNT_SEARCH_LENGTH = 120;
 const MAX_LABEL_LENGTH = 240;
 const MAX_ROUTE_POINTS = 10_000;
 const MAX_STRIPE_WEBHOOK_BYTES = 1_000_000;
@@ -393,6 +396,9 @@ async function readUpstreamJson(response, serviceName) {
     if (serviceName === "database" && response.status === 404 && payload?.code === "PGRST202") {
       fail(503, "database_rpc_unavailable", "The requested database feature is not installed yet.");
     }
+    if (serviceName === "database" && payload?.code === "P0002") {
+      fail(404, "account_not_found", "That account could not be found.");
+    }
     if (serviceName === "database" && payload?.code === "23505") {
       fail(409, "already_processed", "This request was already used or processed.");
     }
@@ -404,6 +410,12 @@ async function readUpstreamJson(response, serviceName) {
     }
     if (serviceName === "database" && payload?.code === "P0001") {
       const message = String(payload.message || "").toLowerCase();
+      if (message.includes("account email not confirmed")) {
+        fail(409, "account_email_unconfirmed", "Only email-confirmed accounts can receive driver access.");
+      }
+      if (message.includes("driver has an active ride")) {
+        fail(409, "driver_has_active_ride", "Wait until this driver’s active ride is finished before switching to passenger-only access.");
+      }
       if (message.includes("expired")) fail(409, "quote_expired", "This fare quote has expired. Request a new one.");
       if (message.includes("already used")) fail(409, "quote_used", "This fare quote has already been used.");
       if (message.includes("no longer pending")) fail(409, "not_pending", "This ride request is no longer pending.");
@@ -607,6 +619,136 @@ async function getPricingAdmin(user, env) {
     if (error instanceof HttpError && error.code === "database_rpc_unavailable") return false;
     throw error;
   }
+}
+
+function normalizeAdminAccount(row) {
+  if (
+    !isPlainObject(row) ||
+    !validUuid(row.id) ||
+    !(row.email === null || (
+      typeof row.email === "string" &&
+      row.email.length > 0 &&
+      row.email.length <= 320
+    )) ||
+    !(row.full_name === null || (
+      typeof row.full_name === "string" &&
+      row.full_name.length >= 2 &&
+      row.full_name.length <= 120
+    )) ||
+    !["passenger", "driver"].includes(row.role) ||
+    !(row.email_confirmed_at === null || (
+      typeof row.email_confirmed_at === "string" &&
+      Number.isFinite(Date.parse(row.email_confirmed_at))
+    )) ||
+    typeof row.created_at !== "string" ||
+    !Number.isFinite(Date.parse(row.created_at))
+  ) {
+    fail(502, "admin_accounts_invalid_response", "The account list returned invalid details.");
+  }
+  return {
+    id: row.id,
+    email: row.email,
+    fullName: row.full_name,
+    role: row.role,
+    emailConfirmedAt: row.email_confirmed_at,
+    createdAt: row.created_at,
+  };
+}
+
+function adminAccountSearchParams(request) {
+  const params = new URL(request.url).searchParams;
+  const allowed = new Set(["search", "afterCreatedAt", "afterId"]);
+  for (const key of params.keys()) {
+    if (!allowed.has(key) || params.getAll(key).length !== 1) {
+      fail(400, "invalid_account_query", "Check the account search and try again.");
+    }
+  }
+
+  const search = params.get("search")?.trim() || "";
+  if (
+    search.length > MAX_ADMIN_ACCOUNT_SEARCH_LENGTH ||
+    /[\u0000-\u001f\u007f]/.test(search)
+  ) {
+    fail(400, "invalid_account_query", "Search with up to 120 letters or numbers.");
+  }
+
+  const afterCreatedAt = params.get("afterCreatedAt");
+  const afterId = params.get("afterId");
+  if (
+    (afterCreatedAt === null) !== (afterId === null) ||
+    (afterCreatedAt !== null && (
+      afterCreatedAt.length > 64 ||
+      !Number.isFinite(Date.parse(afterCreatedAt)) ||
+      !validUuid(afterId)
+    ))
+  ) {
+    fail(400, "invalid_account_cursor", "The account list cursor is invalid. Refresh and try again.");
+  }
+  return { search, afterCreatedAt, afterId };
+}
+
+async function listAdminAccounts(request, env, user) {
+  await getProfile(user, env);
+  if (!(await getPricingAdmin(user, env))) {
+    fail(403, "pricing_admin_required", "Owner account management is not enabled for this account.");
+  }
+
+  const { search, afterCreatedAt, afterId } = adminAccountSearchParams(request);
+  const rows = await supabaseRequest(env, "/rest/v1/rpc/admin_list_accounts", {
+    method: "POST",
+    accessToken: user.token,
+    body: {
+      p_search: search || null,
+      p_after_created_at: afterCreatedAt,
+      p_after_id: afterId,
+      p_limit: ADMIN_ACCOUNT_FETCH_SIZE,
+    },
+  });
+  if (!Array.isArray(rows) || rows.length > ADMIN_ACCOUNT_FETCH_SIZE) {
+    fail(502, "admin_accounts_invalid_response", "The account list returned invalid details.");
+  }
+  const normalized = rows.map(normalizeAdminAccount);
+  const hasMore = normalized.length > ADMIN_ACCOUNT_PAGE_SIZE;
+  const accounts = normalized.slice(0, ADMIN_ACCOUNT_PAGE_SIZE);
+  const lastAccount = accounts.at(-1);
+  return {
+    accounts,
+    nextCursor: hasMore && lastAccount
+      ? { createdAt: lastAccount.createdAt, id: lastAccount.id }
+      : null,
+  };
+}
+
+async function updateAdminAccountRole(request, env, user, accountId) {
+  await getProfile(user, env);
+  if (!(await getPricingAdmin(user, env))) {
+    fail(403, "pricing_admin_required", "Owner account management is not enabled for this account.");
+  }
+  if (!validUuid(accountId)) {
+    fail(400, "invalid_account_id", "The account ID is invalid.");
+  }
+  const body = await readJson(request);
+  if (
+    Object.keys(body).length !== 1 ||
+    !Object.hasOwn(body, "role") ||
+    !["passenger", "driver"].includes(body.role)
+  ) {
+    fail(400, "invalid_account_role", "Choose passenger-only or driver and passenger access.");
+  }
+
+  const rows = await supabaseRequest(env, "/rest/v1/rpc/admin_set_account_role", {
+    method: "POST",
+    accessToken: user.token,
+    body: { p_account_id: accountId, p_role: body.role },
+  });
+  if (!Array.isArray(rows) || rows.length !== 1) {
+    fail(502, "admin_accounts_invalid_response", "The account role could not be confirmed.");
+  }
+  const account = normalizeAdminAccount(rows[0]);
+  if (account.emailConfirmedAt === null) {
+    fail(502, "admin_accounts_invalid_response", "The account role could not be confirmed.");
+  }
+  return { account };
 }
 
 async function requireCustomer(user, env) {
@@ -1238,11 +1380,24 @@ async function searchAddresses(request, env) {
   const placeResult = await fetchGeoapifyJson(
     createGeoapifyAddressUrl("search", resolvedNameQuery, apiKey, { type: "amenity", nameSearch: true }),
   );
-  const placeMatches = addressSuggestions(placeResult?.features);
+  let placeMatches = addressSuggestions(placeResult?.features);
+  if (isCvgAirportAlias && !placeMatches.some(isCvgAirportSuggestion)) {
+    const fallbackResult = await fetchGeoapifyJson(
+      createGeoapifyAddressUrl("search", CVG_AIRPORT_OFFICIAL_NAME, apiKey),
+    );
+    const fallbackMatches = addressSuggestions(fallbackResult?.features);
+    placeMatches = mergeAddressSuggestions(fallbackMatches, placeMatches);
+  }
   const prioritizedPlaceMatches = isCvgAirportAlias
     ? prioritizeCvgAirportSuggestion(placeMatches)
     : placeMatches;
   return { suggestions: mergeAddressSuggestions(prioritizedPlaceMatches, addressMatches) };
+}
+
+function isCvgAirportSuggestion({ label }) {
+  const normalizedLabel = label.toLowerCase();
+  const officialName = CVG_AIRPORT_OFFICIAL_NAME.toLowerCase();
+  return normalizedLabel === officialName || normalizedLabel.startsWith(officialName + ",");
 }
 
 function prioritizeCvgAirportSuggestion(suggestions) {
@@ -2665,6 +2820,23 @@ async function handleApiRequest(request, env) {
   if (path === "/api/me" && request.method === "PATCH") {
     const user = await requireUser(request, env);
     return jsonResponse({ profile: await patchProfile(request, env, user) });
+  }
+
+  if (path === "/api/admin/accounts" && request.method === "GET") {
+    const user = await requireUser(request, env);
+    return jsonResponse(await listAdminAccounts(request, env, user));
+  }
+
+  const accountRoleMatch = /^\/api\/admin\/accounts\/([^/]+)\/role$/.exec(path);
+  if (accountRoleMatch && request.method === "PATCH") {
+    const user = await requireUser(request, env);
+    let accountId;
+    try {
+      accountId = decodeURIComponent(accountRoleMatch[1]);
+    } catch {
+      fail(400, "invalid_account_id", "The account ID is invalid.");
+    }
+    return jsonResponse(await updateAdminAccountRole(request, env, user, accountId));
   }
 
   if (path === "/api/customer/drivers" && request.method === "GET") {

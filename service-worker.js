@@ -1,11 +1,11 @@
-const CACHE_NAME = "steadlane-shell-v5";
+const CACHE_NAME = "steadlane-shell-v6";
 const APP_SHELL = [
   "/",
   "/index.html",
-  "/src/styles.css?v=11",
-  "/src/app.js?v=11",
+  "/src/styles.css?v=12",
+  "/src/app.js?v=12",
   "/src/auth.js",
-  "/src/booking-api.js?v=11",
+  "/src/booking-api.js?v=12",
   "/src/map.js",
   "/src/pricing.js",
   "/manifest.webmanifest",

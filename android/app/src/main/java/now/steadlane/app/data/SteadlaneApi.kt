@@ -148,6 +148,56 @@ class SteadlaneApi internal constructor(
         return rateSchedule(payload)
     }
 
+    suspend fun listAdminAccounts(
+        search: String,
+        cursor: AdminAccountCursor? = null,
+    ): AdminAccountsPage {
+        val safeSearch = search.trim()
+        require(safeSearch.length <= 120) { "Search text must be 120 characters or fewer." }
+        cursor?.let {
+            require(runCatching { Instant.parse(it.createdAt) }.isSuccess && isUuid(it.id)) {
+                "The account list position is invalid. Search again."
+            }
+        }
+        val query = buildList {
+            add("search=${safeSearch.encodeURLParameter()}")
+            cursor?.let {
+                add("afterCreatedAt=${it.createdAt.encodeURLParameter()}")
+                add("afterId=${it.id.encodeURLParameter()}")
+            }
+        }.joinToString("&")
+        val payload = request("/api/admin/accounts?$query")
+        val accounts = payload.array("accounts").mapNotNull(::adminAccount)
+        val nextCursorValue = payload["nextCursor"]
+        val nextCursor = if (nextCursorValue == null || nextCursorValue == JsonNull) {
+            null
+        } else {
+            val item = nextCursorValue.objectOrNull()
+                ?: throw IllegalStateException("Steadlane returned an invalid account list position.")
+            val createdAt = item.stringOrNull("createdAt")
+                ?: throw IllegalStateException("Steadlane returned an invalid account list position.")
+            val id = item.stringOrNull("id")?.takeIf(::isUuid)
+                ?: throw IllegalStateException("Steadlane returned an invalid account list position.")
+            if (runCatching { Instant.parse(createdAt) }.isFailure) {
+                throw IllegalStateException("Steadlane returned an invalid account list position.")
+            }
+            AdminAccountCursor(createdAt, id)
+        }
+        return AdminAccountsPage(accounts, nextCursor)
+    }
+
+    suspend fun updateAdminAccountRole(accountId: String, role: String): AdminAccount {
+        require(isUuid(accountId)) { "The account ID is invalid." }
+        require(role == "passenger" || role == "driver") { "Choose passenger or driver access." }
+        val payload = request(
+            "/api/admin/accounts/$accountId/role",
+            buildJsonObject { put("role", role) },
+            Method.PATCH,
+        )
+        return adminAccount(payload["account"])
+            ?: throw IllegalStateException("Steadlane returned an incomplete account update.")
+    }
+
     suspend fun searchAddresses(query: String): List<PlaceSuggestion> {
         val safeQuery = query.trim()
         require(safeQuery.length in 2..160) { "Enter at least two characters to search." }
@@ -564,6 +614,23 @@ class SteadlaneApi internal constructor(
             message = item.stringOrNull("message") ?: return null,
             status = item.stringOrNull("status") ?: return null,
             createdAt = item.stringOrNull("createdAt", "created_at") ?: return null,
+        )
+    }
+
+    private fun adminAccount(value: JsonElement?): AdminAccount? {
+        val item = value.objectOrNull() ?: return null
+        val id = item.stringOrNull("id")?.takeIf(::isUuid) ?: return null
+        val role = item.stringOrNull("role")?.takeIf { it == "passenger" || it == "driver" } ?: return null
+        val createdAt = item.stringOrNull("createdAt", "created_at") ?: return null
+        if (runCatching { Instant.parse(createdAt) }.isFailure) return null
+        return AdminAccount(
+            id = id,
+            email = item.stringOrNull("email")?.trim()?.takeIf(String::isNotEmpty),
+            fullName = item.stringOrNull("fullName", "full_name")?.trim()?.takeIf(String::isNotEmpty),
+            role = role,
+            emailConfirmedAt = item.stringOrNull("emailConfirmedAt", "email_confirmed_at")
+                ?.trim()?.takeIf(String::isNotEmpty),
+            createdAt = createdAt,
         )
     }
 

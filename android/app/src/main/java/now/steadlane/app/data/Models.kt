@@ -99,6 +99,25 @@ data class DriverDirectoryProfile(
     val displayName: String,
 )
 
+data class AdminAccount(
+    val id: String,
+    val email: String?,
+    val fullName: String?,
+    val role: String,
+    val emailConfirmedAt: String?,
+    val createdAt: String,
+)
+
+data class AdminAccountCursor(
+    val createdAt: String,
+    val id: String,
+)
+
+data class AdminAccountsPage(
+    val accounts: List<AdminAccount>,
+    val nextCursor: AdminAccountCursor?,
+)
+
 data class RateSchedule(
     val currency: String,
     val provisional: Boolean,

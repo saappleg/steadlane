@@ -42,6 +42,61 @@ function normalizeProfile(profile) {
   };
 }
 
+function normalizeAdminAccount(account) {
+  if (
+    !account || typeof account !== "object" || Array.isArray(account) ||
+    !isUuid(account.id) ||
+    !(account.email === null || (
+      typeof account.email === "string" &&
+      account.email.length > 0 &&
+      account.email.length <= 320
+    )) ||
+    !(account.fullName === null || (
+      typeof account.fullName === "string" &&
+      account.fullName.length >= 2 &&
+      account.fullName.length <= 120
+    )) ||
+    !["passenger", "driver"].includes(account.role) ||
+    !(account.emailConfirmedAt === null || (
+      typeof account.emailConfirmedAt === "string" &&
+      Number.isFinite(Date.parse(account.emailConfirmedAt))
+    )) ||
+    typeof account.createdAt !== "string" ||
+    !Number.isFinite(Date.parse(account.createdAt))
+  ) return null;
+  return {
+    id: account.id,
+    email: account.email,
+    fullName: account.fullName,
+    role: account.role,
+    emailConfirmedAt: account.emailConfirmedAt,
+    createdAt: account.createdAt,
+  };
+}
+
+function normalizeAdminAccountPage(payload) {
+  if (
+    !payload || typeof payload !== "object" || Array.isArray(payload) ||
+    !Array.isArray(payload.accounts) || payload.accounts.length > 25
+  ) return null;
+  const accounts = payload.accounts.map(normalizeAdminAccount);
+  if (
+    accounts.some((account) => account === null) ||
+    new Set(accounts.map(({ id }) => id)).size !== accounts.length
+  ) return null;
+  let nextCursor = null;
+  if (payload.nextCursor !== null) {
+    const cursor = payload.nextCursor;
+    if (
+      !cursor || typeof cursor !== "object" || Array.isArray(cursor) ||
+      typeof cursor.createdAt !== "string" || !Number.isFinite(Date.parse(cursor.createdAt)) ||
+      !isUuid(cursor.id)
+    ) return null;
+    nextCursor = { createdAt: cursor.createdAt, id: cursor.id };
+  }
+  return { accounts, nextCursor };
+}
+
 function normalizeBooking(row) {
   if (!row || typeof row !== "object") return null;
   const fareTotalCents = row.fare_total_cents;
@@ -500,6 +555,49 @@ export function createBookingApi(authClient) {
       const normalized = normalizeRatesResponse(payload);
       if (!normalized) throw new Error("The pricing service returned an invalid rate schedule.");
       return normalized;
+    },
+
+    async listAdminAccounts({ search = "", cursor = null, signal } = {}) {
+      if (typeof search !== "string") throw new TypeError("Search accounts by name or email.");
+      const normalizedSearch = search.trim();
+      if (normalizedSearch.length > 120 || /[\u0000-\u001f\u007f]/.test(normalizedSearch)) {
+        throw new TypeError("Search with up to 120 letters or numbers.");
+      }
+      if (cursor !== null && (
+        !cursor || typeof cursor !== "object" || Array.isArray(cursor) ||
+        typeof cursor.createdAt !== "string" || !Number.isFinite(Date.parse(cursor.createdAt)) ||
+        !isUuid(cursor.id)
+      )) {
+        throw new TypeError("The account list cursor is invalid. Refresh and try again.");
+      }
+      const params = new URLSearchParams();
+      if (normalizedSearch) params.set("search", normalizedSearch);
+      if (cursor) {
+        params.set("afterCreatedAt", cursor.createdAt);
+        params.set("afterId", cursor.id);
+      }
+      const query = params.toString();
+      const suffix = query ? "?" + query : "";
+      const payload = await request("/api/admin/accounts" + suffix, { signal });
+      const page = normalizeAdminAccountPage(payload);
+      if (!page) throw new Error("The account list returned invalid details.");
+      return page;
+    },
+
+    async updateAdminAccountRole({ accountId, role } = {}) {
+      if (!isUuid(accountId)) throw new TypeError("Choose a valid account.");
+      if (!["passenger", "driver"].includes(role)) {
+        throw new TypeError("Choose passenger-only or driver and passenger access.");
+      }
+      const payload = await request("/api/admin/accounts/" + encodeURIComponent(accountId) + "/role", {
+        method: "PATCH",
+        body: { role },
+      });
+      const account = normalizeAdminAccount(payload?.account);
+      if (!account || account.emailConfirmedAt === null || account.role !== role) {
+        throw new Error("The account role could not be confirmed.");
+      }
+      return { account };
     },
 
     async listBookings() {

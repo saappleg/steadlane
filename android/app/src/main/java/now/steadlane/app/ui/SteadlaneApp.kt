@@ -1,5 +1,6 @@
 package now.steadlane.app.ui
 
+import android.animation.ValueAnimator
 import android.os.Build
 import android.view.View
 import android.view.ViewParent
@@ -7,6 +8,12 @@ import android.view.Window
 import android.view.WindowManager
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Arrangement
@@ -44,6 +51,7 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -252,6 +260,23 @@ private enum class AppTab(val label: String, val glyph: Glyph) {
 private enum class Glyph { Route, Rides, Support, Queue, Schedule, Fares, Account }
 private enum class PortalMode(val label: String) { CUSTOMER("Customer"), DRIVER("Driver") }
 
+@Composable
+private fun AppScreenTransition(
+    visible: Boolean,
+    enter: EnterTransition,
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit,
+) {
+    AnimatedVisibility(
+        visible = visible,
+        enter = enter,
+        exit = ExitTransition.None,
+        modifier = modifier,
+    ) {
+        content()
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun SignedInShell(
@@ -282,6 +307,20 @@ private fun SignedInShell(
     var selectedTabName by rememberSaveable(profile.id, mode.name) { mutableStateOf(tabs.first().name) }
     var openBookingId by rememberSaveable(profile.id) { mutableStateOf<String?>(null) }
     val selected = tabs.firstOrNull { it.name == selectedTabName } ?: tabs.first()
+    val screenMotionKey = "${mode.name}:${openBookingId ?: selected.name}"
+    val animationsEnabled = ValueAnimator.areAnimatorsEnabled()
+    var screenVisible by remember(screenMotionKey) { mutableStateOf(!animationsEnabled) }
+    LaunchedEffect(screenMotionKey) { screenVisible = true }
+    val enterOffsetPx = with(LocalDensity.current) { 4.dp.roundToPx() }
+    val screenEnterTransition = if (animationsEnabled) {
+        fadeIn(animationSpec = tween(durationMillis = 160)) +
+            slideInVertically(
+                animationSpec = tween(durationMillis = 160),
+                initialOffsetY = { -enterOffsetPx },
+            )
+    } else {
+        EnterTransition.None
+    }
     val accountName = profile.fullName?.takeIf(String::isNotBlank)?.substringBefore(' ')
         ?: profile.email?.substringBefore('@')
         ?: if (isDriverAccount) "Driver" else "Customer"
@@ -436,41 +475,47 @@ private fun SignedInShell(
                     }
                 }
                 Box(modifier = Modifier.weight(1f).fillMaxSize()) {
-                    if (openBookingId != null) {
-                        RideDetailScreen(
-                            graph = graph,
-                            profile = profile,
-                            bookingId = openBookingId!!,
-                            driverMode = mode == PortalMode.DRIVER,
-                            onBack = { openBookingId = null },
-                        )
-                    } else {
-                        when (selected) {
-                            AppTab.PLAN -> PassengerPlanScreen(graph) { bookingId -> openBookingId = bookingId }
-                            AppTab.RIDES -> PassengerRidesScreen(graph) { bookingId -> openBookingId = bookingId }
-                            AppTab.SUPPORT -> SupportScreen(graph, bookingId = null)
-                            AppTab.QUEUE -> DriverQueueScreen(graph) { bookingId -> openBookingId = bookingId }
-                            AppTab.AVAILABILITY -> DriverAvailabilityScreen(graph)
-                            AppTab.EARNINGS -> DriverEarningsScreen(graph)
-                            AppTab.ACCOUNT -> AccountScreen(
-                                profile = profile,
+                    AppScreenTransition(
+                        visible = screenVisible,
+                        enter = screenEnterTransition,
+                        modifier = Modifier.fillMaxSize(),
+                    ) {
+                        if (openBookingId != null) {
+                            RideDetailScreen(
                                 graph = graph,
-                                onRefresh = onRefresh,
-                                refreshing = refreshing,
-                                onSignOut = {
-                                    signOutScope.launch {
-                                        val cleared = DriverLocationService.stopWithClear(context, graph.api)
-                                        if (!cleared) {
-                                            Toast.makeText(
-                                                context,
-                                                "Location sharing stopped here, but the last shared point may still be visible.",
-                                                Toast.LENGTH_LONG,
-                                            ).show()
-                                        }
-                                        graph.supabase.auth.signOut()
-                                    }
-                                },
+                                profile = profile,
+                                bookingId = openBookingId!!,
+                                driverMode = mode == PortalMode.DRIVER,
+                                onBack = { openBookingId = null },
                             )
+                        } else {
+                            when (selected) {
+                                AppTab.PLAN -> PassengerPlanScreen(graph) { bookingId -> openBookingId = bookingId }
+                                AppTab.RIDES -> PassengerRidesScreen(graph) { bookingId -> openBookingId = bookingId }
+                                AppTab.SUPPORT -> SupportScreen(graph, bookingId = null)
+                                AppTab.QUEUE -> DriverQueueScreen(graph) { bookingId -> openBookingId = bookingId }
+                                AppTab.AVAILABILITY -> DriverAvailabilityScreen(graph)
+                                AppTab.EARNINGS -> DriverEarningsScreen(graph)
+                                AppTab.ACCOUNT -> AccountScreen(
+                                    profile = profile,
+                                    graph = graph,
+                                    onRefresh = onRefresh,
+                                    refreshing = refreshing,
+                                    onSignOut = {
+                                        signOutScope.launch {
+                                            val cleared = DriverLocationService.stopWithClear(context, graph.api)
+                                            if (!cleared) {
+                                                Toast.makeText(
+                                                    context,
+                                                    "Location sharing stopped here, but the last shared point may still be visible.",
+                                                    Toast.LENGTH_LONG,
+                                                ).show()
+                                            }
+                                            graph.supabase.auth.signOut()
+                                        }
+                                    },
+                                )
+                            }
                         }
                     }
                 }

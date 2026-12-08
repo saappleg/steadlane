@@ -12,8 +12,8 @@
     <link rel="manifest" href="./manifest.webmanifest">
     <link rel="icon" type="image/svg+xml" href="./assets/steadlane-icon.svg">
     <link rel="apple-touch-icon" href="./assets/steadlane-icon.svg">
-    <link rel="stylesheet" href="./src/styles.css?v=11">
-    <script type="module" src="./src/app.js?v=11"></script>
+    <link rel="stylesheet" href="./src/styles.css?v=12">
+    <script type="module" src="./src/app.js?v=12"></script>
   </head>
   <body>
     <a class="skip-link" href="#main-content">Skip to main content</a>
@@ -79,6 +79,27 @@
       </div>
 
       <main id="main-content" class="page-shell">
+        <details id="owner-account-manager" class="owner-account-manager" hidden>
+          <summary>Manage account access</summary>
+          <div class="owner-account-manager__body">
+            <p class="owner-account-manager__description">Search for an account to choose passenger-only access or driver access with both customer and driver modes. This setting does not verify driver qualifications.</p>
+            <form id="owner-account-search-form" class="owner-account-search">
+              <div class="form-field">
+                <label for="owner-account-search">Name or email</label>
+                <input id="owner-account-search" name="search" type="search" maxlength="120" autocomplete="off" aria-describedby="owner-account-search-help">
+                <p id="owner-account-search-help" class="input-hint">Search by part of a name or email address.</p>
+              </div>
+              <button id="owner-account-search-button" class="button button--quiet" type="submit">Search accounts</button>
+            </form>
+            <p id="owner-account-loading" class="state-message state-message--loading" role="status" hidden>Loading accounts…</p>
+            <p id="owner-account-empty" class="state-message" role="status" hidden>No matching accounts were found.</p>
+            <p id="owner-account-error" class="state-message state-message--error" role="alert" hidden></p>
+            <p id="owner-account-status" class="form-status" role="status" aria-live="polite" hidden></p>
+            <ul id="owner-account-list" class="owner-account-list" aria-label="Steadlane accounts" aria-busy="false" hidden></ul>
+            <button id="owner-account-load-more" class="button button--quiet" type="button" hidden>Load more accounts</button>
+          </div>
+        </details>
+
         <section id="auth-view" class="app-view auth-view" data-view="auth" aria-labelledby="auth-heading" hidden>
           <div class="auth-intro">
             <p class="eyebrow">Steadlane private rides</p>
@@ -1033,6 +1054,27 @@
 
           <p id="app-status" class="sr-only" role="status" aria-live="polite"></p>
         </section>
+        <template id="owner-account-row-template">
+          <li class="owner-account-row">
+            <div class="owner-account-row__identity">
+              <p class="owner-account-row__name" data-owner-account-name></p>
+              <p class="owner-account-row__email" data-owner-account-email></p>
+              <p class="owner-account-row__verification" data-owner-account-verification></p>
+            </div>
+            <div class="owner-account-row__access">
+              <div class="form-field">
+                <label data-owner-account-role-label>Account access</label>
+                <select data-owner-account-role>
+                  <option value="passenger">Passenger only</option>
+                  <option value="driver">Driver + passenger</option>
+                </select>
+              </div>
+              <button class="button button--quiet" type="button" data-owner-account-save>Save access</button>
+            </div>
+            <p class="owner-account-row__error form-error" data-owner-account-row-error role="alert" hidden></p>
+            <p class="owner-account-row__status form-status" data-owner-account-row-status role="status" aria-live="polite" hidden></p>
+          </li>
+        </template>
         <dialog id="driver-offer-dialog" class="driver-offer-dialog" aria-labelledby="driver-offer-heading" aria-describedby="driver-offer-copy">
           <div class="driver-offer-dialog__content">
             <p class="step-label">New requests</p>

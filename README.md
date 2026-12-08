@@ -28,24 +28,9 @@ The current beta accepts pickup, intermediate stop, and destination locations in
 - Email confirmation stays enabled. Set the Supabase Auth Site URL and redirect allowlist to the deployed Steadlane origin. Add the local Wrangler origin when testing locally.
 - Supabase Auth custom SMTP is configured with Resend for `no-reply@steadlane.now`. Keep email confirmation enabled; disabling it would let a user register an address they do not control. Verify delivery to the intended mailbox before inviting an external passenger or driver. See [Supabase custom SMTP](https://supabase.com/docs/guides/auth/auth-smtp) and [email/password auth](https://supabase.com/docs/guides/auth/passwords).
 - New profiles always start with the `passenger` role. Signup metadata can set the passenger's name and phone, but cannot set a role.
-- Invite drivers from Supabase Auth after checking mail delivery. After the invited user exists, inspect its profile and promote it through the Supabase SQL Editor as an administrator:
-
-  ```sql
-  select users.email, profiles.id, profiles.role
-  from auth.users as users
-  join public.profiles as profiles on profiles.id = users.id
-  where lower(users.email) = lower('invitee@example.com');
-  ```
-
-  Verify the account and then update the exact UUID shown above:
-
-  ```sql
-  update public.profiles
-  set role = 'driver'
-  where id = 'AUTH_USER_UUID'::uuid;
-  ```
-
-  Do not run that update for an unverified address. Passenger clients have no database permission or API endpoint to change `profiles.role`.
+- Invite drivers through Supabase Auth after checking email delivery. Once the account email is confirmed, a verified owner can search for the account under **Account → Account access** on the website/PWA or Android app and choose **Passenger only** or **Driver + passenger**. New accounts remain passenger-only by default.
+- The `driver` role enables both customer and driver modes. Setting this role only grants Steadlane app access; it does not verify a driver's license, background check, insurance, or other qualification. The current schema has no driver-vetting status.
+- The account controls use owner-only database functions and cannot be used by ordinary passenger or driver accounts. The required `supabase/migrations/20261208000100_steadlane_admin_account_roles.sql` migration depends on the live-rides migration and is prepared but unapplied. Do not rely on account controls in a hosted environment until the migration and verified owner permission have been configured there.
 
 ## Supabase project setup
 
@@ -57,7 +42,9 @@ Public address search, route estimates, fare rates, and map tiles work without S
 4. Confirm that the migration created the Auth signup trigger and the `profiles`, `ride_quotes`, `driver_weekly_availability`, `booking_series`, `bookings`, `booking_contacts`, and `driver_responses` tables. Every public table enables RLS. The migration explicitly grants only the Data API permissions each role needs; new public tables are not automatically exposed by current Supabase defaults.
 5. Review `supabase/migrations/20261115000200_steadlane_stripe_payments.sql` before applying it to the intended test project. It adds the payment method, authorization/capture, driver receipt, and signed webhook processing paths. The local checkout does not establish whether this migration is applied to any hosted project; verify the live migration history and schema before applying it.
 
-The new `supabase/migrations/20261207084744_steadlane_live_rides.sql` is also pending and unapplied. It adds closed-by-default database feature gates, lifecycle/tracking/support/earnings data paths, directory visibility, ordered favorites, candidate dispatch, and a provisional database rate schedule. Inspect the target project's migration history and existing data before applying it; the migration deliberately stops if pending ride requests remain. `pricing_admin` defaults to `false`; a project database owner must explicitly provision the verified owner account after applying the migration. No Worker or database feature switch is enabled by this source change.
+The new `supabase/migrations/20261207084744_steadlane_live_rides.sql` is pending and unapplied. It adds closed-by-default database feature gates, lifecycle/tracking/support/earnings data paths, directory visibility, ordered favorites, candidate dispatch, and a provisional database rate schedule. Inspect the target project's migration history and existing data before applying it; the migration deliberately stops if pending ride requests remain. `pricing_admin` defaults to `false`; a project database owner must explicitly provision the verified owner account after applying the migration.
+
+The follow-on `supabase/migrations/20261208000100_steadlane_admin_account_roles.sql` depends on that live-rides migration. It adds owner-checked account search and role-update RPCs, but has not been applied to local or hosted Postgres. Confirm the hosted migration history before applying either pending migration. This source change does not enable any Worker or database feature switch or change any account role.
 
 The signup trigger copies only validated `full_name` and `phone` metadata into a profile. It always writes role `passenger`. Profile updates are limited to the name and phone columns.
 
@@ -111,8 +98,10 @@ To preview the Worker locally, use a Wrangler version that supports the checked-
 | `GET /api/config` | Public Supabase URL and publishable key, plus booking, lifecycle, tracking, earnings, support, and test Checkout availability booleans |
 | `GET /api/rates` | Current provisional database fare schedule, falling back to the documented sample if the rates RPC is not installed |
 | `PATCH /api/admin/rates` | Change future provisional quotes for a database-provisioned `pricing_admin` account |
+| `GET /api/admin/accounts` | Search accounts by name or email as a database-provisioned owner; results include role and email-confirmation status |
+| `PATCH /api/admin/accounts/{id}/role` | Set a confirmed account to passenger-only or driver-plus-passenger access; active assigned rides block driver demotion |
 | `GET /api/me` | Current profile, Auth email, and the database-derived `pricingAdmin` flag |
-| `PATCH /api/me` | Update the passenger name and phone; role is not writable |
+| `PATCH /api/me` | Update the signed-in account name and phone; role is not writable through self-service |
 | `GET /api/customer/drivers?pickupAt=ISO` | List opted-in driver IDs and display names with favorite order and a pickup-time availability signal |
 | `GET, PUT /api/customer/favorites` | Read or replace the caller's ordered list of up to 20 unique listed drivers; PUT body is `{ driverIds }` |
 | `GET, PATCH /api/driver/directory-profile` | Read or update the invited driver's opt-in visibility and public display name |
@@ -251,3 +240,27 @@ This update supersedes the Dec 6 readiness record only where it reports newer li
 - Driver-list `available` is an instant-at-pickup signal because the endpoint receives `pickupAt`; dispatch is authoritative and rechecks the candidate against the saved route duration and active ride overlap before offering or accepting.
 - Current local name-only check found `GEOAPIFY_API_KEY`, `SUPABASE_URL`, and `SUPABASE_PUBLISHABLE_KEY` in ignored `.dev.vars`; `SUPABASE_SECRET_KEY`, `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, and `RESEND_API_KEY` were absent there. Secret values were not read. This does not verify Cloudflare or Supabase dashboard credentials. Production and Preview feature switches remain disabled; no migration or deployment was run.
 - Signed-in layouts, 200% zoom, screen-reader behavior, Android runtime appearance, and smaller-than-375 px browser widths remain unverified.
+
+## Readiness update — 2026-12-08
+
+This local-code update supersedes earlier readiness notes where they describe account-role management, CVG shorthand search, PWA cache versions, or the latest verification. It does not apply database changes, deploy the Worker, change production accounts, or enable booking, lifecycle, or payment switches.
+
+### Verified in the local checkout
+
+- `npm test -- --test-reporter=dot` passed all 114 tests. `node --check` passed for the app, Worker, booking API, service worker, and both JavaScript test files. `git -c core.whitespace=cr-at-eol diff --check` passed.
+- `./gradlew :app:assembleDebug` passed. No Android emulator or device was attached for runtime checks.
+- Wrangler 4.171.0 passed `deploy --dry-run` against the checked-in default config. This was a build check only; that config contains placeholder Supabase values and the Worker was not deployed.
+- The local Worker is running from this checkout using `npx --yes wrangler@4.171.0 dev --local --port 8787 --ip 127.0.0.1`. The app shell, manifest, service worker, versioned app/CSS/API assets, `/api/config`, `/api/rates`, and `/api/address` returned HTTP 200. Local `q=CVG` returns Cincinnati/Northern Kentucky International Airport first. Unauthenticated owner-account access returns 401; ride requests return 503 while booking is disabled.
+- Web/PWA and Android owner screens now offer Passenger only or Driver + passenger. Driver access still includes customer mode. Role changes are blocked for unconfirmed email addresses and for drivers with active assigned rides. The database functions repeat the owner check; ordinary users cannot update `profiles.role` directly.
+- The PWA cache is shell v6 and the changed app, stylesheet, and booking API use version 12 URLs.
+
+### Production observations and open gates
+
+- The public Production `/api/config` reports booking, ride lifecycle, and Stripe payments disabled. No secret values or customer data were read.
+- Production HTTP requests returned 200 without an HTTPS redirect; HSTS is absent. CSP, Permissions Policy, Referrer Policy, nosniff, and frame denial were present on the tested responses.
+- Production `robots.txt` currently contains Cloudflare content-signal guidance; `sitemap.xml` returns 404. Unknown paths return an empty 404 rather than a branded page. Production has a title, description, and favicon, but no social preview metadata/image.
+- Production search for the short query `CVG` still returns nearby places without the airport. The local source fix has not been deployed. A full official airport-name query does return the airport.
+- Privacy policy and terms pages are missing. A cookie banner is absent; the source uses session storage for authentication and has no analytics integration, but production browser storage behavior still needs checking before deciding whether a consent prompt is required.
+- The account-role migration `supabase/migrations/20261208000100_steadlane_admin_account_roles.sql` depends on `20261207084744_steadlane_live_rides.sql`. Neither migration was applied or executed against Postgres, and hosted migration state is unverified. The owner account's `pricing_admin` permission also needs to be provisioned before the account controls appear.
+- The signed-in owner screen and real Supabase role changes were not exercised. No role data changed. Production name search, post-redesign Gmail/Outlook delivery alignment, Stripe test transactions, backup restoration, monitoring alerts, 200% zoom, screen-reader use, and Android runtime behavior remain unverified.
+- The GitHub prerelease `v0.1.0-beta.1` contains a signed APK for commit `33218b4`; it does not include the current account-role work. A debug APK builds locally, but release signing inputs are unset and this repository has no Android release workflow, so no new signed APK was published.
