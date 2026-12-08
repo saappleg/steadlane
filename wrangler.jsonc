@@ -4,8 +4,8 @@
   "compatibility_date": "2026-11-14",
   "workers_dev": true,
   "vars": {
-    "SUPABASE_URL": "https://YOUR_PROJECT_REF.supabase.co",
-    "SUPABASE_PUBLISHABLE_KEY": "sb_publishable_REPLACE_ME",
+    "SUPABASE_URL": "https://cfypnovyfipeqpfktuxc.supabase.co",
+    "SUPABASE_PUBLISHABLE_KEY": "sb_publishable_-f35M2RMXLbacJ3EPp6-fg_6LXaZUgZ",
     "BOOKING_ENABLED": "false",
     "STRIPE_PAYMENTS_ENABLED": "false",
     "RIDE_LIFECYCLE_ENABLED": "false",

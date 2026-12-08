@@ -94,6 +94,16 @@ function jsonResponse(payload, status = 200, extraHeaders = {}) {
   });
 }
 
+function addStrictTransportSecurity(response) {
+  const headers = new Headers(response.headers);
+  headers.set("strict-transport-security", "max-age=31536000");
+  return new Response(response.body, {
+    status: response.status,
+    statusText: response.statusText,
+    headers,
+  });
+}
+
 function fail(status, code, message) {
   throw new HttpError(status, code, message);
 }
@@ -3054,17 +3064,33 @@ async function handleApiRequest(request, env) {
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
-    if (url.pathname !== "/api" && !url.pathname.startsWith("/api/")) {
-      return env.ASSETS.fetch(request);
+    const localHostname = ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
+    if (url.protocol === "http:" && !localHostname) {
+      url.protocol = "https:";
+      if (url.port === "80") url.port = "";
+      return new Response(null, {
+        status: 308,
+        headers: {
+          "cache-control": "no-store",
+          location: url.toString(),
+        },
+      });
     }
 
-    try {
-      return await handleApiRequest(request, env);
-    } catch (error) {
-      if (error instanceof HttpError) {
-        return jsonResponse({ error: { code: error.code, message: error.message } }, error.status);
+    let response;
+    if (url.pathname !== "/api" && !url.pathname.startsWith("/api/")) {
+      response = await env.ASSETS.fetch(request);
+    } else {
+      try {
+        response = await handleApiRequest(request, env);
+      } catch (error) {
+        if (error instanceof HttpError) {
+          response = jsonResponse({ error: { code: error.code, message: error.message } }, error.status);
+        } else {
+          response = jsonResponse({ error: { code: "internal_error", message: "The request could not be completed." } }, 500);
+        }
       }
-      return jsonResponse({ error: { code: "internal_error", message: "The request could not be completed." } }, 500);
     }
+    return url.protocol === "https:" ? addStrictTransportSecurity(response) : response;
   },
 };

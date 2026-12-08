@@ -150,6 +150,29 @@ test("GET /api/config exposes only the public Supabase URL and publishable key",
   assert.equal((await taxEnabled.json()).stripePaymentsEnabled, false);
 });
 
+test("HTTP requests redirect to HTTPS and keep the original URL", async () => {
+  const response = await worker.fetch(
+    new Request("http://steadlane.example/ride?pickup=CVG"),
+    makeEnv(),
+  );
+
+  assert.equal(response.status, 308);
+  assert.equal(response.headers.get("location"), "https://steadlane.example/ride?pickup=CVG");
+  assert.equal(response.headers.get("strict-transport-security"), null);
+});
+
+test("HTTPS Worker responses include HSTS while local HTTP remains usable", async () => {
+  const secureResponse = await worker.fetch(apiRequest("/api/config"), makeEnv());
+  assert.equal(secureResponse.headers.get("strict-transport-security"), "max-age=31536000");
+
+  const localResponse = await worker.fetch(
+    new Request("http://127.0.0.1:8787/"),
+    makeEnv({ ASSETS: { fetch: async () => new Response("local") } }),
+  );
+  assert.equal(localResponse.status, 200);
+  assert.equal(localResponse.headers.get("strict-transport-security"), null);
+});
+
 test("GET /api/rates reports the known schedule and leaves stop pricing unset", async (t) => {
   installFetchMock(t, async (input) => {
     assert.fail(`Unexpected request other than the legacy pricing RPC fallback: ${input}`);
