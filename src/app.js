@@ -43,6 +43,22 @@ const currency = new Intl.NumberFormat(undefined, {
 let currentTrip = null;
 let currentFare = null;
 
+function revealMotion(element) {
+  if (!element) return;
+
+  element.classList.remove("motion-reveal");
+  if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+
+  requestAnimationFrame(() => {
+    element.classList.add("motion-reveal");
+    element.addEventListener(
+      "animationend",
+      () => element.classList.remove("motion-reveal"),
+      { once: true },
+    );
+  });
+}
+
 function formatCurrency(value) {
   return currency.format(value);
 }
@@ -75,11 +91,14 @@ function clearFormError() {
 }
 
 function setFormError(message) {
+  const wasHidden = formError.hidden;
   formError.textContent = message;
   formError.hidden = false;
+  if (wasHidden) revealMotion(formError);
 }
 
 function resetEstimate(message = "Enter your trip and route details to see a sample fare breakdown here.") {
+  const wasEmpty = estimateEmpty.hidden;
   currentTrip = null;
   currentFare = null;
   estimateEmpty.textContent = message;
@@ -87,6 +106,7 @@ function resetEstimate(message = "Enter your trip and route details to see a sam
   estimateDetails.hidden = true;
   reviewPanel.hidden = true;
   estimateStatus.textContent = "";
+  if (wasEmpty) revealMotion(estimateEmpty);
 }
 
 function collectTrip() {
@@ -151,6 +171,7 @@ function collectTrip() {
 }
 
 function renderFare(trip, fare) {
+  const wasHidden = estimateDetails.hidden;
   fareOutputs.total.textContent = formatCurrency(fare.total);
   fareOutputs.base.textContent = formatCurrency(fare.baseFare);
   fareOutputs.distance.textContent = `${trip.distanceMiles.toFixed(1)} mi × ${formatCurrency(DEFAULT_RATES.perMile)} = ${formatCurrency(fare.distanceCharge)}`;
@@ -162,6 +183,7 @@ function renderFare(trip, fare) {
   estimateEmpty.hidden = true;
   estimateDetails.hidden = false;
   estimateStatus.textContent = `Illustrative fare estimate: ${formatCurrency(fare.total)}. Review the sample fare notice before continuing.`;
+  revealMotion(wasHidden ? estimateDetails : fareOutputs.total);
 }
 
 function renderReview(trip, fare) {
@@ -172,6 +194,7 @@ function renderReview(trip, fare) {
   reviewOutputs.route.textContent = `${trip.distanceMiles.toFixed(1)} mi · ${trip.durationMinutes} min`;
   reviewOutputs.total.textContent = formatCurrency(fare.total);
   reviewPanel.hidden = false;
+  revealMotion(reviewPanel);
   reviewHeading.focus();
 }
 

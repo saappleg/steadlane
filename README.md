@@ -17,3 +17,6 @@ Fare = max(minimumFare, baseFare + distanceMiles * perMile + durationMinutes * p
 
 ## Hosting
 GitHub stores the source; Cloudflare will host the web app/API and D1 database. Production credentials must be stored in Cloudflare secrets, never in this public repository.
+
+## Motion treatment
+The passenger preview uses Motion UI interaction patterns translated into the existing HTML, CSS, and JavaScript stack: a staged page entrance, restrained reveal transitions for quote and review states, and tactile button feedback. The motion layer has no runtime dependency and honors the device's reduced-motion setting.

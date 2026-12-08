@@ -1,0 +1,99 @@
+:root {
+  --motion-ease-out: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --motion-ease-press: cubic-bezier(0.2, 0.75, 0.25, 1);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .intro {
+    animation: steadlane-enter 420ms var(--motion-ease-out) both;
+  }
+
+  .booking-panel,
+  .estimate-panel {
+    animation: steadlane-enter 460ms var(--motion-ease-out) both;
+  }
+
+  .booking-panel {
+    animation-delay: 70ms;
+  }
+
+  .estimate-panel {
+    animation-delay: 130ms;
+  }
+
+  .button {
+    transition:
+      background-color 150ms ease,
+      border-color 150ms ease,
+      color 150ms ease,
+      box-shadow 180ms var(--motion-ease-press),
+      transform 180ms var(--motion-ease-press);
+    transform-origin: center;
+  }
+
+  .button:active:not(:disabled) {
+    transform: scale(0.975);
+  }
+
+  .form-field input,
+  .form-field select {
+    transition:
+      border-color 160ms ease,
+      box-shadow 180ms var(--motion-ease-press);
+  }
+
+  .form-field input:focus-visible,
+  .form-field select:focus-visible {
+    box-shadow: 0 0 0 4px rgb(18 61 56 / 12%);
+  }
+
+  .motion-reveal {
+    animation: steadlane-reveal 360ms var(--motion-ease-out) both;
+  }
+}
+
+@media (hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference) {
+  .button:not(:disabled):hover {
+    transform: translateY(-1px);
+    box-shadow: 0 5px 14px rgb(18 61 56 / 12%);
+  }
+}
+
+@keyframes steadlane-enter {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes steadlane-reveal {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.99);
+  }
+
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    scroll-behavior: auto !important;
+    transition-duration: 0.01ms !important;
+  }
+}
