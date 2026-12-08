@@ -12,8 +12,8 @@
     <link rel="manifest" href="./manifest.webmanifest">
     <link rel="icon" type="image/svg+xml" href="./assets/steadlane-icon.svg">
     <link rel="apple-touch-icon" href="./assets/steadlane-icon.svg">
-    <link rel="stylesheet" href="./src/styles.css">
-    <script type="module" src="./src/app.js?v=9"></script>
+    <link rel="stylesheet" href="./src/styles.css?v=11">
+    <script type="module" src="./src/app.js?v=11"></script>
   </head>
   <body>
     <a class="skip-link" href="#main-content">Skip to main content</a>
@@ -40,6 +40,22 @@
               aria-pressed="false"
               hidden
             >Ride history</button>
+            <button
+              id="nav-mode-customer"
+              class="nav-button"
+              type="button"
+              data-portal-mode="customer"
+              aria-pressed="false"
+              hidden
+            >Customer mode</button>
+            <button
+              id="nav-mode-driver"
+              class="nav-button"
+              type="button"
+              data-portal-mode="driver"
+              aria-pressed="true"
+              hidden
+            >Driver mode</button>
             <button
               id="nav-driver"
               class="nav-button"
@@ -204,6 +220,9 @@
               <p class="intro__copy">Choose your route and pickup time to see a fare estimate. Sign in only when you’re ready to request.</p>
             </div>
           </div>
+          <p id="account-setup-notice" class="state-message state-message--warning" role="status" aria-live="polite" hidden>
+            Sign-in and ride requests are temporarily unavailable. Public route planning is still available.
+          </p>
 
           <nav class="local-nav" aria-label="Passenger pages" hidden>
             <button
@@ -218,7 +237,15 @@
               data-passenger-panel-target="history"
               aria-pressed="false"
             >Ride history</button>
+            <button
+              id="nav-support"
+              class="local-nav__button"
+              type="button"
+              data-passenger-panel-target="support"
+              aria-pressed="false"
+            >Support</button>
           </nav>
+          <p id="portal-mode-status" class="form-status" role="status" aria-live="polite" hidden></p>
 
           <section id="passenger-booking-panel" class="passenger-panel" data-passenger-panel="booking" aria-labelledby="booking-heading">
             <div class="booking-layout">
@@ -405,10 +432,10 @@
                 </div>
 
                 <section class="pricing-card" aria-labelledby="pricing-heading">
-                  <h3 id="pricing-heading">Sample rate schedule</h3>
-                  <p class="pricing-caption">Provisional rates used for planning. Final rates may change before launch.</p>
-                  <p id="pricing-loading" class="state-message state-message--loading" role="status" hidden>Loading sample rates…</p>
-                  <p id="pricing-error" class="state-message state-message--error" role="alert" hidden>Sample rates are unavailable right now.</p>
+                  <h3 id="pricing-heading">Current provisional rate schedule</h3>
+                  <p class="pricing-caption">Provisional USD rates used for planning and future quotes. Customer pricing is not finalized.</p>
+                  <p id="pricing-loading" class="state-message state-message--loading" role="status" hidden>Loading provisional rates…</p>
+                  <p id="pricing-error" class="state-message state-message--error" role="alert" hidden>The rate schedule is unavailable right now.</p>
                   <button id="pricing-retry-button" class="button button--quiet" type="button" hidden>Retry loading rates</button>
                   <dl id="pricing-list" class="fare-breakdown pricing-list" hidden>
                     <div class="fare-row"><dt>Base fare</dt><dd id="rate-base">—</dd></div>
@@ -418,6 +445,23 @@
                     <div class="fare-row"><dt>Booking fee</dt><dd id="rate-booking">—</dd></div>
                     <div class="fare-row" id="rate-stop-row" hidden><dt>Per stop</dt><dd id="rate-stop">—</dd></div>
                   </dl>
+                  <form id="owner-rate-form" class="owner-rate-form" aria-labelledby="owner-rate-heading" hidden>
+                    <div class="owner-rate-heading">
+                      <h4 id="owner-rate-heading">Future quote rates</h4>
+                      <p>Changes apply to new quotes only. Existing quotes keep their saved amounts.</p>
+                    </div>
+                    <div class="owner-rate-fields">
+                      <div class="form-field"><label for="owner-rate-base">Base fare (USD)</label><input id="owner-rate-base" name="baseFare" type="number" min="0" step="0.01" required></div>
+                      <div class="form-field"><label for="owner-rate-mile">Per mile (USD)</label><input id="owner-rate-mile" name="perMile" type="number" min="0" step="0.01" required></div>
+                      <div class="form-field"><label for="owner-rate-minute">Per minute (USD)</label><input id="owner-rate-minute" name="perMinute" type="number" min="0" step="0.01" required></div>
+                      <div class="form-field"><label for="owner-rate-minimum">Minimum fare (USD)</label><input id="owner-rate-minimum" name="minimumFare" type="number" min="0" step="0.01" required></div>
+                      <div class="form-field"><label for="owner-rate-booking">Booking fee (USD)</label><input id="owner-rate-booking" name="bookingFee" type="number" min="0" step="0.01" required></div>
+                      <div class="form-field"><label for="owner-rate-stop">Per stop (USD)</label><input id="owner-rate-stop" name="stopFeePerStop" type="number" min="0" step="0.01" placeholder="Not set"></div>
+                    </div>
+                    <p id="owner-rate-error" class="form-error" role="alert" hidden></p>
+                    <p id="owner-rate-status" class="form-status" role="status" aria-live="polite"></p>
+                    <button id="owner-rate-save" class="button button--quiet" type="submit">Save future quote rates</button>
+                  </form>
                 </section>
 
                 <div id="quote-empty" class="estimate-empty">
@@ -496,6 +540,27 @@
                   <button id="request-ride-button" class="button button--primary button--full" type="button" data-action="request-ride" disabled hidden>Request this ride</button>
                   <button id="request-recurring-button" class="button button--primary button--full" type="button" data-action="request-recurring" disabled hidden>Request weekly rides</button>
                   <p id="request-ride-note" class="input-hint" role="status" aria-live="polite">Choose a payment method before requesting a ride.</p>
+                  <section id="customer-driver-preferences" class="customer-driver-preferences" aria-labelledby="customer-driver-preferences-heading" hidden>
+                    <h3 id="customer-driver-preferences-heading">Driver preference</h3>
+                    <p class="input-hint">You can request a preferred driver. The request is not a guarantee; dispatch depends on driver availability.</p>
+                    <p id="customer-drivers-loading" class="state-message state-message--loading" role="status" hidden>Checking opted-in driver profiles…</p>
+                    <p id="customer-drivers-empty" class="state-message" hidden>No drivers have opted into the directory for this pickup time.</p>
+                    <p id="customer-drivers-error" class="state-message state-message--error" role="alert" hidden></p>
+                    <button id="customer-drivers-retry" class="button button--quiet" type="button" hidden>Retry driver lookup</button>
+                    <fieldset id="customer-driver-options" class="customer-driver-options" hidden>
+                      <legend>Preferred driver for this ride</legend>
+                      <label class="customer-driver-option"><input type="radio" name="requestedDriverId" value=""><span>No preferred driver</span></label>
+                      <ul id="customer-driver-list" class="customer-driver-list" aria-label="Opted-in drivers"></ul>
+                    </fieldset>
+                    <section class="customer-favorites" aria-labelledby="customer-favorites-heading">
+                      <h4 id="customer-favorites-heading">Favorite drivers</h4>
+                      <p class="input-hint">Favorites stay in your account. Use the arrows to set their order.</p>
+                      <p id="customer-favorites-empty" class="state-message" hidden>No favorite drivers saved.</p>
+                      <ul id="customer-favorites-list" class="customer-favorites-list" aria-label="Favorite drivers in preference order"></ul>
+                      <p id="customer-favorites-error" class="form-error" role="alert" hidden></p>
+                      <p id="customer-favorites-status" class="form-status" role="status" aria-live="polite"></p>
+                    </section>
+                  </section>
                 </div>
 
                 <div id="booking-status" class="booking-status" aria-live="polite" tabindex="-1" hidden>
@@ -508,6 +573,7 @@
                     <p id="booking-requested-step-label" class="step-label">Request sent</p>
                     <h3 id="booking-requested-heading">Waiting for a driver</h3>
                     <p id="booking-requested-description">Your request is waiting for a driver to accept.</p>
+                    <p id="booking-dispatch-message" class="input-hint" role="status" hidden></p>
                     <button id="pay-for-pending-ride-button" class="button button--primary" type="button" data-action="pay-for-pending-ride" hidden>Continue card authorization</button>
                     <p id="pending-checkout-feedback" class="form-status" role="status" aria-live="polite"></p>
                     <p id="pending-checkout-error" class="form-error" role="alert" hidden></p>
@@ -544,6 +610,88 @@
                 <h2 id="history-heading">Ride history</h2>
               </div>
             </div>
+            <section id="ride-tracking-section" class="ride-tracking-section" aria-labelledby="ride-tracking-heading">
+              <div class="section-heading">
+                <div>
+                  <p class="step-label">Current ride</p>
+                  <h3 id="ride-tracking-heading">Ride status</h3>
+                </div>
+              </div>
+              <p id="ride-tracking-selected-route" class="ride-tracking-selected-route" hidden></p>
+              <div id="ride-tracking-ride-selector" class="form-field ride-tracking-ride-selector" hidden>
+                <label for="ride-tracking-booking">Choose an active ride</label>
+                <select id="ride-tracking-booking" name="bookingId" aria-controls="ride-tracking-content ride-activity-list">
+                  <option value="">Choose an active ride</option>
+                </select>
+              </div>
+              <div id="ride-tracking-controls" class="ride-tracking-controls">
+                <p>Check the latest status for your active ride.</p>
+                <button
+                  id="ride-tracking-refresh"
+                  class="button button--quiet"
+                  type="button"
+                  data-api-operation="get-tracking"
+                  aria-controls="ride-tracking-content ride-activity-list"
+                >Refresh status</button>
+              </div>
+              <p id="ride-tracking-loading" class="state-message state-message--loading" role="status" hidden>Loading ride status…</p>
+              <p id="ride-tracking-empty" class="state-message" hidden>There’s no active ride to track. Status appears here when a driver accepts a request.</p>
+              <p id="ride-tracking-disabled" class="state-message" role="status" hidden>Ride tracking is not available right now.</p>
+              <p id="ride-tracking-stale" class="state-message state-message--stale" role="status" hidden>
+                Showing the last available update from <time id="ride-tracking-last-updated"></time>. Refresh to check again.
+              </p>
+              <p id="ride-tracking-error" class="state-message state-message--error" role="alert" hidden>We couldn’t load your ride status. Try again.</p>
+              <article id="ride-tracking-content" class="ride-tracking-content" data-booking-id aria-labelledby="ride-tracking-content-heading" hidden>
+                <h4 id="ride-tracking-content-heading">Current ride</h4>
+                <p id="ride-tracking-status" class="ride-tracking-lifecycle-status" role="status" aria-live="polite"></p>
+                <div class="map-shell ride-tracking-map-shell">
+                  <div
+                    id="ride-tracking-map"
+                    class="route-map"
+                    role="region"
+                    aria-label="Map showing your ride and driver location"
+                    aria-describedby="ride-tracking-map-status"
+                  >
+                    <p id="ride-tracking-map-loading" class="map-state" role="status" aria-live="polite" hidden>Loading ride map…</p>
+                    <p id="ride-tracking-map-status" class="map-state map-state--error" role="status" aria-live="polite" hidden>Map unavailable. Ride status and estimated arrival are still shown above.</p>
+                  </div>
+                </div>
+                <dl class="ride-tracking-details">
+                  <div><dt>Route</dt><dd id="ride-tracking-route"></dd></div>
+                  <div><dt>Pickup time</dt><dd id="ride-tracking-pickup-time"></dd></div>
+                  <div><dt>Distance</dt><dd id="ride-tracking-distance"></dd></div>
+                  <div><dt>Estimated arrival</dt><dd id="ride-tracking-eta"></dd></div>
+                  <div><dt>Driver</dt><dd id="ride-tracking-driver"></dd></div>
+                  <div><dt>Last updated</dt><dd><time id="ride-tracking-content-updated"></time></dd></div>
+                </dl>
+              </article>
+            </section>
+
+            <section id="ride-activity-section" class="ride-activity-section" aria-labelledby="ride-activity-heading">
+              <div class="section-heading">
+                <div>
+                  <p class="step-label">Updates</p>
+                  <h3 id="ride-activity-heading">Ride activity</h3>
+                </div>
+              </div>
+              <p id="ride-activity-loading" class="state-message state-message--loading" role="status" hidden>Loading ride activity…</p>
+              <p id="ride-activity-empty" class="state-message" hidden>No ride updates yet.</p>
+              <p id="ride-activity-stale" class="state-message state-message--stale" role="status" hidden>
+                Showing activity through <time id="ride-activity-last-updated"></time>.
+              </p>
+              <p id="ride-activity-error" class="state-message state-message--error" role="alert" hidden>We couldn’t load ride activity. Try again.</p>
+              <ul id="ride-activity-list" class="ride-activity-list" aria-label="Recent ride activity" hidden></ul>
+              <template id="ride-activity-item-template">
+                <li class="ride-activity-item" data-booking-id>
+                  <div>
+                    <p data-ride-activity-title></p>
+                    <p data-ride-activity-description></p>
+                  </div>
+                  <time data-ride-activity-time></time>
+                </li>
+              </template>
+            </section>
+
             <p id="history-loading" class="state-message state-message--loading" role="status" hidden>Loading your rides…</p>
             <p id="history-empty" class="state-message" hidden>You don’t have any rides yet.</p>
             <p id="history-error" class="state-message state-message--error" role="alert" hidden>We couldn’t load your rides. Try again.</p>
@@ -553,6 +701,7 @@
                 <div class="history-item__route">
                   <p><span data-history-pickup></span><span class="route-separator" aria-hidden="true">→</span><span data-history-destination></span></p>
                   <p class="history-item__meta"><time data-history-time></time> <span data-history-passengers></span></p>
+                  <p class="history-item__dispatch" data-history-dispatch hidden></p>
                 </div>
                 <div class="history-item__fare">
                   <p data-history-status></p>
@@ -566,6 +715,93 @@
               </li>
             </template>
           </section>
+
+          <section id="passenger-support-panel" class="passenger-panel passenger-support-panel" data-passenger-panel="support" aria-labelledby="support-heading" hidden>
+            <div class="view-intro">
+              <div>
+                <p class="eyebrow">Passenger support</p>
+                <h2 id="support-heading">How can we help?</h2>
+                <p class="intro__copy">Send a message about your account or a ride.</p>
+              </div>
+            </div>
+
+            <section id="support-history-section" class="support-history-section" aria-labelledby="support-history-heading">
+              <div class="section-heading">
+                <div>
+                  <p class="step-label">Previous messages</p>
+                  <h3 id="support-history-heading">Support activity</h3>
+                </div>
+                <button
+                  id="support-history-retry-button"
+                  class="button button--quiet"
+                  type="button"
+                  data-api-operation="get-support-history"
+                  hidden
+                >Retry loading</button>
+              </div>
+              <div class="form-field support-history-filter">
+                <label for="support-ride">Choose a ride <span class="optional-label">Optional</span></label>
+                <select id="support-ride" name="rideId" form="support-form" autocomplete="off" aria-describedby="support-ride-help">
+                  <option value="">Choose a ride</option>
+                </select>
+                <p id="support-ride-help" class="input-hint">Select a ride to view its support messages. You can still send an account question without choosing one.</p>
+              </div>
+              <p id="support-history-selection-prompt" class="state-message">Select a ride to view support messages connected to it.</p>
+              <p id="support-disabled" class="state-message" role="status" hidden>Support messages are not available right now.</p>
+              <p id="support-history-loading" class="state-message state-message--loading" role="status" hidden>Loading support activity…</p>
+              <p id="support-history-empty" class="state-message" hidden>No support messages for this ride.</p>
+              <p id="support-history-stale" class="state-message state-message--stale" role="status" hidden>
+                Showing the last available update from <time id="support-history-last-updated"></time>.
+              </p>
+              <p id="support-history-error" class="state-message state-message--error" role="alert" hidden>We couldn’t load support activity. Try again.</p>
+              <ul id="support-history-list" class="support-history-list" aria-label="Previous support messages" hidden></ul>
+              <template id="support-history-item-template">
+                <li class="support-history-item">
+                  <div>
+                    <p data-support-history-subject></p>
+                    <p data-support-history-status></p>
+                  </div>
+                  <time data-support-history-time></time>
+                </li>
+              </template>
+            </section>
+
+            <section class="support-form-section" aria-labelledby="support-form-heading">
+              <div class="section-heading">
+                <div>
+                  <p class="step-label">New message</p>
+                  <h3 id="support-form-heading">Contact Steadlane</h3>
+                </div>
+              </div>
+              <form id="support-form" class="stacked-form">
+                <div class="form-field">
+                  <label for="support-category">What is this about?</label>
+                  <select id="support-category" name="category" required>
+                    <option value="">Choose a topic</option>
+                    <option value="safety">Safety</option>
+                    <option value="ride">Ride</option>
+                    <option value="payment">Payment</option>
+                    <option value="account">Account</option>
+                    <option value="other">Other</option>
+                  </select>
+                </div>
+                <div class="form-field">
+                  <label for="support-message">Message</label>
+                  <textarea id="support-message" name="message" rows="6" maxlength="2000" aria-describedby="support-message-help" required></textarea>
+                  <p id="support-message-help" class="input-hint">Do not include passwords or payment card details.</p>
+                </div>
+                <p id="support-submit-loading" class="form-status" role="status" aria-live="polite" hidden>Sending your message…</p>
+                <p id="support-submit-error" class="form-error" role="alert" hidden></p>
+                <p id="support-submit-status" class="form-status" role="status" aria-live="polite" hidden></p>
+                <button
+                  id="support-submit-button"
+                  class="button button--primary"
+                  type="submit"
+                  data-api-operation="submit-support"
+                >Send support request</button>
+              </form>
+            </section>
+          </section>
         </section>
 
         <section id="driver-view" class="app-view driver-view" data-view="driver" aria-labelledby="driver-heading" hidden>
@@ -578,11 +814,49 @@
             <p id="driver-account-label" class="role-label">Driver account</p>
           </div>
 
+          <section class="driver-directory" aria-labelledby="driver-directory-heading">
+            <div class="section-heading">
+              <div>
+                <p class="step-label">Customer directory</p>
+                <h2 id="driver-directory-heading">Let customers request you</h2>
+              </div>
+            </div>
+            <p class="input-hint">Opt in to appear as a preferred driver when a customer checks a pickup time. This does not guarantee a ride.</p>
+            <p id="driver-directory-loading" class="state-message state-message--loading" role="status" hidden>Loading your directory profile…</p>
+            <p id="driver-directory-error" class="state-message state-message--error" role="alert" hidden></p>
+            <button id="driver-directory-retry" class="button button--quiet" type="button" hidden>Retry loading profile</button>
+            <form id="driver-directory-form" class="driver-directory-form">
+              <label class="driver-directory-toggle" for="driver-directory-visible">
+                <input id="driver-directory-visible" name="visible" type="checkbox">
+                <span>Show my profile in the customer directory</span>
+              </label>
+              <div class="form-field">
+                <label for="driver-directory-name">Name customers will see</label>
+                <input id="driver-directory-name" name="displayName" type="text" minlength="2" maxlength="120" autocomplete="name" disabled>
+              </div>
+              <p id="driver-directory-save-error" class="form-error" role="alert" hidden></p>
+              <p id="driver-directory-status" class="form-status" role="status" aria-live="polite"></p>
+              <button id="driver-directory-save" class="button button--quiet" type="submit">Save directory profile</button>
+            </form>
+          </section>
+
+          <section class="driver-direct-distance" aria-labelledby="driver-direct-distance-heading">
+            <div class="section-heading">
+              <div>
+                <p class="step-label">Request information</p>
+                <h2 id="driver-direct-distance-heading">Distance to pickup</h2>
+              </div>
+            </div>
+            <p>Share a one-time location fix on this device to see approximate direct distances to waiting pickups. The fix stays on this page and is not sent to Steadlane.</p>
+            <button id="driver-distance-button" class="button button--quiet" type="button">Check distance to waiting pickups</button>
+            <p id="driver-distance-status" class="form-status" role="status" aria-live="polite">Location has not been requested.</p>
+          </section>
+
           <section class="driver-queue" aria-labelledby="driver-queue-heading">
             <div class="section-heading">
               <div>
                 <p class="step-label">Current requests</p>
-                <h2 id="driver-queue-heading">Active rides and new requests</h2>
+            <h2 id="driver-queue-heading" tabindex="-1">Active rides and new requests</h2>
               </div>
             </div>
             <p id="driver-loading" class="state-message state-message--loading" role="status" hidden>Loading requests…</p>
@@ -590,6 +864,76 @@
             <p id="driver-error" class="state-message state-message--error" role="alert" hidden>We couldn’t load requests. Try again.</p>
             <ul id="driver-list" class="driver-request-list" aria-label="Active rides and new ride requests" hidden></ul>
             <p id="driver-action-status" class="form-status" role="status" aria-live="polite"></p>
+          </section>
+
+          <section id="driver-earnings-section" class="driver-earnings-section" aria-labelledby="driver-earnings-heading">
+            <div class="section-heading">
+              <div>
+                <p class="step-label">Completed rides</p>
+                <h2 id="driver-earnings-heading">Gross earnings</h2>
+                <p id="driver-earnings-description" class="driver-earnings-description">Amounts are provisional gross fares, not take-home pay or a payout.</p>
+              </div>
+              <button
+                id="driver-earnings-refresh"
+                class="button button--quiet"
+                type="button"
+                data-api-operation="get-gross-earnings"
+                aria-controls="driver-earnings-summary driver-earnings-activity-list"
+              >Refresh earnings</button>
+            </div>
+            <p id="driver-earnings-loading" class="state-message state-message--loading" role="status" hidden>Loading gross earnings…</p>
+            <p id="driver-earnings-empty" class="state-message" hidden>No completed rides have earnings to show for this period.</p>
+            <p id="driver-earnings-disabled" class="state-message" role="status" hidden>Gross earnings are not available right now.</p>
+            <p id="driver-earnings-stale" class="state-message state-message--stale" role="status" hidden>
+              Showing the last available figures from <time id="driver-earnings-last-updated"></time>.
+            </p>
+            <p id="driver-earnings-error" class="state-message state-message--error" role="alert" hidden>We couldn’t load gross earnings. Try again.</p>
+            <dl id="driver-earnings-summary" class="driver-earnings-summary" hidden>
+              <div class="driver-earnings-summary__gross">
+                <dt>Gross earnings</dt>
+                <dd><output id="driver-earnings-gross" aria-label="Gross earnings"></output></dd>
+              </div>
+              <div>
+                <dt>Period</dt>
+                <dd id="driver-earnings-period"></dd>
+              </div>
+              <div>
+                <dt>Completed rides</dt>
+                <dd id="driver-earnings-completed-ride-count"></dd>
+              </div>
+            </dl>
+
+            <section id="driver-earnings-activity-section" class="driver-earnings-activity-section" aria-labelledby="driver-earnings-activity-heading">
+              <div class="section-heading">
+                <div>
+                  <p class="step-label">Ride details</p>
+                  <h3 id="driver-earnings-activity-heading">Completed ride activity</h3>
+                </div>
+              </div>
+              <p id="driver-earnings-activity-loading" class="state-message state-message--loading" role="status" hidden>Loading completed ride activity…</p>
+              <p id="driver-earnings-activity-empty" class="state-message" hidden>No completed rides in this period.</p>
+              <p id="driver-earnings-activity-stale" class="state-message state-message--stale" role="status" hidden>
+                Showing activity through <time id="driver-earnings-activity-last-updated"></time>.
+              </p>
+              <p id="driver-earnings-activity-error" class="state-message state-message--error" role="alert" hidden>We couldn’t load completed ride activity. Try again.</p>
+              <ul id="driver-earnings-activity-list" class="driver-earnings-activity-list" aria-label="Completed ride earnings activity" hidden></ul>
+              <template id="driver-earnings-activity-item-template">
+                <li class="driver-earnings-activity-item" data-booking-id>
+                  <div>
+                    <p data-driver-earnings-route></p>
+                    <time data-driver-earnings-time></time>
+                  </div>
+                  <p class="driver-earnings-activity-gross">
+                    <span>Gross fare</span>
+                    <output data-driver-earnings-gross></output>
+                  </p>
+                  <p class="driver-earnings-payment-status">
+                    <span>Payment status</span>
+                    <span data-driver-earnings-payment-status></span>
+                  </p>
+                </li>
+              </template>
+            </section>
           </section>
 
           <section class="driver-availability" aria-labelledby="availability-heading">
@@ -652,6 +996,10 @@
                     <dd data-request-route></dd>
                   </div>
                   <div>
+                    <dt>Direct distance to pickup</dt>
+                    <dd data-driver-direct-distance>Use the one-time location check to calculate.</dd>
+                  </div>
+                  <div>
                     <dt>Fare quote</dt>
                     <dd data-request-total></dd>
                   </div>
@@ -665,13 +1013,38 @@
                   <button class="button button--primary" type="button" data-action="accept">Accept ride</button>
                   <button class="button button--quiet" type="button" data-action="decline">Decline</button>
                   <button class="button button--primary" type="button" data-action="mark-payment-received" hidden>Mark payment received</button>
+                  <button class="button button--primary" type="button" data-driver-lifecycle data-booking-id hidden>Update ride status</button>
                 </div>
+                <p class="driver-lifecycle-loading" data-driver-lifecycle-loading role="status" aria-live="polite" hidden>Updating ride status…</p>
+                <p class="driver-lifecycle-feedback" data-driver-lifecycle-feedback role="status" aria-live="polite" hidden></p>
+                <p class="form-error" data-driver-lifecycle-error role="alert" hidden></p>
+                <section class="driver-location-sharing" data-driver-location-panel hidden aria-label="Driver location sharing">
+                  <p class="driver-location-sharing__copy">Share your location for this assigned ride. Sharing runs only while this page is open.</p>
+                  <p class="driver-location-sharing__status" data-driver-location-status role="status" aria-live="polite">Location is not being shared.</p>
+                  <p class="form-error" data-driver-location-error role="alert" hidden></p>
+                  <div class="driver-location-sharing__actions">
+                    <button class="button button--quiet" type="button" data-driver-location="start" data-booking-id>Share location</button>
+                    <button class="button button--quiet" type="button" data-driver-location="stop" data-booking-id hidden>Stop sharing</button>
+                  </div>
+                </section>
               </article>
             </li>
           </template>
 
           <p id="app-status" class="sr-only" role="status" aria-live="polite"></p>
         </section>
+        <dialog id="driver-offer-dialog" class="driver-offer-dialog" aria-labelledby="driver-offer-heading" aria-describedby="driver-offer-copy">
+          <div class="driver-offer-dialog__content">
+            <p class="step-label">New requests</p>
+            <h2 id="driver-offer-heading">New ride requests are waiting</h2>
+            <p id="driver-offer-copy">Review the requests below in your driver queue. Opening this notice does not share your location.</p>
+            <ul id="driver-offer-list" class="driver-offer-list"></ul>
+            <div class="request-actions">
+              <button id="driver-offer-review" class="button button--primary" type="button">Review requests</button>
+              <button id="driver-offer-close" class="button button--quiet" type="button">Close notice</button>
+            </div>
+          </div>
+        </dialog>
       </main>
 
       <footer class="site-footer">

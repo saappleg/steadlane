@@ -1,0 +1,146 @@
+package now.steadlane.app.ui.components
+
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.Button
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.launch
+import now.steadlane.app.data.PlaceSuggestion
+
+@Composable
+internal fun AddressLookup(
+    label: String,
+    onSearch: suspend (String) -> List<PlaceSuggestion>,
+    onSelectionChanged: (PlaceSuggestion?) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    var query by rememberSaveable(label) { mutableStateOf("") }
+    var selected by remember(label) { mutableStateOf<PlaceSuggestion?>(null) }
+    var suggestions by remember(label) { mutableStateOf<List<PlaceSuggestion>>(emptyList()) }
+    var loading by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
+
+    Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+            OutlinedTextField(
+                value = query,
+                onValueChange = { value ->
+                    query = value.take(160)
+                    selected = null
+                    suggestions = emptyList()
+                    error = null
+                    onSelectionChanged(null)
+                },
+                label = { Text(label) },
+                modifier = Modifier.weight(1f),
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                enabled = !loading,
+            )
+            Button(
+                onClick = {
+                    error = null
+                    loading = true
+                    scope.launch {
+                        try {
+                            suggestions = onSearch(query)
+                            if (suggestions.isEmpty()) error = "No matching locations. Add a city or state and search again."
+                        } catch (cause: Exception) {
+                            error = cause.message ?: "Location search is unavailable. Try again."
+                            suggestions = emptyList()
+                        } finally {
+                            loading = false
+                        }
+                    }
+                },
+                modifier = Modifier.padding(top = 8.dp).heightIn(min = 48.dp),
+                enabled = query.trim().length >= 2 && !loading,
+            ) {
+                Text(if (loading) "Searching" else "Search")
+            }
+        }
+        selected?.let { place ->
+            Surface(
+                color = MaterialTheme.colorScheme.secondaryContainer,
+                contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Row(
+                    modifier = Modifier.padding(start = 14.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                    verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+                ) {
+                    Text(place.label, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                    TextButton(
+                        onClick = {
+                            selected = null
+                            suggestions = emptyList()
+                            onSelectionChanged(null)
+                        },
+                        modifier = Modifier.heightIn(min = 48.dp),
+                    ) { Text("Change") }
+                }
+            }
+        }
+        if (suggestions.isNotEmpty() && selected == null) {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(1.dp),
+            ) {
+                suggestions.take(8).forEach { place ->
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .semantics {
+                                role = Role.Button
+                                contentDescription = "Choose ${place.label}"
+                            }
+                            .clickable {
+                                query = place.label
+                                selected = place
+                                suggestions = emptyList()
+                                error = null
+                                onSelectionChanged(place)
+                            },
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                    ) {
+                        Text(
+                            place.label,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 13.dp),
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                    }
+                }
+            }
+        }
+        if (error != null) {
+            Text(error.orEmpty(), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error)
+        }
+    }
+}

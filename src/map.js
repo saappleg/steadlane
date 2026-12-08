@@ -146,7 +146,19 @@ export function createRouteMap(element) {
   const stopLayer = document.createElementNS("http://www.w3.org/2000/svg", "g");
   stopLayer.setAttribute("aria-hidden", "true");
 
-  routeLayer.append(halo, path, startPoint, endPoint, stopLayer);
+  const driverLayer = document.createElementNS("http://www.w3.org/2000/svg", "g");
+  driverLayer.setAttribute("aria-hidden", "true");
+  const driverHalo = document.createElementNS("http://www.w3.org/2000/svg", "circle");
+  driverHalo.setAttribute("r", "12");
+  driverHalo.setAttribute("fill", "#ffffff");
+  driverHalo.setAttribute("stroke", "#123d38");
+  driverHalo.setAttribute("stroke-width", "3");
+  const driverCenter = document.createElementNS("http://www.w3.org/2000/svg", "circle");
+  driverCenter.setAttribute("r", "4");
+  driverCenter.setAttribute("fill", "#123d38");
+  driverLayer.append(driverHalo, driverCenter);
+
+  routeLayer.append(halo, path, startPoint, endPoint, stopLayer, driverLayer);
 
   const status = document.createElement("p");
   status.className = "route-map__status";
@@ -183,6 +195,7 @@ export function createRouteMap(element) {
   element.append(canvas);
 
   let route = null;
+  let driverLocation = null;
   let renderGeneration = 0;
   let destroyed = false;
   let resizeObserver = null;
@@ -196,6 +209,15 @@ export function createRouteMap(element) {
     const padding = Math.min(44, Math.max(24, Math.round(Math.min(width, height) * 0.12)));
 
     const boundsPoints = [...route.points, ...route.stops];
+    const routeCenterX = route.points.reduce((sum, point) => sum + point.x, 0) / route.points.length;
+    let projectedDriver = driverLocation
+      ? project(driverLocation.longitude, driverLocation.latitude)
+      : null;
+    if (projectedDriver) {
+      while (projectedDriver.x - routeCenterX > 0.5) projectedDriver.x -= 1;
+      while (projectedDriver.x - routeCenterX < -0.5) projectedDriver.x += 1;
+      boundsPoints.push(projectedDriver);
+    }
     const minX = Math.min(...boundsPoints.map((point) => point.x));
     const maxX = Math.max(...boundsPoints.map((point) => point.x));
     const minY = Math.min(...boundsPoints.map((point) => point.y));
@@ -280,6 +302,14 @@ export function createRouteMap(element) {
       group.append(marker, label);
       stopLayer.append(group);
     });
+    driverLayer.removeAttribute("transform");
+    if (projectedDriver) {
+      const screenDriver = {
+        x: projectedDriver.x * worldScale - leftWorld,
+        y: projectedDriver.y * worldScale - topWorld,
+      };
+      driverLayer.setAttribute("transform", `translate(${screenDriver.x.toFixed(2)} ${screenDriver.y.toFixed(2)})`);
+    }
     status.textContent = "Driving route map";
   }
 
@@ -297,10 +327,32 @@ export function createRouteMap(element) {
       render();
     },
 
+    setDriverLocation(location) {
+      if (destroyed) return;
+      const latitude = Number(location?.latitude);
+      const longitude = Number(location?.longitude);
+      if (
+        !Number.isFinite(latitude) || !Number.isFinite(longitude) ||
+        latitude < -90 || latitude > 90 || longitude < -180 || longitude > 180
+      ) {
+        throw new TypeError("The live map received an invalid driver location.");
+      }
+      driverLocation = { latitude, longitude };
+      render();
+    },
+
+    clearDriverLocation() {
+      if (destroyed) return;
+      driverLocation = null;
+      if (route) render();
+      else driverLayer.removeAttribute("transform");
+    },
+
     clearRoute() {
       if (destroyed) return;
       renderGeneration += 1;
       route = null;
+      driverLocation = null;
       tileLayer.replaceChildren();
       for (const shape of [halo, path, startPoint, endPoint]) shape.removeAttribute("d");
       startPoint.removeAttribute("cx");
@@ -308,6 +360,7 @@ export function createRouteMap(element) {
       endPoint.removeAttribute("cx");
       endPoint.removeAttribute("cy");
       stopLayer.replaceChildren();
+      driverLayer.removeAttribute("transform");
       status.textContent = "Add a route to see the map.";
     },
 

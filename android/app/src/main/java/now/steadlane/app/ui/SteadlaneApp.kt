@@ -1,0 +1,523 @@
+package now.steadlane.app.ui
+
+import android.os.Build
+import android.view.View
+import android.view.ViewParent
+import android.view.Window
+import android.view.WindowManager
+import android.widget.Toast
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationRail
+import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.Surface
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.window.DialogWindowProvider
+import io.github.jan.supabase.auth.auth
+import io.github.jan.supabase.auth.status.SessionStatus
+import kotlinx.coroutines.launch
+import now.steadlane.app.AppGraph
+import now.steadlane.app.location.DriverLocationService
+import now.steadlane.app.data.Profile
+import java.util.function.Consumer
+
+@Composable
+internal fun rememberBackdropBlurEnabled(): Boolean {
+    val context = LocalContext.current
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return false
+
+    val windowManager = context.getSystemService(WindowManager::class.java)
+    var blurEnabled by remember(windowManager) {
+        mutableStateOf(runCatching { windowManager.isCrossWindowBlurEnabled }.getOrDefault(false))
+    }
+    DisposableEffect(windowManager, context) {
+        val listener = Consumer<Boolean> { enabled -> blurEnabled = enabled }
+        windowManager.addCrossWindowBlurEnabledListener(context.mainExecutor, listener)
+        onDispose { windowManager.removeCrossWindowBlurEnabledListener(listener) }
+    }
+    return blurEnabled
+}
+
+@Composable
+internal fun ApplyDialogBackdropBlur(blurEnabled: Boolean) {
+    val view = LocalView.current
+    val context = LocalContext.current
+    val blurRadiusPx = with(LocalDensity.current) { 24.dp.roundToPx() }
+
+    DisposableEffect(view, context, blurEnabled, blurRadiusPx) {
+        val window = findDialogWindow(view)
+        val apiSupportsBlur = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+        val managerSupportsBlur = apiSupportsBlur && runCatching {
+            context.getSystemService(WindowManager::class.java).isCrossWindowBlurEnabled
+        }.getOrDefault(false)
+        val shouldBlur = window != null && blurEnabled && managerSupportsBlur
+        val previousDimAmount = if (shouldBlur) window.attributes.dimAmount else 0f
+        val hadBlurBehindFlag = shouldBlur &&
+            (window.attributes.flags and WindowManager.LayoutParams.FLAG_BLUR_BEHIND) != 0
+
+        if (shouldBlur) {
+            window.addFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
+            window.setBackgroundBlurRadius(blurRadiusPx)
+            window.setDimAmount(0.18f)
+        }
+
+        onDispose {
+            if (shouldBlur) {
+                window.setBackgroundBlurRadius(0)
+                window.setDimAmount(previousDimAmount)
+                if (!hadBlurBehindFlag) window.clearFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
+            }
+        }
+    }
+}
+
+@Composable
+internal fun FrostedOverlayPanel(
+    blurEnabled: Boolean,
+    modifier: Modifier = Modifier,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        color = MaterialTheme.colorScheme.surface.copy(alpha = if (blurEnabled) 0.9f else 1f),
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        shape = MaterialTheme.shapes.medium,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        shadowElevation = if (blurEnabled) 2.dp else 0.dp,
+    ) {
+        Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp), content = content)
+    }
+}
+
+private fun findDialogWindow(view: View): Window? {
+    var parent: ViewParent? = view.parent
+    while (parent != null) {
+        if (parent is DialogWindowProvider) return parent.window
+        parent = (parent as? View)?.parent
+    }
+    return null
+}
+
+object SteadlaneApp {
+    @Composable
+    fun StartupError(message: String, onRetry: () -> Unit) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 24.dp)
+                .widthIn(max = 480.dp),
+            verticalArrangement = Arrangement.Center,
+            horizontalAlignment = Alignment.Start,
+        ) {
+            Text("STEADLANE", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+            Text(
+                "Can’t connect yet",
+                modifier = Modifier.padding(top = 20.dp),
+                style = MaterialTheme.typography.headlineLarge,
+                color = MaterialTheme.colorScheme.onBackground,
+            )
+            Text(
+                message,
+                modifier = Modifier.padding(top = 8.dp, bottom = 24.dp),
+                style = MaterialTheme.typography.bodyLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Button(onClick = onRetry, modifier = Modifier.fillMaxWidth().height(48.dp)) {
+                Text("Try again")
+            }
+        }
+    }
+
+    @Composable
+    fun Root(graph: AppGraph, modifier: Modifier = Modifier) {
+        val sessionStatus by graph.supabase.auth.sessionStatus.collectAsState()
+        if (sessionStatus !is SessionStatus.Authenticated) {
+            AuthenticationScreen(graph, modifier)
+            return
+        }
+
+        var profile by remember(graph) { mutableStateOf<Profile?>(null) }
+        var profileError by remember(graph) { mutableStateOf<String?>(null) }
+        var refreshing by remember(graph) { mutableStateOf(false) }
+        val scope = rememberCoroutineScope()
+
+        fun refreshProfile() {
+            scope.launch {
+                refreshing = true
+                profileError = null
+                try {
+                    profile = graph.api.getProfile()
+                } catch (error: Exception) {
+                    profileError = error.message ?: "Your account could not be loaded."
+                } finally {
+                    refreshing = false
+                }
+            }
+        }
+
+        androidx.compose.runtime.LaunchedEffect(sessionStatus) {
+            if (sessionStatus is SessionStatus.Authenticated && profile == null) refreshProfile()
+        }
+
+        if (profile == null) {
+            Box(modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                if (refreshing || profileError == null) {
+                    CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
+                } else {
+                    Column(
+                        modifier = Modifier.padding(24.dp),
+                        horizontalAlignment = Alignment.Start,
+                    ) {
+                        Text("Account unavailable", style = MaterialTheme.typography.headlineMedium)
+                        Text(
+                            profileError.orEmpty(),
+                            modifier = Modifier.padding(top = 8.dp, bottom = 18.dp),
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Button(onClick = ::refreshProfile) { Text("Try again") }
+                    }
+                }
+            }
+        } else {
+            SignedInShell(
+                graph = graph,
+                profile = profile!!,
+                onRefresh = ::refreshProfile,
+                refreshing = refreshing,
+            )
+        }
+    }
+}
+
+private enum class AppTab(val label: String, val glyph: Glyph) {
+    PLAN("Plan", Glyph.Route),
+    RIDES("Rides", Glyph.Rides),
+    SUPPORT("Support", Glyph.Support),
+    QUEUE("Queue", Glyph.Queue),
+    AVAILABILITY("Schedule", Glyph.Schedule),
+    EARNINGS("Fares", Glyph.Fares),
+    ACCOUNT("Account", Glyph.Account),
+}
+
+private enum class Glyph { Route, Rides, Support, Queue, Schedule, Fares, Account }
+private enum class PortalMode(val label: String) { CUSTOMER("Customer"), DRIVER("Driver") }
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun SignedInShell(
+    graph: AppGraph,
+    profile: Profile,
+    onRefresh: () -> Unit,
+    refreshing: Boolean,
+) {
+    val backdropBlurEnabled = rememberBackdropBlurEnabled()
+    val chromeSurface = MaterialTheme.colorScheme.surface.copy(
+        alpha = if (backdropBlurEnabled) 0.9f else 1f,
+    )
+    val chromeDivider = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.78f)
+    val isDriverAccount = profile.role == "driver"
+    var selectedModeName by rememberSaveable(profile.id, profile.role) {
+        mutableStateOf(if (isDriverAccount) PortalMode.DRIVER.name else PortalMode.CUSTOMER.name)
+    }
+    val mode = if (isDriverAccount && selectedModeName == PortalMode.DRIVER.name) {
+        PortalMode.DRIVER
+    } else {
+        PortalMode.CUSTOMER
+    }
+    val tabs = if (mode == PortalMode.DRIVER) {
+        listOf(AppTab.QUEUE, AppTab.AVAILABILITY, AppTab.EARNINGS, AppTab.ACCOUNT)
+    } else {
+        listOf(AppTab.PLAN, AppTab.RIDES, AppTab.SUPPORT, AppTab.ACCOUNT)
+    }
+    var selectedTabName by rememberSaveable(profile.id, mode.name) { mutableStateOf(tabs.first().name) }
+    var openBookingId by rememberSaveable(profile.id) { mutableStateOf<String?>(null) }
+    val selected = tabs.firstOrNull { it.name == selectedTabName } ?: tabs.first()
+    val accountName = profile.fullName?.takeIf(String::isNotBlank)?.substringBefore(' ')
+        ?: profile.email?.substringBefore('@')
+        ?: if (isDriverAccount) "Driver" else "Customer"
+    val context = LocalContext.current
+    val signOutScope = rememberCoroutineScope()
+    var modeMenuExpanded by remember { mutableStateOf(false) }
+
+    BackHandler(enabled = openBookingId != null || selected != tabs.first()) {
+        if (openBookingId != null) openBookingId = null else selectedTabName = tabs.first().name
+    }
+
+    BoxWithConstraints {
+        val wide = maxWidth >= 700.dp
+        val compactHeader = maxWidth < 520.dp
+        Scaffold(
+            modifier = Modifier.fillMaxSize(),
+            contentWindowInsets = WindowInsets.safeDrawing,
+            topBar = {
+                TopAppBar(
+                    modifier = Modifier.drawWithContent {
+                        drawContent()
+                        drawLine(
+                            color = chromeDivider,
+                            start = Offset(0f, size.height),
+                            end = Offset(size.width, size.height),
+                            strokeWidth = 1.dp.toPx(),
+                        )
+                    },
+                    title = {
+                        if (compactHeader) {
+                            Text("Steadlane", style = MaterialTheme.typography.titleLarge)
+                        } else Column {
+                            Text("Steadlane", style = MaterialTheme.typography.titleLarge)
+                            Text(
+                                if (mode == PortalMode.DRIVER) "Driver portal" else "Customer portal",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    },
+                    colors = TopAppBarDefaults.topAppBarColors(
+                        containerColor = chromeSurface,
+                    ),
+                    actions = {
+                        if (isDriverAccount) {
+                            if (compactHeader) {
+                                androidx.compose.foundation.layout.Box {
+                                    TextButton(onClick = { modeMenuExpanded = true }) { Text("Mode: ${mode.label}") }
+                                    DropdownMenu(
+                                        expanded = modeMenuExpanded,
+                                        onDismissRequest = { modeMenuExpanded = false },
+                                    ) {
+                                        listOf(PortalMode.CUSTOMER, PortalMode.DRIVER).forEach { option ->
+                                            DropdownMenuItem(
+                                                text = { Text(option.label) },
+                                                onClick = {
+                                                    if (mode != option) {
+                                                        selectedModeName = option.name
+                                                        openBookingId = null
+                                                    }
+                                                    modeMenuExpanded = false
+                                                },
+                                            )
+                                        }
+                                    }
+                                }
+                            } else {
+                                SingleChoiceSegmentedButtonRow(modifier = Modifier.padding(end = 8.dp)) {
+                                    listOf(PortalMode.CUSTOMER, PortalMode.DRIVER).forEachIndexed { index, option ->
+                                        SegmentedButton(
+                                            selected = mode == option,
+                                            onClick = {
+                                                if (mode != option) {
+                                                    selectedModeName = option.name
+                                                    openBookingId = null
+                                                }
+                                            },
+                                            shape = SegmentedButtonDefaults.itemShape(
+                                                index = index,
+                                                count = 2,
+                                            ),
+                                            label = { Text(option.label) },
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        if (!compactHeader) {
+                            Text(
+                                accountName,
+                                modifier = Modifier.padding(horizontal = 8.dp),
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    },
+                )
+            },
+            bottomBar = {
+                if (!wide && openBookingId == null) {
+                    NavigationBar(
+                        modifier = Modifier.drawWithContent {
+                            drawContent()
+                            drawLine(
+                                color = chromeDivider,
+                                start = Offset(0f, 0f),
+                                end = Offset(size.width, 0f),
+                                strokeWidth = 1.dp.toPx(),
+                            )
+                        },
+                        containerColor = chromeSurface,
+                    ) {
+                        tabs.forEach { tab ->
+                            NavigationBarItem(
+                                selected = selected == tab,
+                                onClick = { selectedTabName = tab.name },
+                                icon = { NavGlyph(tab.glyph, selected == tab, Modifier.size(22.dp)) },
+                                label = { Text(tab.label) },
+                            )
+                        }
+                    }
+                }
+            },
+        ) { innerPadding ->
+            Row(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding),
+            ) {
+                if (wide && openBookingId == null) {
+                    NavigationRail(
+                        modifier = Modifier.drawWithContent {
+                            drawContent()
+                            drawLine(
+                                color = chromeDivider,
+                                start = Offset(size.width, 0f),
+                                end = Offset(size.width, size.height),
+                                strokeWidth = 1.dp.toPx(),
+                            )
+                        },
+                        containerColor = chromeSurface,
+                    ) {
+                        tabs.forEach { tab ->
+                            NavigationRailItem(
+                                selected = selected == tab,
+                                onClick = { selectedTabName = tab.name },
+                                icon = { NavGlyph(tab.glyph, selected == tab, Modifier.size(22.dp)) },
+                                label = { Text(tab.label) },
+                                alwaysShowLabel = true,
+                            )
+                        }
+                    }
+                }
+                Box(modifier = Modifier.weight(1f).fillMaxSize()) {
+                    if (openBookingId != null) {
+                        RideDetailScreen(
+                            graph = graph,
+                            profile = profile,
+                            bookingId = openBookingId!!,
+                            driverMode = mode == PortalMode.DRIVER,
+                            onBack = { openBookingId = null },
+                        )
+                    } else {
+                        when (selected) {
+                            AppTab.PLAN -> PassengerPlanScreen(graph) { bookingId -> openBookingId = bookingId }
+                            AppTab.RIDES -> PassengerRidesScreen(graph) { bookingId -> openBookingId = bookingId }
+                            AppTab.SUPPORT -> SupportScreen(graph, bookingId = null)
+                            AppTab.QUEUE -> DriverQueueScreen(graph) { bookingId -> openBookingId = bookingId }
+                            AppTab.AVAILABILITY -> DriverAvailabilityScreen(graph)
+                            AppTab.EARNINGS -> DriverEarningsScreen(graph)
+                            AppTab.ACCOUNT -> AccountScreen(
+                                profile = profile,
+                                graph = graph,
+                                onRefresh = onRefresh,
+                                refreshing = refreshing,
+                                onSignOut = {
+                                    signOutScope.launch {
+                                        val cleared = DriverLocationService.stopWithClear(context, graph.api)
+                                        if (!cleared) {
+                                            Toast.makeText(
+                                                context,
+                                                "Location sharing stopped here, but the last shared point may still be visible.",
+                                                Toast.LENGTH_LONG,
+                                            ).show()
+                                        }
+                                        graph.supabase.auth.signOut()
+                                    }
+                                },
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun NavGlyph(glyph: Glyph, selected: Boolean, modifier: Modifier = Modifier) {
+    val color = if (selected) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurfaceVariant
+    Canvas(modifier) {
+        val stroke = 1.8.dp.toPx()
+        val inset = size.minDimension * 0.2f
+        when (glyph) {
+            Glyph.Route -> {
+                drawLine(color, Offset(inset, size.height * 0.7f), Offset(size.width - inset, size.height * 0.3f), stroke, StrokeCap.Round)
+                drawCircle(color, size.minDimension * 0.09f, Offset(inset, size.height * 0.7f))
+                drawCircle(color, size.minDimension * 0.09f, Offset(size.width - inset, size.height * 0.3f))
+            }
+            Glyph.Rides, Glyph.Queue -> {
+                for (index in 0..2) {
+                    val y = size.height * (0.27f + index * 0.25f)
+                    drawCircle(color, size.minDimension * 0.04f, Offset(size.width * 0.25f, y))
+                    drawLine(color, Offset(size.width * 0.42f, y), Offset(size.width * 0.78f, y), stroke, StrokeCap.Round)
+                }
+            }
+            Glyph.Support -> {
+                drawRoundRect(color, topLeft = Offset(inset, inset), size = androidx.compose.ui.geometry.Size(size.width - inset * 2, size.height - inset * 2), cornerRadius = androidx.compose.ui.geometry.CornerRadius(5.dp.toPx()), style = Stroke(stroke))
+                drawLine(color, Offset(size.width * 0.34f, size.height * 0.78f), Offset(size.width * 0.26f, size.height * 0.94f), stroke, StrokeCap.Round)
+            }
+            Glyph.Schedule -> {
+                drawRoundRect(color, topLeft = Offset(inset, inset), size = androidx.compose.ui.geometry.Size(size.width - inset * 2, size.height - inset * 2), cornerRadius = androidx.compose.ui.geometry.CornerRadius(4.dp.toPx()), style = Stroke(stroke))
+                drawLine(color, Offset(size.width * 0.22f, size.height * 0.38f), Offset(size.width * 0.78f, size.height * 0.38f), stroke)
+                drawLine(color, Offset(size.width * 0.34f, size.height * 0.1f), Offset(size.width * 0.34f, size.height * 0.28f), stroke, StrokeCap.Round)
+                drawLine(color, Offset(size.width * 0.66f, size.height * 0.1f), Offset(size.width * 0.66f, size.height * 0.28f), stroke, StrokeCap.Round)
+            }
+            Glyph.Fares -> {
+                drawCircle(color, size.minDimension * 0.34f, style = Stroke(stroke))
+                drawLine(color, Offset(size.width * 0.5f, size.height * 0.25f), Offset(size.width * 0.5f, size.height * 0.75f), stroke, StrokeCap.Round)
+                drawLine(color, Offset(size.width * 0.34f, size.height * 0.38f), Offset(size.width * 0.64f, size.height * 0.38f), stroke, StrokeCap.Round)
+                drawLine(color, Offset(size.width * 0.36f, size.height * 0.62f), Offset(size.width * 0.66f, size.height * 0.62f), stroke, StrokeCap.Round)
+            }
+            Glyph.Account -> {
+                drawCircle(color, size.minDimension * 0.15f, Offset(size.width / 2f, size.height * 0.34f), style = Stroke(stroke))
+                drawArc(color, 185f, 170f, false, Offset(size.width * 0.2f, size.height * 0.43f), androidx.compose.ui.geometry.Size(size.width * 0.6f, size.height * 0.44f), style = Stroke(stroke, cap = StrokeCap.Round))
+            }
+        }
+    }
+}

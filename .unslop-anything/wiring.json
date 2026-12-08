@@ -1,0 +1,2419 @@
+{
+  "version": 1,
+  "targets": [
+    "index.html",
+    "src/app.js",
+    "src/styles.css",
+    "src/booking-api.js",
+    "src/worker.js",
+    "service-worker.js"
+  ],
+  "items": [
+    {
+      "kind": "file",
+      "value": "index.html",
+      "file": "index.html",
+      "line": 1
+    },
+    {
+      "kind": "link",
+      "value": "./manifest.webmanifest",
+      "line": 12,
+      "file": "index.html"
+    },
+    {
+      "kind": "link",
+      "value": "./assets/steadlane-icon.svg",
+      "line": 13,
+      "file": "index.html"
+    },
+    {
+      "kind": "link",
+      "value": "./assets/steadlane-icon.svg",
+      "line": 14,
+      "file": "index.html"
+    },
+    {
+      "kind": "link",
+      "value": "./src/styles.css?v=11",
+      "line": 15,
+      "file": "index.html"
+    },
+    {
+      "kind": "link",
+      "value": "#main-content",
+      "line": 19,
+      "file": "index.html"
+    },
+    {
+      "kind": "link",
+      "value": "./",
+      "line": 24,
+      "file": "index.html"
+    },
+    {
+      "kind": "link",
+      "value": "https://www.geoapify.com/",
+      "line": 411,
+      "file": "index.html"
+    },
+    {
+      "kind": "link",
+      "value": "https://www.openstreetmap.org/copyright",
+      "line": 412,
+      "file": "index.html"
+    },
+    {
+      "kind": "link",
+      "value": "https://openmaptiles.org/",
+      "line": 413,
+      "file": "index.html"
+    },
+    {
+      "kind": "field",
+      "value": "email",
+      "line": 129,
+      "file": "index.html"
+    },
+    {
+      "kind": "field",
+      "value": "password",
+      "line": 133,
+      "file": "index.html"
+    },
+    {
+      "kind": "field",
+      "value": "password",
+      "line": 162,
+      "file": "index.html"
+    },
+    {
+      "kind": "field",
+      "value": "passwordConfirm",
+      "line": 166,
+      "file": "index.html"
+    },
+    {
+      "kind": "field",
+      "value": "fullName",
+      "line": 188,
+      "file": "index.html"
+    },
+    {
+      "kind": "field",
+      "value": "email",
+      "line": 192,
+      "file": "index.html"
+    },
+    {
+      "kind": "field",
+      "value": "phone",
+      "line": 196,
+      "file": "index.html"
+    },
+    {
+      "kind": "field",
+      "value": "password",
+      "line": 201,
+      "file": "index.html"
+    },
+    {
+      "kind": "field",
+      "value": "pickup",
+      "line": 263,
+      "file": "index.html"
+    },
+    {
+      "kind": "field",
+      "value": "destination",
+      "line": 283,
+      "file": "index.html"
+    },
+    {
+      "kind": "field",
+      "value": "stop1",
+      "line": 306,
+      "file": "index.html"
+    },
+    {
+      "kind": "field",
+      "value": "stop2",
+      "line": 315,
+      "file": "index.html"
+    },
+    {
+      "kind": "field",
+      "value": "stop3",
+      "line": 324,
+      "file": "index.html"
+    },
+    {
+      "kind": "field",
+      "value": "pickupTime",
+      "line": 337,
+      "file": "index.html"
+    },
+    {
+      "kind": "field",
+      "value": "passengers",
+      "line": 341,
+      "file": "index.html"
+    },
+    {
+      "kind": "field",
+      "value": "repeatWeekly",
+      "line": 355,
+      "file": "index.html"
+    },
+    {
+      "kind": "field",
+      "value": "weekdays",
+      "line": 362,
+      "file": "index.html"
+    },
+    {
+      "kind": "field",
+      "value": "weekdays",
+      "line": 363,
+      "file": "index.html"
+    },
+    {
+      "kind": "field",
+      "value": "weekdays",
+      "line": 364,
+      "file": "index.html"
+    },
+    {
+      "kind": "field",
+      "value": "weekdays",
+      "line": 365,
+      "file": "index.html"
+    },
+    {
+      "kind": "field",
+      "value": "weekdays",
+      "line": 366,
+      "file": "index.html"
+    },
+    {
+      "kind": "field",
+      "value": "weekdays",
+      "line": 367,
+      "file": "index.html"
+    },
+    {
+      "kind": "field",
+      "value": "weekdays",
+      "line": 368,
+      "file": "index.html"
+    },
+    {
+      "kind": "field",
+      "value": "recurrenceStart",
+      "line": 374,
+      "file": "index.html"
+    },
+    {
+      "kind": "field",
+      "value": "recurrenceEnd",
+      "line": 378,
+      "file": "index.html"
+    },
+    {
+      "kind": "field",
+      "value": "recurrenceTime",
+      "line": 382,
+      "file": "index.html"
+    },
+    {
+      "kind": "field",
+      "value": "baseFare",
+      "line": 454,
+      "file": "index.html"
+    },
+    {
+      "kind": "field",
+      "value": "perMile",
+      "line": 455,
+      "file": "index.html"
+    },
+    {
+      "kind": "field",
+      "value": "perMinute",
+      "line": 456,
+      "file": "index.html"
+    },
+    {
+      "kind": "field",
+      "value": "minimumFare",
+      "line": 457,
+      "file": "index.html"
+    },
+    {
+      "kind": "field",
+      "value": "bookingFee",
+      "line": 458,
+      "file": "index.html"
+    },
+    {
+      "kind": "field",
+      "value": "stopFeePerStop",
+      "line": 459,
+      "file": "index.html"
+    },
+    {
+      "kind": "field",
+      "value": "paymentMethod",
+      "line": 526,
+      "file": "index.html"
+    },
+    {
+      "kind": "field",
+      "value": "requestedDriverId",
+      "line": 552,
+      "file": "index.html"
+    },
+    {
+      "kind": "field",
+      "value": "bookingId",
+      "line": 623,
+      "file": "index.html"
+    },
+    {
+      "kind": "field",
+      "value": "rideId",
+      "line": 744,
+      "file": "index.html"
+    },
+    {
+      "kind": "field",
+      "value": "category",
+      "line": 779,
+      "file": "index.html"
+    },
+    {
+      "kind": "field",
+      "value": "message",
+      "line": 790,
+      "file": "index.html"
+    },
+    {
+      "kind": "field",
+      "value": "visible",
+      "line": 830,
+      "file": "index.html"
+    },
+    {
+      "kind": "field",
+      "value": "displayName",
+      "line": 835,
+      "file": "index.html"
+    },
+    {
+      "kind": "field",
+      "value": "availability-day",
+      "line": 953,
+      "file": "index.html"
+    },
+    {
+      "kind": "field",
+      "value": "availability-start",
+      "line": 953,
+      "file": "index.html"
+    },
+    {
+      "kind": "field",
+      "value": "availability-end",
+      "line": 953,
+      "file": "index.html"
+    },
+    {
+      "kind": "field",
+      "value": "availability-day",
+      "line": 954,
+      "file": "index.html"
+    },
+    {
+      "kind": "field",
+      "value": "availability-start",
+      "line": 954,
+      "file": "index.html"
+    },
+    {
+      "kind": "field",
+      "value": "availability-end",
+      "line": 954,
+      "file": "index.html"
+    },
+    {
+      "kind": "field",
+      "value": "availability-day",
+      "line": 955,
+      "file": "index.html"
+    },
+    {
+      "kind": "field",
+      "value": "availability-start",
+      "line": 955,
+      "file": "index.html"
+    },
+    {
+      "kind": "field",
+      "value": "availability-end",
+      "line": 955,
+      "file": "index.html"
+    },
+    {
+      "kind": "field",
+      "value": "availability-day",
+      "line": 956,
+      "file": "index.html"
+    },
+    {
+      "kind": "field",
+      "value": "availability-start",
+      "line": 956,
+      "file": "index.html"
+    },
+    {
+      "kind": "field",
+      "value": "availability-end",
+      "line": 956,
+      "file": "index.html"
+    },
+    {
+      "kind": "field",
+      "value": "availability-day",
+      "line": 957,
+      "file": "index.html"
+    },
+    {
+      "kind": "field",
+      "value": "availability-start",
+      "line": 957,
+      "file": "index.html"
+    },
+    {
+      "kind": "field",
+      "value": "availability-end",
+      "line": 957,
+      "file": "index.html"
+    },
+    {
+      "kind": "field",
+      "value": "availability-day",
+      "line": 958,
+      "file": "index.html"
+    },
+    {
+      "kind": "field",
+      "value": "availability-start",
+      "line": 958,
+      "file": "index.html"
+    },
+    {
+      "kind": "field",
+      "value": "availability-end",
+      "line": 958,
+      "file": "index.html"
+    },
+    {
+      "kind": "field",
+      "value": "availability-day",
+      "line": 959,
+      "file": "index.html"
+    },
+    {
+      "kind": "field",
+      "value": "availability-start",
+      "line": 959,
+      "file": "index.html"
+    },
+    {
+      "kind": "field",
+      "value": "availability-end",
+      "line": 959,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "app-shell",
+      "line": 21,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "site-nav",
+      "line": 25,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "nav-booking",
+      "line": 27,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "nav-history",
+      "line": 35,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "nav-mode-customer",
+      "line": 44,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "nav-mode-driver",
+      "line": 52,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "nav-driver",
+      "line": 60,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "account-label",
+      "line": 67,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "nav-signin",
+      "line": 68,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "sign-out-button",
+      "line": 69,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "header-beta-note",
+      "line": 71,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "offline-notice",
+      "line": 75,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "main-content",
+      "line": 81,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "auth-view",
+      "line": 82,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "auth-heading",
+      "line": 85,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "auth-back-to-planner",
+      "line": 87,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "account-heading",
+      "line": 94,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "login-tab",
+      "line": 100,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "signup-tab",
+      "line": 109,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "login-panel",
+      "line": 120,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "login-form",
+      "line": 126,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "login-email",
+      "line": 129,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "login-password",
+      "line": 133,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "login-error",
+      "line": 135,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "forgot-password-button",
+      "line": 139,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "forgot-password-help",
+      "line": 144,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "password-reset-feedback",
+      "line": 145,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "password-reset-loading",
+      "line": 146,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "password-reset-error",
+      "line": 147,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "password-reset-success",
+      "line": 148,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "login-status",
+      "line": 150,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "password-recovery-panel",
+      "line": 152,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "password-recovery-heading",
+      "line": 155,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "password-recovery-form",
+      "line": 158,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "password-recovery-help",
+      "line": 159,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "recovery-password",
+      "line": 162,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "recovery-password-confirm",
+      "line": 166,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "password-recovery-loading",
+      "line": 168,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "password-recovery-error",
+      "line": 169,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "password-recovery-success",
+      "line": 170,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "password-recovery-submit",
+      "line": 171,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "password-recovery-back",
+      "line": 172,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "signup-panel",
+      "line": 178,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "signup-form",
+      "line": 185,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "signup-name",
+      "line": 188,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "signup-email",
+      "line": 192,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "signup-phone",
+      "line": 196,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "signup-phone-help",
+      "line": 197,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "signup-password",
+      "line": 201,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "signup-error",
+      "line": 204,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "signup-status",
+      "line": 207,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "auth-message",
+      "line": 210,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "passenger-view",
+      "line": 215,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "passenger-heading",
+      "line": 219,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "account-setup-notice",
+      "line": 223,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "nav-support",
+      "line": 241,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "portal-mode-status",
+      "line": 248,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "passenger-booking-panel",
+      "line": 250,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "booking-heading",
+      "line": 256,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "ride-form",
+      "line": 260,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "pickup",
+      "line": 264,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "pickup-help",
+      "line": 277,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "pickup-options",
+      "line": 278,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "destination",
+      "line": 284,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "destination-help",
+      "line": 297,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "destination-options",
+      "line": 298,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "stop-field-1",
+      "line": 303,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "stop-1",
+      "line": 306,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "stop-1-help",
+      "line": 309,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "stop-1-options",
+      "line": 310,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "stop-field-2",
+      "line": 312,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "stop-2",
+      "line": 315,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "stop-2-help",
+      "line": 318,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "stop-2-options",
+      "line": 319,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "stop-field-3",
+      "line": 321,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "stop-3",
+      "line": 324,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "stop-3-help",
+      "line": 327,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "stop-3-options",
+      "line": 328,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "add-stop-button",
+      "line": 330,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "stop-warning",
+      "line": 331,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "pickup-time-field",
+      "line": 335,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "pickup-time",
+      "line": 337,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "passengers",
+      "line": 341,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "repeat-weekly-toggle",
+      "line": 355,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "recurrence-options",
+      "line": 358,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "recurrence-start",
+      "line": 374,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "recurrence-end",
+      "line": 378,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "recurrence-time",
+      "line": 382,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "route-status",
+      "line": 389,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "route-loading",
+      "line": 390,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "route-empty",
+      "line": 391,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "route-error",
+      "line": 392,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "route-result",
+      "line": 394,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "route-distance",
+      "line": 398,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "route-duration",
+      "line": 402,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "route-map",
+      "line": 406,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "map-loading",
+      "line": 407,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "map-error",
+      "line": 408,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "map-attribution",
+      "line": 410,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "ride-form-error",
+      "line": 418,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "quote-heading",
+      "line": 430,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "pricing-heading",
+      "line": 435,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "pricing-loading",
+      "line": 437,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "pricing-error",
+      "line": 438,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "pricing-retry-button",
+      "line": 439,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "pricing-list",
+      "line": 440,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "rate-base",
+      "line": 441,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "rate-mile",
+      "line": 442,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "rate-minute",
+      "line": 443,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "rate-minimum",
+      "line": 444,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "rate-booking",
+      "line": 445,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "rate-stop-row",
+      "line": 446,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "rate-stop",
+      "line": 446,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "owner-rate-form",
+      "line": 448,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "owner-rate-heading",
+      "line": 450,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "owner-rate-base",
+      "line": 454,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "owner-rate-mile",
+      "line": 455,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "owner-rate-minute",
+      "line": 456,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "owner-rate-minimum",
+      "line": 457,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "owner-rate-booking",
+      "line": 458,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "owner-rate-stop",
+      "line": 459,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "owner-rate-error",
+      "line": 461,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "owner-rate-status",
+      "line": 462,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "owner-rate-save",
+      "line": 463,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "quote-empty",
+      "line": 467,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "quote-loading",
+      "line": 470,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "quote-error",
+      "line": 471,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "quote-expired",
+      "line": 472,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "quote-details",
+      "line": 474,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "review-pickup",
+      "line": 476,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "review-stops-row",
+      "line": 477,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "review-stops",
+      "line": 477,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "review-destination",
+      "line": 478,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "review-schedule",
+      "line": 479,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "review-passengers",
+      "line": 480,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "estimate-total-label",
+      "line": 483,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "estimate-total",
+      "line": 484,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "quote-validity",
+      "line": 485,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "fare-base",
+      "line": 491,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "fare-distance",
+      "line": 495,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "fare-duration",
+      "line": 499,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "minimum-adjustment-row",
+      "line": 501,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "fare-minimum-adjustment",
+      "line": 503,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "fare-booking-fee",
+      "line": 507,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "fare-stop-row",
+      "line": 509,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "fare-stop-charge",
+      "line": 511,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "fare-known-subtotal-row",
+      "line": 513,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "fare-known-subtotal",
+      "line": 515,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "fare-total-row",
+      "line": 517,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "fare-total",
+      "line": 519,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "payment-method",
+      "line": 526,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "payment-method-card",
+      "line": 528,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "payment-method-note",
+      "line": 537,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "unpriced-stop-note",
+      "line": 538,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "signin-to-request-button",
+      "line": 539,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "request-ride-button",
+      "line": 540,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "request-recurring-button",
+      "line": 541,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "request-ride-note",
+      "line": 542,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "customer-driver-preferences",
+      "line": 543,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "customer-driver-preferences-heading",
+      "line": 544,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "customer-drivers-loading",
+      "line": 546,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "customer-drivers-empty",
+      "line": 547,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "customer-drivers-error",
+      "line": 548,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "customer-drivers-retry",
+      "line": 549,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "customer-driver-options",
+      "line": 550,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "customer-driver-list",
+      "line": 553,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "customer-favorites-heading",
+      "line": 556,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "customer-favorites-empty",
+      "line": 558,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "customer-favorites-list",
+      "line": 559,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "customer-favorites-error",
+      "line": 560,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "customer-favorites-status",
+      "line": 561,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "booking-status",
+      "line": 566,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "recurring-booking-state",
+      "line": 567,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "recurring-booking-heading",
+      "line": 569,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "recurring-booking-message",
+      "line": 570,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "booking-requested",
+      "line": 572,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "booking-requested-step-label",
+      "line": 573,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "booking-requested-heading",
+      "line": 574,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "booking-requested-description",
+      "line": 575,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "booking-dispatch-message",
+      "line": 576,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "pay-for-pending-ride-button",
+      "line": 577,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "pending-checkout-feedback",
+      "line": 578,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "pending-checkout-error",
+      "line": 579,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "booking-accepted",
+      "line": 581,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "booking-accepted-heading",
+      "line": 583,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "booking-driver-details",
+      "line": 584,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "booking-accepted-payment-status",
+      "line": 585,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "pay-for-ride-button",
+      "line": 586,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "checkout-feedback",
+      "line": 587,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "checkout-error",
+      "line": 588,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "booking-declined",
+      "line": 590,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "booking-declined-heading",
+      "line": 592,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "booking-cancelled",
+      "line": 595,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "booking-cancelled-heading",
+      "line": 597,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "cancel-ride-button",
+      "line": 599,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "booking-status-message",
+      "line": 601,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "passenger-history-panel",
+      "line": 606,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "history-heading",
+      "line": 610,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "ride-tracking-section",
+      "line": 613,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "ride-tracking-heading",
+      "line": 617,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "ride-tracking-selected-route",
+      "line": 620,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "ride-tracking-ride-selector",
+      "line": 621,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "ride-tracking-booking",
+      "line": 623,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "ride-tracking-controls",
+      "line": 627,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "ride-tracking-refresh",
+      "line": 630,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "ride-tracking-loading",
+      "line": 637,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "ride-tracking-empty",
+      "line": 638,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "ride-tracking-disabled",
+      "line": 639,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "ride-tracking-stale",
+      "line": 640,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "ride-tracking-last-updated",
+      "line": 641,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "ride-tracking-error",
+      "line": 643,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "ride-tracking-content",
+      "line": 644,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "ride-tracking-content-heading",
+      "line": 645,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "ride-tracking-status",
+      "line": 646,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "ride-tracking-map",
+      "line": 649,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "ride-tracking-map-loading",
+      "line": 655,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "ride-tracking-map-status",
+      "line": 656,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "ride-tracking-route",
+      "line": 660,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "ride-tracking-pickup-time",
+      "line": 661,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "ride-tracking-distance",
+      "line": 662,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "ride-tracking-eta",
+      "line": 663,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "ride-tracking-driver",
+      "line": 664,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "ride-tracking-content-updated",
+      "line": 665,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "ride-activity-section",
+      "line": 670,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "ride-activity-heading",
+      "line": 674,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "ride-activity-loading",
+      "line": 677,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "ride-activity-empty",
+      "line": 678,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "ride-activity-stale",
+      "line": 679,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "ride-activity-last-updated",
+      "line": 680,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "ride-activity-error",
+      "line": 682,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "ride-activity-list",
+      "line": 683,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "ride-activity-item-template",
+      "line": 684,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "history-loading",
+      "line": 695,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "history-empty",
+      "line": 696,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "history-error",
+      "line": 697,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "history-list",
+      "line": 698,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "ride-history-template",
+      "line": 699,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "passenger-support-panel",
+      "line": 719,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "support-heading",
+      "line": 723,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "support-history-section",
+      "line": 728,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "support-history-heading",
+      "line": 732,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "support-history-retry-button",
+      "line": 735,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "support-ride",
+      "line": 744,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "support-ride-help",
+      "line": 747,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "support-history-selection-prompt",
+      "line": 749,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "support-disabled",
+      "line": 750,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "support-history-loading",
+      "line": 751,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "support-history-empty",
+      "line": 752,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "support-history-stale",
+      "line": 753,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "support-history-last-updated",
+      "line": 754,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "support-history-error",
+      "line": 756,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "support-history-list",
+      "line": 757,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "support-history-item-template",
+      "line": 758,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "support-form-heading",
+      "line": 773,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "support-form",
+      "line": 776,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "support-category",
+      "line": 779,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "support-message",
+      "line": 790,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "support-message-help",
+      "line": 791,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "support-submit-loading",
+      "line": 793,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "support-submit-error",
+      "line": 794,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "support-submit-status",
+      "line": 795,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "support-submit-button",
+      "line": 797,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "driver-view",
+      "line": 807,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "driver-heading",
+      "line": 811,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "driver-account-label",
+      "line": 814,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "driver-directory-heading",
+      "line": 821,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "driver-directory-loading",
+      "line": 825,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "driver-directory-error",
+      "line": 826,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "driver-directory-retry",
+      "line": 827,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "driver-directory-form",
+      "line": 828,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "driver-directory-visible",
+      "line": 830,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "driver-directory-name",
+      "line": 835,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "driver-directory-save-error",
+      "line": 837,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "driver-directory-status",
+      "line": 838,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "driver-directory-save",
+      "line": 839,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "driver-direct-distance-heading",
+      "line": 847,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "driver-distance-button",
+      "line": 851,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "driver-distance-status",
+      "line": 852,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "driver-queue-heading",
+      "line": 859,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "driver-loading",
+      "line": 862,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "driver-empty",
+      "line": 863,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "driver-error",
+      "line": 864,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "driver-list",
+      "line": 865,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "driver-action-status",
+      "line": 866,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "driver-earnings-section",
+      "line": 869,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "driver-earnings-heading",
+      "line": 873,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "driver-earnings-description",
+      "line": 874,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "driver-earnings-refresh",
+      "line": 877,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "driver-earnings-loading",
+      "line": 884,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "driver-earnings-empty",
+      "line": 885,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "driver-earnings-disabled",
+      "line": 886,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "driver-earnings-stale",
+      "line": 887,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "driver-earnings-last-updated",
+      "line": 888,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "driver-earnings-error",
+      "line": 890,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "driver-earnings-summary",
+      "line": 891,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "driver-earnings-gross",
+      "line": 894,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "driver-earnings-period",
+      "line": 898,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "driver-earnings-completed-ride-count",
+      "line": 902,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "driver-earnings-activity-section",
+      "line": 906,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "driver-earnings-activity-heading",
+      "line": 910,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "driver-earnings-activity-loading",
+      "line": 913,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "driver-earnings-activity-empty",
+      "line": 914,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "driver-earnings-activity-stale",
+      "line": 915,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "driver-earnings-activity-last-updated",
+      "line": 916,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "driver-earnings-activity-error",
+      "line": 918,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "driver-earnings-activity-list",
+      "line": 919,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "driver-earnings-activity-item-template",
+      "line": 920,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "availability-heading",
+      "line": 943,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "availability-loading",
+      "line": 947,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "availability-empty",
+      "line": 948,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "availability-error",
+      "line": 949,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "availability-retry-button",
+      "line": 950,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "availability-form",
+      "line": 951,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "availability-form-error",
+      "line": 961,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "availability-save-status",
+      "line": 962,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "save-availability-button",
+      "line": 963,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "driver-request-template",
+      "line": 967,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "app-status",
+      "line": 1034,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "driver-offer-dialog",
+      "line": 1036,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "driver-offer-heading",
+      "line": 1039,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "driver-offer-copy",
+      "line": 1040,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "driver-offer-list",
+      "line": 1041,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "driver-offer-review",
+      "line": 1043,
+      "file": "index.html"
+    },
+    {
+      "kind": "id",
+      "value": "driver-offer-close",
+      "line": 1044,
+      "file": "index.html"
+    },
+    {
+      "kind": "file",
+      "value": "src/app.js",
+      "file": "src/app.js",
+      "line": 1
+    },
+    {
+      "kind": "field",
+      "value": "/service-worker.js",
+      "line": 3646,
+      "file": "src/app.js"
+    },
+    {
+      "kind": "file",
+      "value": "src/styles.css",
+      "file": "src/styles.css",
+      "line": 1
+    },
+    {
+      "kind": "file",
+      "value": "src/booking-api.js",
+      "file": "src/booking-api.js",
+      "line": 1
+    },
+    {
+      "kind": "file",
+      "value": "src/worker.js",
+      "file": "src/worker.js",
+      "line": 1
+    },
+    {
+      "kind": "file",
+      "value": "service-worker.js",
+      "file": "service-worker.js",
+      "line": 1
+    }
+  ]
+}

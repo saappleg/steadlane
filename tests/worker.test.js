@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { createHmac } from "node:crypto";
+import { readFile } from "node:fs/promises";
 import test from "node:test";
+import { createBookingApi } from "../src/booking-api.js";
 import worker from "../src/worker.js";
 
 const SUPABASE_URL = "https://steadlane-test.supabase.co";
@@ -48,13 +50,54 @@ function apiRequest(path, { method = "GET", body, headers = {} } = {}) {
   });
 }
 
-function installFetchMock(t, handler) {
+function installFetchMock(t, handler, { handlePricingSchedule = false, handleDispatchMetadata = false } = {}) {
   const originalFetch = globalThis.fetch;
-  globalThis.fetch = handler;
+  globalThis.fetch = (input, init = {}) => {
+    const url = new URL(input);
+    if (
+      !handlePricingSchedule && url.origin === SUPABASE_URL &&
+      url.pathname === "/rest/v1/rpc/get_pricing_schedule"
+    ) {
+      return Promise.resolve(jsonResponse({ code: "PGRST202", message: "Function not found" }, 404));
+    }
+    if (
+      !handleDispatchMetadata && url.origin === SUPABASE_URL &&
+      url.pathname === "/rest/v1/rpc/get_booking_dispatch_metadata"
+    ) {
+      return Promise.resolve(jsonResponse({ metadata: [] }));
+    }
+    return handler(input, init);
+  };
   t.after(() => {
     globalThis.fetch = originalFetch;
   });
 }
+
+test("booking client preserves the server-owned request marker for queue filtering", async (t) => {
+  const originalWindow = globalThis.window;
+  globalThis.window = { location: { origin: APP_ORIGIN } };
+  t.after(() => {
+    if (originalWindow === undefined) delete globalThis.window;
+    else globalThis.window = originalWindow;
+  });
+  installFetchMock(t, async (input, init = {}) => {
+    const url = new URL(input);
+    assert.equal(url.pathname, "/api/bookings");
+    assert.equal(new Headers(init.headers).get("authorization"), `Bearer ${USER_TOKEN}`);
+    return jsonResponse({ bookings: [
+      { id: "22222222-2222-4222-8222-222222222222", status: "pending", isOwnRequest: true },
+      { id: "33333333-3333-4333-8333-333333333333", status: "pending", isOwnRequest: false },
+    ] });
+  });
+
+  const api = createBookingApi({ getAccessToken: async () => USER_TOKEN });
+  const bookings = await api.listBookings();
+
+  assert.deepEqual(bookings.map(({ id, isOwnRequest }) => ({ id, isOwnRequest })), [
+    { id: "22222222-2222-4222-8222-222222222222", isOwnRequest: true },
+    { id: "33333333-3333-4333-8333-333333333333", isOwnRequest: false },
+  ]);
+});
 
 test("GET /api/config exposes only the public Supabase URL and publishable key", async () => {
   const response = await worker.fetch(apiRequest("/api/config"), makeEnv());
@@ -65,6 +108,10 @@ test("GET /api/config exposes only the public Supabase URL and publishable key",
     supabaseUrl: SUPABASE_URL,
     supabasePublishableKey: PUBLISHABLE_KEY,
     bookingRequestsEnabled: false,
+    rideLifecycleEnabled: false,
+    driverTrackingEnabled: false,
+    driverEarningsEnabled: false,
+    supportTicketsEnabled: false,
     stripePaymentsEnabled: false,
   });
   assert.equal(JSON.stringify(payload).includes(SUPABASE_SECRET_KEY), false);
@@ -74,6 +121,19 @@ test("GET /api/config exposes only the public Supabase URL and publishable key",
   assert.equal((await bookingReady.json()).bookingRequestsEnabled, true);
   const bookingFlagNotExact = await worker.fetch(apiRequest("/api/config"), makeEnv({ BOOKING_ENABLED: "TRUE" }));
   assert.equal((await bookingFlagNotExact.json()).bookingRequestsEnabled, false);
+
+  const liveRideFlags = await worker.fetch(apiRequest("/api/config"), makeEnv({
+    RIDE_LIFECYCLE_ENABLED: "true",
+    DRIVER_TRACKING_ENABLED: "true",
+    DRIVER_EARNINGS_ENABLED: "true",
+    SUPPORT_TICKETS_ENABLED: "true",
+  }));
+  assert.deepEqual(
+    (({ rideLifecycleEnabled, driverTrackingEnabled, driverEarningsEnabled, supportTicketsEnabled }) => ({
+      rideLifecycleEnabled, driverTrackingEnabled, driverEarningsEnabled, supportTicketsEnabled,
+    }))(await liveRideFlags.json()),
+    { rideLifecycleEnabled: true, driverTrackingEnabled: true, driverEarningsEnabled: true, supportTicketsEnabled: true },
+  );
 
   const paymentsReady = await worker.fetch(apiRequest("/api/config"), makeEnv({
     STRIPE_PAYMENTS_ENABLED: "true",
@@ -90,7 +150,10 @@ test("GET /api/config exposes only the public Supabase URL and publishable key",
   assert.equal((await taxEnabled.json()).stripePaymentsEnabled, false);
 });
 
-test("GET /api/rates reports the known schedule and leaves stop pricing unset", async () => {
+test("GET /api/rates reports the known schedule and leaves stop pricing unset", async (t) => {
+  installFetchMock(t, async (input) => {
+    assert.fail(`Unexpected request other than the legacy pricing RPC fallback: ${input}`);
+  });
   const response = await worker.fetch(
     apiRequest("/api/rates"),
     makeEnv({ SUPABASE_URL: "", SUPABASE_PUBLISHABLE_KEY: "", SUPABASE_SECRET_KEY: undefined }),
@@ -116,6 +179,191 @@ test("GET /api/rates reports the known schedule and leaves stop pricing unset", 
   );
   const pricedStopPayload = await pricedStopResponse.json();
   assert.equal(pricedStopPayload.rates.stopFeePerStop, 2.75);
+});
+
+test("customer directory, favorites, and driver profile APIs return only agreed public fields", async (t) => {
+  const driverId = "22222222-2222-4222-8222-222222222222";
+  const calls = [];
+  installFetchMock(t, async (input, init = {}) => {
+    const url = new URL(input);
+    const method = (init.method || "GET").toUpperCase();
+    const headers = new Headers(init.headers);
+    calls.push({ path: url.pathname, method, body: init.body });
+    if (url.href === `${SUPABASE_URL}/auth/v1/user`) return jsonResponse({ id: USER_ID, email: "driver@example.test" });
+    if (url.origin === SUPABASE_URL && url.pathname === "/rest/v1/profiles") return jsonResponse([{ id: USER_ID, role: "driver" }]);
+    if (url.origin === SUPABASE_URL && url.pathname === "/rest/v1/rpc/list_customer_drivers") {
+      assert.equal(headers.get("authorization"), `Bearer ${USER_TOKEN}`);
+      assert.deepEqual(JSON.parse(init.body), { p_pickup_at: pickupAt });
+      return jsonResponse({ drivers: [{ id: driverId, displayName: "Taylor", available: true, isFavorite: true, favoritePosition: 1 }] });
+    }
+    if (url.origin === SUPABASE_URL && url.pathname === "/rest/v1/rpc/get_customer_favorites") {
+      return jsonResponse({ driverIds: [driverId] });
+    }
+    if (url.origin === SUPABASE_URL && url.pathname === "/rest/v1/rpc/set_customer_favorites") {
+      assert.deepEqual(JSON.parse(init.body), { p_driver_ids: [driverId] });
+      return jsonResponse({ driverIds: [driverId] });
+    }
+    if (url.origin === SUPABASE_URL && url.pathname === "/rest/v1/rpc/get_driver_directory_profile") {
+      return jsonResponse({ profile: { visible: false, displayName: null } });
+    }
+    if (url.origin === SUPABASE_URL && url.pathname === "/rest/v1/rpc/update_driver_directory_profile") {
+      assert.deepEqual(JSON.parse(init.body), { p_visible: true, p_display_name: "Taylor" });
+      return jsonResponse({ profile: { visible: true, displayName: "Taylor" } });
+    }
+    assert.fail(`Unexpected request: ${method} ${url.href}`);
+  });
+  const pickupAt = new Date(Date.now() + 60 * 60 * 1000).toISOString();
+
+  const drivers = await worker.fetch(apiRequest(`/api/customer/drivers?pickupAt=${encodeURIComponent(pickupAt)}`, {
+    headers: { authorization: `Bearer ${USER_TOKEN}` },
+  }), makeEnv());
+  const driverPayload = await drivers.json();
+  assert.deepEqual(driverPayload, {
+    drivers: [{ id: driverId, displayName: "Taylor", available: true, isFavorite: true, favoritePosition: 1 }],
+  });
+  const favorites = await worker.fetch(apiRequest("/api/customer/favorites", { headers: { authorization: `Bearer ${USER_TOKEN}` } }), makeEnv());
+  assert.deepEqual(await favorites.json(), { driverIds: [driverId] });
+  const savedFavorites = await worker.fetch(apiRequest("/api/customer/favorites", {
+    method: "PUT", headers: { authorization: `Bearer ${USER_TOKEN}` }, body: { driverIds: [driverId] },
+  }), makeEnv());
+  assert.deepEqual(await savedFavorites.json(), { driverIds: [driverId] });
+  const directoryProfile = await worker.fetch(apiRequest("/api/driver/directory-profile", { headers: { authorization: `Bearer ${USER_TOKEN}` } }), makeEnv());
+  assert.deepEqual(await directoryProfile.json(), { profile: { visible: false, displayName: null } });
+  const updatedProfile = await worker.fetch(apiRequest("/api/driver/directory-profile", {
+    method: "PATCH", headers: { authorization: `Bearer ${USER_TOKEN}` }, body: { visible: true, displayName: "Taylor" },
+  }), makeEnv());
+  assert.deepEqual(await updatedProfile.json(), { profile: { visible: true, displayName: "Taylor" } });
+
+  assert.equal(calls.filter(({ path }) => path === "/rest/v1/rpc/list_customer_drivers").length, 1);
+  assert.equal(JSON.stringify(driverPayload).includes("phone"), false);
+});
+
+test("pricing admin comes from the database and rate changes version future quotes", async (t) => {
+  const rates = { baseFare: 3, perMile: 2, perMinute: 0.4, minimumFare: 9, bookingFee: 1.25, stopFeePerStop: 2.5 };
+  const schedule = { currency: "USD", provisional: true, pricingVersion: "sample-v7", rates };
+  const calls = [];
+  installFetchMock(t, async (input, init = {}) => {
+    const url = new URL(input);
+    const method = (init.method || "GET").toUpperCase();
+    calls.push({ path: url.pathname, method, body: init.body });
+    if (url.href === `${SUPABASE_URL}/auth/v1/user`) return jsonResponse({ id: USER_ID, email: "owner@example.test" });
+    if (url.origin === SUPABASE_URL && url.pathname === "/rest/v1/profiles") {
+      return jsonResponse([{ id: USER_ID, role: "passenger", full_name: "Owner", phone: "+1 555 0100", created_at: "2026-01-01T00:00:00Z" }]);
+    }
+    if (url.origin === SUPABASE_URL && url.pathname === "/rest/v1/rpc/get_my_pricing_admin") return jsonResponse(true);
+    if (url.origin === SUPABASE_URL && url.pathname === "/rest/v1/rpc/update_pricing_schedule") {
+      assert.deepEqual(JSON.parse(init.body), { p_rates: rates });
+      return jsonResponse(schedule);
+    }
+    if (url.origin === SUPABASE_URL && url.pathname === "/rest/v1/rpc/get_pricing_schedule") return jsonResponse(schedule);
+    assert.fail(`Unexpected request: ${method} ${url.href}`);
+  }, { handlePricingSchedule: true });
+
+  const profileResponse = await worker.fetch(apiRequest("/api/me", { headers: { authorization: `Bearer ${USER_TOKEN}` } }), makeEnv());
+  assert.equal((await profileResponse.json()).profile.pricingAdmin, true);
+  const updateResponse = await worker.fetch(apiRequest("/api/admin/rates", {
+    method: "PATCH", headers: { authorization: `Bearer ${USER_TOKEN}` }, body: { rates },
+  }), makeEnv());
+  assert.deepEqual(await updateResponse.json(), {
+    currency: "USD", provisional: true,
+    rates: { baseFare: 3, perMile: 2, perMinute: 0.4, minimumFare: 9, bookingFee: 1.25, stopFeePerStop: 2.5 },
+  });
+  const publicResponse = await worker.fetch(apiRequest("/api/rates"), makeEnv());
+  assert.deepEqual((await publicResponse.json()).rates, rates);
+  assert.equal(calls.filter(({ path }) => path === "/rest/v1/rpc/update_pricing_schedule").length, 1);
+});
+
+test("pricing validation accepts real cents and rejects fractional cents", async (t) => {
+  const rates = {
+    baseFare: 1.15,
+    perMile: 0.29,
+    perMinute: 0.4,
+    minimumFare: 8,
+    bookingFee: 1,
+    stopFeePerStop: null,
+  };
+  let scheduledRates = { ...rates };
+  let updateCalls = 0;
+  installFetchMock(t, async (input, init = {}) => {
+    const url = new URL(input);
+    if (url.href === `${SUPABASE_URL}/auth/v1/user`) {
+      return jsonResponse({ id: USER_ID, email: "owner@example.test" });
+    }
+    if (url.origin === SUPABASE_URL && url.pathname === "/rest/v1/profiles") {
+      return jsonResponse([{ id: USER_ID, role: "driver" }]);
+    }
+    if (url.origin === SUPABASE_URL && url.pathname === "/rest/v1/rpc/get_my_pricing_admin") {
+      return jsonResponse(true);
+    }
+    if (url.origin === SUPABASE_URL && url.pathname === "/rest/v1/rpc/update_pricing_schedule") {
+      updateCalls += 1;
+      assert.deepEqual(JSON.parse(init.body), { p_rates: rates });
+      return jsonResponse({
+        currency: "USD",
+        provisional: true,
+        pricingVersion: "sample-v2",
+        rates: scheduledRates,
+      });
+    }
+    if (url.origin === SUPABASE_URL && url.pathname === "/rest/v1/rpc/get_pricing_schedule") {
+      return jsonResponse({
+        currency: "USD",
+        provisional: true,
+        pricingVersion: "sample-v2",
+        rates: scheduledRates,
+      });
+    }
+    assert.fail(`Unexpected request: ${url.href}`);
+  }, { handlePricingSchedule: true });
+
+  const updateResponse = await worker.fetch(apiRequest("/api/admin/rates", {
+    method: "PATCH",
+    headers: { authorization: `Bearer ${USER_TOKEN}` },
+    body: { rates },
+  }), makeEnv());
+  assert.equal(updateResponse.status, 200);
+  assert.deepEqual((await updateResponse.json()).rates, rates);
+
+  const publicResponse = await worker.fetch(apiRequest("/api/rates"), makeEnv());
+  assert.equal(publicResponse.status, 200);
+  assert.deepEqual((await publicResponse.json()).rates, rates);
+
+  const fractionalUpdateResponse = await worker.fetch(apiRequest("/api/admin/rates", {
+    method: "PATCH",
+    headers: { authorization: `Bearer ${USER_TOKEN}` },
+    body: { rates: { ...rates, baseFare: 1.001 } },
+  }), makeEnv());
+  assert.equal(fractionalUpdateResponse.status, 400);
+  assert.equal((await fractionalUpdateResponse.json()).error.code, "invalid_rates");
+  assert.equal(updateCalls, 1);
+
+  scheduledRates = { ...rates, baseFare: 1.001 };
+  const invalidScheduleResponse = await worker.fetch(apiRequest("/api/rates"), makeEnv());
+  assert.equal(invalidScheduleResponse.status, 502);
+  assert.equal((await invalidScheduleResponse.json()).error.code, "pricing_invalid_response");
+});
+
+test("rate changes require the database pricing_admin field", async (t) => {
+  let writes = 0;
+  installFetchMock(t, async (input) => {
+    const url = new URL(input);
+    if (url.href === `${SUPABASE_URL}/auth/v1/user`) return jsonResponse({ id: USER_ID, email: "passenger@example.test" });
+    if (url.origin === SUPABASE_URL && url.pathname === "/rest/v1/profiles") return jsonResponse([{ id: USER_ID, role: "passenger" }]);
+    if (url.origin === SUPABASE_URL && url.pathname === "/rest/v1/rpc/get_my_pricing_admin") return jsonResponse(false);
+    if (url.origin === SUPABASE_URL && url.pathname === "/rest/v1/rpc/update_pricing_schedule") writes += 1;
+    assert.fail(`Non-admin accounts must not reach the rate write: ${url.href}`);
+  });
+
+  const response = await worker.fetch(apiRequest("/api/admin/rates", {
+    method: "PATCH",
+    headers: { authorization: `Bearer ${USER_TOKEN}` },
+    body: { rates: { baseFare: 3, perMile: 1.8, perMinute: 0.3, minimumFare: 8, bookingFee: 1, stopFeePerStop: null } },
+  }), makeEnv());
+  const payload = await response.json();
+
+  assert.equal(response.status, 403);
+  assert.equal(payload.error.code, "pricing_admin_required");
+  assert.equal(writes, 0);
 });
 
 test("API requests reject a mismatched origin before doing upstream work", async (t) => {
@@ -209,6 +457,17 @@ test("route quotes use provider metrics and server rates, then store the trusted
       }]);
     }
 
+    if (url.origin === SUPABASE_URL && url.pathname === "/rest/v1/rpc/get_pricing_schedule") {
+      assert.equal(method, "POST");
+      assert.equal(headers.get("apikey"), PUBLISHABLE_KEY);
+      return jsonResponse({
+        currency: "USD",
+        provisional: true,
+        pricingVersion: "sample-v4",
+        rates: { baseFare: 3, perMile: 1.8, perMinute: 0.3, minimumFare: 8, bookingFee: 1, stopFeePerStop: null },
+      });
+    }
+
     if (url.origin === "https://api.geoapify.com" && url.pathname === "/v2/place-details") {
       assert.equal(url.searchParams.get("apiKey"), GEOAPIFY_API_KEY);
       assert.equal(headers.has("authorization"), false);
@@ -257,7 +516,7 @@ test("route quotes use provider metrics and server rates, then store the trusted
     }
 
     assert.fail(`Unexpected mocked request: ${method} ${url.href}`);
-  });
+  }, { handlePricingSchedule: true });
 
   const request = apiRequest("/api/route-quote", {
     method: "POST",
@@ -315,12 +574,13 @@ test("route quotes use provider metrics and server rates, then store the trusted
   assert.equal(storedQuote.distance_miles, 10);
   assert.equal(storedQuote.duration_minutes, 20);
   assert.equal(storedQuote.provisional, true);
+  assert.equal(storedQuote.pricing_version, "sample-v4");
   assert.equal(storedQuote.route_geometry.type, "LineString");
   assert.equal(calls.filter((call) => call.url.origin === "https://api.geoapify.com").length, 3);
   assert.equal(calls.filter((call) => call.url.pathname === "/rest/v1/ride_quotes").length, 1);
 });
 
-test("authenticated route estimates remain available without storing quotes while booking is disabled", async (t) => {
+test("driver profiles can get authenticated route estimates while booking is disabled", async (t) => {
   const calls = [];
   let quoteWrites = 0;
   installFetchMock(t, async (input, init = {}) => {
@@ -329,10 +589,10 @@ test("authenticated route estimates remain available without storing quotes whil
     calls.push({ url, method });
 
     if (url.href === `${SUPABASE_URL}/auth/v1/user`) {
-      return jsonResponse({ id: USER_ID, email: "passenger@example.test" });
+      return jsonResponse({ id: USER_ID, email: "driver@example.test" });
     }
     if (url.origin === SUPABASE_URL && url.pathname === "/rest/v1/profiles") {
-      return jsonResponse([{ id: USER_ID, role: "passenger" }]);
+      return jsonResponse([{ id: USER_ID, role: "driver" }]);
     }
     if (url.origin === "https://api.geoapify.com" && url.pathname === "/v2/place-details") {
       const pickup = url.searchParams.get("id") === "disabled-pickup-001";
@@ -782,7 +1042,7 @@ test("named-place search finds the Cincinnati airport and filters other states",
     }
     assert.equal(url.pathname, "/v1/geocode/search");
     assert.equal(url.searchParams.get("text"), null);
-    assert.equal(url.searchParams.get("name"), "CVG airport");
+    assert.equal(url.searchParams.get("name"), "Cincinnati/Northern Kentucky International Airport");
     assert.equal(url.searchParams.get("type"), "amenity");
     assert.equal(url.searchParams.get("limit"), "10");
     return jsonResponse({
@@ -854,11 +1114,98 @@ test("named-place search finds the Cincinnati airport and filters other states",
     {
       pathname: "/v1/geocode/search",
       text: null,
-      name: "CVG airport",
+      name: "Cincinnati/Northern Kentucky International Airport",
       type: "amenity",
       limit: "10",
       filter: "rect:-90,36,-80,42.2|countrycode:us",
     },
+  ]);
+});
+
+test("CVG alias prioritizes the airport and keeps other in-area suggestions", async (t) => {
+  const requests = [];
+  installFetchMock(t, async (input) => {
+    const url = new URL(input);
+    requests.push(url);
+    assert.equal(url.searchParams.get("filter"), "rect:-90,36,-80,42.2|countrycode:us");
+    assert.equal(url.searchParams.get("format"), "geojson");
+    assert.equal(url.searchParams.get("apiKey"), GEOAPIFY_API_KEY);
+    if (url.pathname === "/v1/geocode/autocomplete") {
+      assert.equal(url.searchParams.get("text"), "CVG");
+      assert.equal(url.searchParams.get("name"), null);
+      return jsonResponse({
+        features: [
+          {
+            properties: {
+              place_id: "cvg-terminal-road-place-id",
+              formatted: "CVG Terminal Road, Boone County, KY, United States",
+              lat: 39.058,
+              lon: -84.662,
+              country_code: "us",
+              state_code: "KY",
+              result_type: "building",
+            },
+          },
+        ],
+      });
+    }
+    assert.equal(url.pathname, "/v1/geocode/search");
+    assert.equal(url.searchParams.get("text"), null);
+    assert.equal(url.searchParams.get("name"), "Cincinnati/Northern Kentucky International Airport");
+    assert.equal(url.searchParams.get("type"), "amenity");
+    return jsonResponse({
+      features: [
+        {
+          properties: {
+            place_id: "cvg-fire-station-place-id",
+            formatted: "CVG Airport Fire Station #2, Clay Drive, Boone County, KY 41025, United States",
+            lat: 39.0623537,
+            lon: -84.6649254,
+            country_code: "us",
+            state_code: "KY",
+          },
+        },
+        {
+          properties: {
+            place_id: "cincinnati-nky-airport-place-id",
+            formatted: "Cincinnati/Northern Kentucky International Airport, Wendell Ford Boulevard, Boone County, KY 41025, United States of America",
+            lat: 39.0552484,
+            lon: -84.6561674,
+            country_code: "us",
+            state_code: "KY",
+          },
+        },
+        {
+          properties: {
+            place_id: "pittsburgh-airport-place-id",
+            formatted: "Pittsburgh International Airport, Pittsburgh, PA, United States",
+            lat: 40.4961,
+            lon: -80.2567,
+            country_code: "us",
+            state_code: "PA",
+          },
+        },
+      ],
+    });
+  });
+
+  const response = await worker.fetch(
+    apiRequest("/api/address?q=CVG"),
+    makeEnv({ SUPABASE_URL: "", SUPABASE_PUBLISHABLE_KEY: "", SUPABASE_SECRET_KEY: undefined }),
+  );
+  const payload = await response.json();
+
+  assert.equal(response.status, 200);
+  assert.deepEqual(payload.suggestions.map(({ placeId }) => placeId), [
+    "cincinnati-nky-airport-place-id",
+    "cvg-fire-station-place-id",
+    "cvg-terminal-road-place-id",
+  ]);
+  assert.match(payload.suggestions[0].label, /^Cincinnati\/Northern Kentucky International Airport,/);
+  assert.equal(payload.suggestions.some(({ placeId }) => placeId === "pittsburgh-airport-place-id"), false);
+  assert.deepEqual(requests.map((url) => url.pathname), [
+    "/v1/geocode/autocomplete",
+    "/v1/geocode/search",
   ]);
 });
 
@@ -1036,29 +1383,23 @@ test("driver availability reads and saves normalized weekly windows through the 
   assert.equal(calls.length, 6);
 });
 
-test("recurring booking validates and stores a New York weekly schedule with contact snapshots", async (t) => {
+test("recurring booking atomically saves payment and per-occurrence dispatch", async (t) => {
   const calls = [];
   const bookingId = "22222222-2222-4222-8222-222222222222";
   const quoteId = "33333333-3333-4333-8333-333333333333";
   const idempotencyKey = "44444444-4444-4444-8444-444444444444";
   const seriesId = "55555555-5555-4555-8555-555555555555";
+  const requestedDriverId = "66666666-6666-4666-8666-666666666666";
   installFetchMock(t, async (input, init = {}) => {
     const url = new URL(input);
     const method = (init.method || "GET").toUpperCase();
     const headers = new Headers(init.headers);
     calls.push({ url, method, headers, body: init.body });
-    if (url.href === `${SUPABASE_URL}/auth/v1/user`) {
-      return jsonResponse({ id: USER_ID, email: "passenger@example.test" });
-    }
+    if (url.href === `${SUPABASE_URL}/auth/v1/user`) return jsonResponse({ id: USER_ID, email: "passenger@example.test" });
     if (url.origin === SUPABASE_URL && url.pathname === "/rest/v1/profiles") {
-      return jsonResponse([{
-        id: USER_ID,
-        role: "passenger",
-        full_name: "Passenger Example",
-        phone: "+1 555 0100",
-      }]);
+      return jsonResponse([{ id: USER_ID, role: "passenger", full_name: "Passenger Example", phone: "+1 555 0100" }]);
     }
-    if (url.origin === SUPABASE_URL && url.pathname === "/rest/v1/rpc/create_recurring_bookings_from_quote") {
+    if (url.origin === SUPABASE_URL && url.pathname === "/rest/v1/rpc/create_recurring_bookings_with_dispatch") {
       assert.equal(method, "POST");
       assert.equal(headers.get("authorization"), `Bearer ${USER_TOKEN}`);
       assert.deepEqual(JSON.parse(init.body), {
@@ -1068,89 +1409,56 @@ test("recurring booking validates and stores a New York weekly schedule with con
         p_start_date: "2027-01-04",
         p_end_date: "2027-01-20",
         p_pickup_time: "10:30",
-      });
-      return jsonResponse({
-        series: {
-          id: seriesId,
-          status: "active",
-          weekdays: [1, 3],
-          start_date: "2027-01-04",
-          end_date: "2027-01-20",
-          pickup_time: "10:30:00",
-          time_zone: "America/New_York",
-        },
-        bookings: [{
-          id: bookingId,
-          recurring_series_id: seriesId,
-          status: "pending",
-          pickup_label: "Pickup, Cincinnati",
-          destination_label: "Destination, Cincinnati",
-          stops: [{ place_id: "stop-001", label: "Stop, Cincinnati", latitude: 39.15, longitude: -84.45 }],
-          stop_count: 1,
-          fare_stop_cents: 275,
-          fare_total_cents: 3_075,
-        }],
-      });
-    }
-    if (url.origin === SUPABASE_URL && url.pathname === "/rest/v1/rpc/set_booking_payment_method") {
-      assert.deepEqual(JSON.parse(init.body), {
-        p_booking_ids: [bookingId],
         p_payment_method: "cash_app",
+        p_requested_driver_id: requestedDriverId,
       });
       return jsonResponse({
+        series: { id: seriesId, status: "active", weekdays: [1, 3], start_date: "2027-01-04", end_date: "2027-01-20", pickup_time: "10:30:00", time_zone: "America/New_York" },
         bookings: [{
-          id: bookingId,
-          recurring_series_id: seriesId,
-          status: "pending",
-          payment_method: "cash_app",
-          payment_status: "due_on_arrival",
-          pickup_label: "Pickup, Cincinnati",
-          destination_label: "Destination, Cincinnati",
+          id: bookingId, passenger_id: USER_ID, recurring_series_id: seriesId, status: "pending",
+          payment_method: "cash_app", payment_status: "due_on_arrival", dispatch_status: "waiting",
+          pickup_label: "Pickup, Cincinnati", destination_label: "Destination, Cincinnati",
           stops: [{ place_id: "stop-001", label: "Stop, Cincinnati", latitude: 39.15, longitude: -84.45 }],
-          stop_count: 1,
-          fare_stop_cents: 275,
-          fare_total_cents: 3_075,
+          stop_count: 1, fare_stop_cents: 275, fare_total_cents: 3_075,
         }],
       });
     }
     if (url.origin === SUPABASE_URL && url.pathname === "/rest/v1/booking_contacts") {
       assert.equal(headers.get("authorization"), `Bearer ${USER_TOKEN}`);
       assert.equal(url.searchParams.get("booking_id"), `in.(${bookingId})`);
-      return jsonResponse([{
-        booking_id: bookingId,
-        passenger_name: "Passenger Example",
-        passenger_phone: "+1 555 0100",
-      }]);
+      return jsonResponse([{ booking_id: bookingId, passenger_name: "Passenger Example", passenger_phone: "+1 555 0100" }]);
+    }
+    if (url.origin === SUPABASE_URL && url.pathname === "/rest/v1/rpc/get_booking_dispatch_metadata") {
+      assert.deepEqual(JSON.parse(init.body), { p_booking_ids: [bookingId] });
+      return jsonResponse({ metadata: [{ bookingId, requestedDriverName: "Taylor", driverName: null, dispatchEvents: [] }] });
     }
     assert.fail(`Unexpected mocked request: ${method} ${url.href}`);
-  });
+  }, { handleDispatchMetadata: true });
 
   const response = await worker.fetch(
     apiRequest("/api/recurring-bookings", {
       method: "POST",
       headers: { authorization: `Bearer ${USER_TOKEN}` },
       body: {
-        quoteId,
-        idempotencyKey,
-        weekdays: [3, 1],
-        startDate: "2027-01-04",
-        endDate: "2027-01-20",
-        pickupTime: "10:30",
-        paymentMethod: "cash_app",
+        quoteId, idempotencyKey, weekdays: [3, 1], startDate: "2027-01-04", endDate: "2027-01-20",
+        pickupTime: "10:30", paymentMethod: "cash_app", requestedDriverId,
       },
     }),
     makeEnv({ BOOKING_ENABLED: "true" }),
   );
   const payload = await response.json();
 
-  assert.equal(response.status, 201);
+  assert.equal(response.status, 201, JSON.stringify(payload));
   assert.equal(payload.series.id, seriesId);
   assert.equal(payload.bookings.length, 1);
   assert.equal(payload.bookings[0].recurring_series_id, seriesId);
   assert.equal(payload.bookings[0].stops[0].label, "Stop, Cincinnati");
   assert.equal(payload.bookings[0].passenger_name, "Passenger Example");
   assert.equal(payload.bookings[0].payment_method, "cash_app");
-  assert.equal(calls.length, 5);
+  assert.equal(payload.bookings[0].requestedDriverName, "Taylor");
+  assert.equal(payload.bookings[0].isOwnRequest, true);
+  assert.equal(calls.filter(({ url }) => url.pathname === "/rest/v1/rpc/create_recurring_bookings_with_dispatch").length, 1);
+  assert.equal(calls.some(({ url }) => url.pathname === "/rest/v1/rpc/set_booking_payment_method"), false);
 });
 
 test("passengers can cancel a recurring series through the authorized RPC", async (t) => {
@@ -1286,62 +1594,60 @@ test("route quotes reject canonical addresses outside Ohio, Kentucky, and Indian
   assert.equal(quoteWrites, 0);
 });
 
-test("booking creation saves a required arrival payment method with the ride request", async (t) => {
+test("booking creation atomically saves payment method and requested-driver dispatch", async (t) => {
   const bookingId = "22222222-2222-4222-8222-222222222222";
   const quoteId = "33333333-3333-4333-8333-333333333333";
   const idempotencyKey = "44444444-4444-4444-8444-444444444444";
+  const requestedDriverId = "66666666-6666-4666-8666-666666666666";
   installFetchMock(t, async (input, init = {}) => {
     const url = new URL(input);
     const method = (init.method || "GET").toUpperCase();
     const headers = new Headers(init.headers);
-    if (url.href === `${SUPABASE_URL}/auth/v1/user`) {
-      return jsonResponse({ id: USER_ID, email: "passenger@example.test" });
-    }
-    if (url.origin === SUPABASE_URL && url.pathname === "/rest/v1/profiles") {
-      return jsonResponse([{ id: USER_ID, role: "passenger" }]);
-    }
-    if (url.origin === SUPABASE_URL && url.pathname === "/rest/v1/rpc/create_booking_from_quote") {
+    if (url.href === `${SUPABASE_URL}/auth/v1/user`) return jsonResponse({ id: USER_ID, email: "passenger@example.test" });
+    if (url.origin === SUPABASE_URL && url.pathname === "/rest/v1/profiles") return jsonResponse([{ id: USER_ID, role: "passenger" }]);
+    if (url.origin === SUPABASE_URL && url.pathname === "/rest/v1/rpc/create_booking_with_dispatch") {
       assert.equal(method, "POST");
       assert.equal(headers.get("authorization"), `Bearer ${USER_TOKEN}`);
       assert.deepEqual(JSON.parse(init.body), {
         p_quote_id: quoteId,
         p_idempotency_key: idempotencyKey,
-      });
-      return jsonResponse({ id: bookingId, status: "pending" });
-    }
-    if (url.origin === SUPABASE_URL && url.pathname === "/rest/v1/rpc/set_booking_payment_method") {
-      assert.deepEqual(JSON.parse(init.body), {
-        p_booking_ids: [bookingId],
         p_payment_method: "venmo",
+        p_requested_driver_id: requestedDriverId,
       });
-      return jsonResponse({ bookings: [{
-        id: bookingId,
-        status: "pending",
-        payment_method: "venmo",
-        payment_status: "due_on_arrival",
-      }] });
+      return jsonResponse({ booking: {
+        id: bookingId, passenger_id: USER_ID, status: "pending", payment_method: "venmo",
+        payment_status: "due_on_arrival", dispatch_status: "waiting",
+      } });
     }
     if (url.origin === SUPABASE_URL && url.pathname === "/rest/v1/booking_contacts") {
       assert.equal(headers.get("authorization"), `Bearer ${USER_TOKEN}`);
       return jsonResponse([{ booking_id: bookingId, passenger_name: "Passenger Example", passenger_phone: "+1 555 0100" }]);
     }
+    if (url.origin === SUPABASE_URL && url.pathname === "/rest/v1/rpc/get_booking_dispatch_metadata") {
+      return jsonResponse({ metadata: [{
+        bookingId, requestedDriverName: "Taylor", driverName: null, dispatchEvents: [],
+      }] });
+    }
     assert.fail(`Unexpected mocked request: ${method} ${url.href}`);
-  });
+  }, { handleDispatchMetadata: true });
 
   const response = await worker.fetch(
     apiRequest("/api/bookings", {
       method: "POST",
       headers: { authorization: `Bearer ${USER_TOKEN}` },
-      body: { quoteId, idempotencyKey, paymentMethod: "venmo" },
+      body: { quoteId, idempotencyKey, paymentMethod: "venmo", requestedDriverId },
     }),
     makeEnv({ BOOKING_ENABLED: "true" }),
   );
   const payload = await response.json();
 
-  assert.equal(response.status, 201);
+  assert.equal(response.status, 201, JSON.stringify(payload));
   assert.equal(payload.booking.id, bookingId);
   assert.equal(payload.booking.passenger_phone, "+1 555 0100");
   assert.equal(payload.booking.payment_method, "venmo");
+  assert.equal(payload.booking.isOwnRequest, true);
+  assert.equal(payload.booking.requestedDriverName, "Taylor");
+  assert.equal(Object.hasOwn(payload.booking, "passenger_id"), false);
 });
 
 test("an authenticated driver can record arrival payment through the owned booking RPC", async (t) => {
@@ -1437,14 +1743,18 @@ test("pending card cancellation retries release for every stored payment attempt
     if (url.origin === SUPABASE_URL && url.pathname === "/rest/v1/rpc/cancel_booking") {
       return jsonResponse({ id: bookingId, status: "cancelled", payment_method: "card", payment_status: "cancelled" });
     }
-    if (url.origin === SUPABASE_URL && url.pathname === "/rest/v1/rpc/prepare_booking_payment_release") {
+    if (url.origin === SUPABASE_URL && url.pathname === "/rest/v1/rpc/claim_pending_booking_payment_releases") {
       assert.equal(headers.get("apikey"), SUPABASE_SECRET_KEY);
       return jsonResponse({
-        release_required: true,
-        payments: [
-          { payment_attempt_id: oldAttemptId, checkout_session_id: null, payment_intent_id: oldPaymentIntentId },
-          { payment_attempt_id: currentAttemptId, checkout_session_id: checkoutSessionId, payment_intent_id: null },
-        ],
+        releases: [{
+          id: "99999999-9999-4999-8999-999999999999",
+          bookingId,
+          claimToken: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+          payments: [
+            { paymentAttemptId: oldAttemptId, checkoutSessionId: null, paymentIntentId: oldPaymentIntentId },
+            { paymentAttemptId: currentAttemptId, checkoutSessionId, paymentIntentId: null },
+          ],
+        }],
       });
     }
     if (url.origin === "https://api.stripe.com" && url.pathname === `/v1/checkout/sessions/${checkoutSessionId}`) {
@@ -1488,6 +1798,14 @@ test("pending card cancellation retries release for every stored payment attempt
     if (url.origin === SUPABASE_URL && url.pathname === "/rest/v1/booking_contacts") {
       return jsonResponse([]);
     }
+    if (url.origin === SUPABASE_URL && url.pathname === "/rest/v1/rpc/complete_booking_payment_release") {
+      assert.equal(headers.get("apikey"), SUPABASE_SECRET_KEY);
+      assert.deepEqual(JSON.parse(init.body), {
+        p_release_id: "99999999-9999-4999-8999-999999999999",
+        p_claim_token: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+      });
+      return jsonResponse({ recorded: true });
+    }
     assert.fail(`Unexpected mocked request: ${method} ${url.href}`);
   });
 
@@ -1506,6 +1824,56 @@ test("pending card cancellation retries release for every stored payment attempt
   assert.equal(payload.booking.status, "cancelled");
 });
 
+test("a temporary Stripe release failure leaves a durable retry request", async (t) => {
+  const bookingId = "22222222-2222-4222-8222-222222222222";
+  const releaseId = "99999999-9999-4999-8999-999999999999";
+  const claimToken = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+  let retryCalls = 0;
+  let completedCalls = 0;
+  installFetchMock(t, async (input, init = {}) => {
+    const url = new URL(input);
+    const headers = new Headers(init.headers);
+    if (url.href === `${SUPABASE_URL}/auth/v1/user`) return jsonResponse({ id: USER_ID, email: "passenger@example.test" });
+    if (url.origin === SUPABASE_URL && url.pathname === "/rest/v1/profiles") return jsonResponse([{ id: USER_ID, role: "passenger" }]);
+    if (url.origin === SUPABASE_URL && url.pathname === "/rest/v1/rpc/cancel_booking") {
+      return jsonResponse({ id: bookingId, status: "cancelled", payment_method: "card", payment_status: "cancelled" });
+    }
+    if (url.origin === SUPABASE_URL && url.pathname === "/rest/v1/rpc/claim_pending_booking_payment_releases") {
+      assert.equal(headers.get("apikey"), SUPABASE_SECRET_KEY);
+      return jsonResponse({ releases: [{
+        id: releaseId,
+        bookingId,
+        claimToken,
+        payments: [{ paymentAttemptId: "77777777-7777-4777-8777-777777777777", checkoutSessionId: null, paymentIntentId: "pi_retry001" }],
+      }] });
+    }
+    if (url.origin === "https://api.stripe.com" && url.pathname === "/v1/payment_intents/pi_retry001") {
+      return jsonResponse({ error: { message: "temporary outage" } }, 503);
+    }
+    if (url.origin === SUPABASE_URL && url.pathname === "/rest/v1/rpc/retry_booking_payment_release") {
+      retryCalls += 1;
+      assert.deepEqual(JSON.parse(init.body), { p_release_id: releaseId, p_claim_token: claimToken });
+      return jsonResponse({ recorded: true });
+    }
+    if (url.origin === SUPABASE_URL && url.pathname === "/rest/v1/rpc/complete_booking_payment_release") {
+      completedCalls += 1;
+      return jsonResponse({ recorded: true });
+    }
+    if (url.origin === SUPABASE_URL && url.pathname === "/rest/v1/booking_contacts") return jsonResponse([]);
+    assert.fail(`Unexpected request: ${url.href}`);
+  });
+
+  const response = await worker.fetch(apiRequest(`/api/bookings/${bookingId}/cancel`, {
+    method: "POST", headers: { authorization: `Bearer ${USER_TOKEN}` }, body: {},
+  }), makeEnv({ STRIPE_PAYMENTS_ENABLED: "true", STRIPE_SECRET_KEY, STRIPE_WEBHOOK_SECRET }));
+  const payload = await response.json();
+
+  assert.equal(response.status, 200);
+  assert.equal(payload.booking.status, "cancelled");
+  assert.equal(retryCalls, 1);
+  assert.equal(completedCalls, 0);
+});
+
 test("passenger ride history returns saved payment status without reading private attempts", async (t) => {
   const firstBookingId = "22222222-2222-4222-8222-222222222222";
   const secondBookingId = "33333333-3333-4333-8333-333333333333";
@@ -1517,6 +1885,9 @@ test("passenger ride history returns saved payment status without reading privat
     }
     if (url.origin === SUPABASE_URL && url.pathname === "/rest/v1/profiles") {
       return jsonResponse([{ id: USER_ID, role: "passenger" }]);
+    }
+    if (url.origin === SUPABASE_URL && url.pathname === "/rest/v1/rpc/claim_pending_booking_payment_releases") {
+      return jsonResponse({ releases: [] });
     }
     if (url.origin === SUPABASE_URL && url.pathname === "/rest/v1/bookings") {
       assert.match(url.searchParams.get("select"), /payment_status/);
@@ -1542,6 +1913,45 @@ test("passenger ride history returns saved payment status without reading privat
     { id: firstBookingId, status: "paid" },
     { id: secondBookingId, status: "due_on_arrival" },
   ]);
+});
+
+test("driver ride history marks its own customer requests without exposing profile ids", async (t) => {
+  const ownBookingId = "22222222-2222-4222-8222-222222222222";
+  const queueBookingId = "33333333-3333-4333-8333-333333333333";
+  const otherPassengerId = "44444444-4444-4444-8444-444444444444";
+  installFetchMock(t, async (input) => {
+    const url = new URL(input);
+    if (url.href === `${SUPABASE_URL}/auth/v1/user`) {
+      return jsonResponse({ id: USER_ID, email: "driver@example.test" });
+    }
+    if (url.origin === SUPABASE_URL && url.pathname === "/rest/v1/profiles") {
+      return jsonResponse([{ id: USER_ID, role: "driver" }]);
+    }
+    if (url.origin === SUPABASE_URL && url.pathname === "/rest/v1/bookings") {
+      assert.ok(url.searchParams.get("select").split(",").includes("passenger_id"));
+      return jsonResponse([
+        { id: ownBookingId, passenger_id: USER_ID, status: "pending" },
+        { id: queueBookingId, passenger_id: otherPassengerId, status: "pending" },
+      ]);
+    }
+    if (url.origin === SUPABASE_URL && url.pathname === "/rest/v1/booking_contacts") {
+      return jsonResponse([]);
+    }
+    assert.fail(`Unexpected mocked request: ${url.href}`);
+  });
+
+  const response = await worker.fetch(
+    apiRequest("/api/bookings?limit=50", { headers: { authorization: `Bearer ${USER_TOKEN}` } }),
+    makeEnv(),
+  );
+  const payload = await response.json();
+
+  assert.equal(response.status, 200);
+  assert.deepEqual(payload.bookings.map(({ id, isOwnRequest }) => ({ id, isOwnRequest })), [
+    { id: ownBookingId, isOwnRequest: true },
+    { id: queueBookingId, isOwnRequest: false },
+  ]);
+  assert.equal(payload.bookings.some((booking) => Object.hasOwn(booking, "passenger_id")), false);
 });
 
 test("ride history works before the payment migration and does not query payment attempts", async (t) => {
@@ -2410,4 +2820,432 @@ test("Stripe webhook rejects forged signatures before contacting Supabase", asyn
   assert.equal(response.status, 400);
   assert.equal(payload.error.code, "invalid_stripe_signature");
   assert.equal(upstreamCalls, 0);
+});
+
+test("live ride, tracking, earnings, and support endpoints fail closed by default", async (t) => {
+  let upstreamCalls = 0;
+  installFetchMock(t, async () => {
+    upstreamCalls += 1;
+    throw new Error("Disabled live ride features must not reach an upstream service.");
+  });
+  const requests = [
+    [apiRequest("/api/bookings/22222222-2222-4222-8222-222222222222/lifecycle", { method: "POST", body: { status: "driver_en_route" } }), "ride_lifecycle_not_enabled"],
+    [apiRequest("/api/bookings/22222222-2222-4222-8222-222222222222/location", { method: "PUT", body: { latitude: 39, longitude: -84, recordedAt: new Date().toISOString() } }), "driver_tracking_not_enabled"],
+    [apiRequest("/api/bookings/22222222-2222-4222-8222-222222222222/location", { method: "DELETE" }), "driver_tracking_not_enabled"],
+    [apiRequest("/api/bookings/22222222-2222-4222-8222-222222222222/tracking"), "driver_tracking_not_enabled"],
+    [apiRequest("/api/driver/earnings"), "earnings_not_enabled"],
+    [apiRequest("/api/support"), "support_not_enabled"],
+    [apiRequest("/api/support", { method: "POST", body: { category: "account", message: "Help" } }), "support_not_enabled"],
+    [apiRequest("/api/bookings/22222222-2222-4222-8222-222222222222/support"), "support_not_enabled"],
+  ];
+
+  for (const [request, expectedCode] of requests) {
+    const response = await worker.fetch(request, makeEnv());
+    const payload = await response.json();
+    assert.equal(response.status, 503);
+    assert.equal(payload.error.code, expectedCode);
+  }
+  assert.equal(upstreamCalls, 0);
+});
+
+test("lifecycle rejects an invalid database transition and keeps the caller token", async (t) => {
+  const bookingId = "22222222-2222-4222-8222-222222222222";
+  const calls = [];
+  installFetchMock(t, async (input, init = {}) => {
+    const url = new URL(input);
+    const headers = new Headers(init.headers);
+    calls.push({ url, headers, body: init.body });
+    if (url.href === `${SUPABASE_URL}/auth/v1/user`) return jsonResponse({ id: USER_ID, email: "driver@example.test" });
+    if (url.origin === SUPABASE_URL && url.pathname === "/rest/v1/profiles") return jsonResponse([{ id: USER_ID, role: "driver" }]);
+    if (url.origin === SUPABASE_URL && url.pathname === "/rest/v1/rpc/update_booking_lifecycle") {
+      assert.equal(headers.get("authorization"), `Bearer ${USER_TOKEN}`);
+      assert.deepEqual(JSON.parse(init.body), { p_booking_id: bookingId, p_status: "completed" });
+      return jsonResponse({ code: "P0001", message: "Invalid lifecycle transition" }, 400);
+    }
+    assert.fail(`Unexpected request: ${url.href}`);
+  });
+
+  const response = await worker.fetch(
+    apiRequest(`/api/bookings/${bookingId}/lifecycle`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${USER_TOKEN}` },
+      body: { status: "completed" },
+    }),
+    makeEnv({ RIDE_LIFECYCLE_ENABLED: "true" }),
+  );
+  const payload = await response.json();
+
+  assert.equal(response.status, 409);
+  assert.equal(payload.error.code, "invalid_lifecycle_transition");
+  assert.deepEqual(calls.map(({ url }) => url.pathname), [
+    "/auth/v1/user", "/rest/v1/profiles", "/rest/v1/rpc/update_booking_lifecycle",
+  ]);
+});
+
+test("the Worker flag cannot bypass a database-side lifecycle gate", async (t) => {
+  const bookingId = "22222222-2222-4222-8222-222222222222";
+  let lifecycleCalls = 0;
+  installFetchMock(t, async (input) => {
+    const url = new URL(input);
+    if (url.href === `${SUPABASE_URL}/auth/v1/user`) return jsonResponse({ id: USER_ID, email: "driver@example.test" });
+    if (url.origin === SUPABASE_URL && url.pathname === "/rest/v1/profiles") return jsonResponse([{ id: USER_ID, role: "driver" }]);
+    if (url.origin === SUPABASE_URL && url.pathname === "/rest/v1/rpc/update_booking_lifecycle") {
+      lifecycleCalls += 1;
+      return jsonResponse({ code: "P0001", message: "Feature is disabled" }, 400);
+    }
+    assert.fail(`Unexpected request: ${url.href}`);
+  });
+
+  const response = await worker.fetch(
+    apiRequest(`/api/bookings/${bookingId}/lifecycle`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${USER_TOKEN}` },
+      body: { status: "driver_en_route" },
+    }),
+    makeEnv({ RIDE_LIFECYCLE_ENABLED: "true" }),
+  );
+  const payload = await response.json();
+
+  assert.equal(response.status, 503);
+  assert.equal(payload.error.code, "feature_gate_closed");
+  assert.equal(lifecycleCalls, 1);
+});
+
+test("driver overlap conflicts from the booking RPC become a 409", async (t) => {
+  const bookingId = "22222222-2222-4222-8222-222222222222";
+  installFetchMock(t, async (input) => {
+    const url = new URL(input);
+    if (url.href === `${SUPABASE_URL}/auth/v1/user`) return jsonResponse({ id: USER_ID, email: "driver@example.test" });
+    if (url.origin === SUPABASE_URL && url.pathname === "/rest/v1/profiles") return jsonResponse([{ id: USER_ID, role: "driver" }]);
+    if (url.origin === SUPABASE_URL && url.pathname === "/rest/v1/rpc/respond_to_booking") {
+      return jsonResponse({ code: "P0001", message: "Driver has an overlapping active ride" }, 400);
+    }
+    assert.fail(`Unexpected request: ${url.href}`);
+  });
+
+  const response = await worker.fetch(
+    apiRequest("/api/driver-response", {
+      method: "POST",
+      headers: { authorization: `Bearer ${USER_TOKEN}` },
+      body: { bookingId, decision: "accept" },
+    }),
+    makeEnv({ BOOKING_ENABLED: "true" }),
+  );
+  const payload = await response.json();
+
+  assert.equal(response.status, 409);
+  assert.equal(payload.error.code, "driver_overlap");
+});
+
+test("driver location rejects stale points before the location RPC", async (t) => {
+  const bookingId = "22222222-2222-4222-8222-222222222222";
+  let locationCalls = 0;
+  installFetchMock(t, async (input) => {
+    const url = new URL(input);
+    if (url.href === `${SUPABASE_URL}/auth/v1/user`) return jsonResponse({ id: USER_ID, email: "driver@example.test" });
+    if (url.origin === SUPABASE_URL && url.pathname === "/rest/v1/profiles") return jsonResponse([{ id: USER_ID, role: "driver" }]);
+    if (url.origin === SUPABASE_URL && url.pathname === "/rest/v1/rpc/update_booking_location") locationCalls += 1;
+    assert.fail(`Unexpected request: ${url.href}`);
+  });
+
+  const response = await worker.fetch(
+    apiRequest(`/api/bookings/${bookingId}/location`, {
+      method: "PUT",
+      headers: { authorization: `Bearer ${USER_TOKEN}` },
+      body: { latitude: 39.1, longitude: -84.5, recordedAt: new Date(Date.now() - 31_000).toISOString() },
+    }),
+    makeEnv({ DRIVER_TRACKING_ENABLED: "true" }),
+  );
+  const payload = await response.json();
+
+  assert.equal(response.status, 400);
+  assert.equal(payload.error.code, "stale_location");
+  assert.equal(locationCalls, 0);
+});
+
+test("passengers cannot write driver locations and tracking RPC denial is not exposed", async (t) => {
+  let locationWrites = 0;
+  let trackingCalls = 0;
+  installFetchMock(t, async (input) => {
+    const url = new URL(input);
+    if (url.href === `${SUPABASE_URL}/auth/v1/user`) return jsonResponse({ id: USER_ID, email: "passenger@example.test" });
+    if (url.origin === SUPABASE_URL && url.pathname === "/rest/v1/profiles") return jsonResponse([{ id: USER_ID, role: "passenger" }]);
+    if (url.origin === SUPABASE_URL && url.pathname === "/rest/v1/rpc/update_booking_location") locationWrites += 1;
+    if (url.origin === SUPABASE_URL && url.pathname === "/rest/v1/rpc/get_booking_tracking") {
+      trackingCalls += 1;
+      return jsonResponse({ code: "42501", message: "Ride request not found" }, 400);
+    }
+    assert.fail(`Unexpected request: ${url.href}`);
+  });
+
+  const locationResponse = await worker.fetch(
+    apiRequest("/api/bookings/22222222-2222-4222-8222-222222222222/location", {
+      method: "PUT",
+      headers: { authorization: `Bearer ${USER_TOKEN}` },
+      body: { latitude: 39.1, longitude: -84.5, recordedAt: new Date().toISOString() },
+    }),
+    makeEnv({ DRIVER_TRACKING_ENABLED: "true" }),
+  );
+  assert.equal(locationResponse.status, 403);
+  assert.equal((await locationResponse.json()).error.code, "driver_required");
+
+  const trackingResponse = await worker.fetch(
+    apiRequest("/api/bookings/22222222-2222-4222-8222-222222222222/tracking", {
+      headers: { authorization: `Bearer ${USER_TOKEN}` },
+    }),
+    makeEnv({ DRIVER_TRACKING_ENABLED: "true" }),
+  );
+  assert.equal(trackingResponse.status, 404);
+  assert.equal((await trackingResponse.json()).error.code, "not_found");
+  assert.equal(locationWrites, 0);
+  assert.equal(trackingCalls, 1);
+});
+
+test("driver location can be explicitly cleared through the assigned-ride RPC", async (t) => {
+  const bookingId = "22222222-2222-4222-8222-222222222222";
+  const calls = [];
+  installFetchMock(t, async (input, init = {}) => {
+    const url = new URL(input);
+    calls.push({ url, init, headers: new Headers(init.headers) });
+    if (url.href === `${SUPABASE_URL}/auth/v1/user`) return jsonResponse({ id: USER_ID, email: "driver@example.test" });
+    if (url.origin === SUPABASE_URL && url.pathname === "/rest/v1/profiles") return jsonResponse([{ id: USER_ID, role: "driver" }]);
+    if (url.origin === SUPABASE_URL && url.pathname === "/rest/v1/rpc/clear_booking_location") {
+      assert.deepEqual(JSON.parse(init.body), { p_booking_id: bookingId });
+      return jsonResponse({ location: null });
+    }
+    assert.fail(`Unexpected request: ${url.href}`);
+  });
+
+  const response = await worker.fetch(
+    apiRequest(`/api/bookings/${bookingId}/location`, {
+      method: "DELETE",
+      headers: { authorization: `Bearer ${USER_TOKEN}` },
+    }),
+    makeEnv({ DRIVER_TRACKING_ENABLED: "true" }),
+  );
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), { location: null });
+  assert.equal(calls.at(-1).headers.get("authorization"), `Bearer ${USER_TOKEN}`);
+});
+
+test("passengers and unassigned drivers cannot clear another ride's location", async (t) => {
+  const bookingId = "22222222-2222-4222-8222-222222222222";
+  let clearCalls = 0;
+  let profileLookups = 0;
+  installFetchMock(t, async (input) => {
+    const url = new URL(input);
+    if (url.href === `${SUPABASE_URL}/auth/v1/user`) return jsonResponse({ id: USER_ID, email: "test@example.test" });
+    if (url.origin === SUPABASE_URL && url.pathname === "/rest/v1/profiles") {
+      profileLookups += 1;
+      return jsonResponse([{ id: USER_ID, role: profileLookups === 1 ? "passenger" : "driver" }]);
+    }
+    if (url.origin === SUPABASE_URL && url.pathname === "/rest/v1/rpc/clear_booking_location") {
+      clearCalls += 1;
+      return jsonResponse({ code: "42501", message: "Assigned ride not found" }, 400);
+    }
+    assert.fail(`Unexpected request: ${url.href}`);
+  });
+
+  const passengerResponse = await worker.fetch(
+    apiRequest(`/api/bookings/${bookingId}/location`, {
+      method: "DELETE",
+      headers: { authorization: `Bearer ${USER_TOKEN}` },
+    }),
+    makeEnv({ DRIVER_TRACKING_ENABLED: "true" }),
+  );
+  assert.equal(passengerResponse.status, 403);
+  assert.equal((await passengerResponse.json()).error.code, "driver_required");
+  assert.equal(clearCalls, 0);
+
+  const otherDriverResponse = await worker.fetch(
+    apiRequest(`/api/bookings/${bookingId}/location`, {
+      method: "DELETE",
+      headers: { authorization: `Bearer ${USER_TOKEN}` },
+    }),
+    makeEnv({ DRIVER_TRACKING_ENABLED: "true" }),
+  );
+  assert.equal(otherDriverResponse.status, 404);
+  assert.equal((await otherDriverResponse.json()).error.code, "not_found");
+  assert.equal(clearCalls, 1);
+});
+
+test("support tickets and completed fare summaries stay scoped to the caller", async (t) => {
+  const supportId = "88888888-8888-4888-8888-888888888888";
+  const calls = [];
+  installFetchMock(t, async (input, init = {}) => {
+    const url = new URL(input);
+    const headers = new Headers(init.headers);
+    calls.push({ url, headers, body: init.body });
+    if (url.href === `${SUPABASE_URL}/auth/v1/user`) return jsonResponse({ id: USER_ID, email: "passenger@example.test" });
+    if (url.origin === SUPABASE_URL && url.pathname === "/rest/v1/profiles") return jsonResponse([{ id: USER_ID, role: "passenger" }]);
+    if (url.origin === SUPABASE_URL && url.pathname === "/rest/v1/rpc/create_booking_support_ticket") {
+      assert.equal(headers.get("authorization"), `Bearer ${USER_TOKEN}`);
+      assert.deepEqual(JSON.parse(init.body), { p_booking_id: null, p_category: "account", p_message: "Please help" });
+      return jsonResponse({ id: supportId, bookingId: null, category: "account", message: "Please help", status: "new", createdAt: "2026-12-07T12:00:00.000Z" });
+    }
+    if (url.origin === SUPABASE_URL && url.pathname === "/rest/v1/rpc/list_booking_support_tickets") {
+      assert.equal(headers.get("authorization"), `Bearer ${USER_TOKEN}`);
+      assert.deepEqual(JSON.parse(init.body), { p_booking_id: null });
+      return jsonResponse({ tickets: [{ id: supportId, bookingId: null, category: "account", message: "Please help", status: "new", createdAt: "2026-12-07T12:00:00.000Z" }] });
+    }
+    assert.fail(`Unexpected request: ${url.href}`);
+  });
+
+  const createResponse = await worker.fetch(
+    apiRequest("/api/support", {
+      method: "POST",
+      headers: { authorization: `Bearer ${USER_TOKEN}` },
+      body: { category: "account", message: "  Please help  " },
+    }),
+    makeEnv({ SUPPORT_TICKETS_ENABLED: "true" }),
+  );
+  assert.equal(createResponse.status, 201);
+  assert.equal((await createResponse.json()).ticket.id, supportId);
+
+  const listResponse = await worker.fetch(
+    apiRequest("/api/support", { headers: { authorization: `Bearer ${USER_TOKEN}` } }),
+    makeEnv({ SUPPORT_TICKETS_ENABLED: "true" }),
+  );
+  assert.equal(listResponse.status, 200);
+  assert.equal((await listResponse.json()).tickets[0].bookingId, null);
+  assert.equal(calls.length, 4);
+});
+
+test("driver earnings identify gross provisional fares and payment state", async (t) => {
+  const bookingId = "22222222-2222-4222-8222-222222222222";
+  installFetchMock(t, async (input, init = {}) => {
+    const url = new URL(input);
+    const headers = new Headers(init.headers);
+    if (url.href === `${SUPABASE_URL}/auth/v1/user`) return jsonResponse({ id: USER_ID, email: "driver@example.test" });
+    if (url.origin === SUPABASE_URL && url.pathname === "/rest/v1/profiles") return jsonResponse([{ id: USER_ID, role: "driver" }]);
+    if (url.origin === SUPABASE_URL && url.pathname === "/rest/v1/rpc/get_driver_earnings") {
+      assert.equal(headers.get("authorization"), `Bearer ${USER_TOKEN}`);
+      return jsonResponse({
+        summary: {
+          currency: "USD",
+          completedRideCount: 1,
+          grossCompletedFareCents: 2_800,
+          provisional: true,
+          description: "Gross completed provisional fares; not net earnings or a payout.",
+        },
+        activity: [{
+          bookingId,
+          completedAt: "2026-12-07T12:00:00.000Z",
+          pickupLabel: "Pickup, Cincinnati",
+          destinationLabel: "Destination, Cincinnati",
+          grossFareCents: 2_800,
+          currency: "USD",
+          paymentStatus: "received",
+          provisional: true,
+        }],
+      });
+    }
+    assert.fail(`Unexpected request: ${url.href}`);
+  });
+
+  const response = await worker.fetch(
+    apiRequest("/api/driver/earnings", { headers: { authorization: `Bearer ${USER_TOKEN}` } }),
+    makeEnv({ DRIVER_EARNINGS_ENABLED: "true" }),
+  );
+  const payload = await response.json();
+
+  assert.equal(response.status, 200);
+  assert.equal(payload.summary.grossCompletedFareCents, 2_800);
+  assert.match(payload.summary.description, /not net earnings or a payout/);
+  assert.equal(payload.activity[0].paymentStatus, "received");
+  assert.equal(payload.activity[0].provisional, true);
+});
+
+test("live ride migration declares database gates, overlap, location clearing, and row policies", async () => {
+  const sql = await readFile(new URL("../supabase/migrations/20261207084744_steadlane_live_rides.sql", import.meta.url), "utf8");
+  const workerSource = await readFile(new URL("../src/worker.js", import.meta.url), "utf8");
+  assert.deepEqual([...sql.matchAll(/^(begin|commit);$/gm)].map(([statement]) => statement), ["begin;", "commit;"]);
+  assert.match(sql, /booking_enabled boolean not null default false/);
+  assert.match(sql, /payments_enabled boolean not null default false/);
+  assert.match(sql, /when 'payments' then flags\.payments_enabled/);
+  assert.match(sql, /lifecycle_enabled boolean not null default false/);
+  assert.match(sql, /tracking_enabled boolean not null default false/);
+  assert.match(sql, /earnings_enabled boolean not null default false/);
+  assert.match(sql, /support_enabled boolean not null default false/);
+  assert.match(sql, /create trigger bookings_gate_new_rows[\s\S]+?guard_booking_feature_gate/);
+  assert.match(sql, /create trigger driver_responses_gate_insert[\s\S]+?guard_driver_response_feature_gate/);
+  assert.match(sql, /pg_advisory_xact_lock[\s\S]+?assigned\.pickup_at < new\.pickup_at \+ pg_catalog\.make_interval/);
+  assert.match(sql, /p_recorded_at < v_now - interval '30 seconds'/);
+  assert.match(sql, /received_at > v_now - interval '5 seconds'/);
+  assert.match(sql, /select location\.\* into v_existing[\s\S]+?for update;\s+v_now := pg_catalog\.clock_timestamp\(\);\s+if p_recorded_at < v_now - interval '30 seconds'/);
+  assert.match(sql, /delete from public\.booking_live_locations as location\s+where location\.booking_id = p_booking_id\s+and location\.recorded_at < pg_catalog\.clock_timestamp\(\) - interval '30 seconds'/);
+  assert.doesNotMatch(sql, /grant select on table public\.booking_live_locations to authenticated/);
+  assert.match(sql, /create extension if not exists pg_cron with schema pg_catalog/);
+  assert.match(sql, /steadlane-expired-live-location-cleanup[\s\S]+?interval '30 seconds'/);
+  assert.match(sql, /alter function public\.set_booking_payment_method\(uuid\[\], text\) set schema private/);
+  assert.match(sql, /alter function public\.prepare_booking_checkout\(uuid\) set schema private/);
+  assert.match(sql, /public\.set_booking_payment_method[\s\S]+?require_live_ride_feature\('payments'\)[\s\S]+?private\.set_booking_payment_method/);
+  assert.match(sql, /public\.prepare_booking_checkout[\s\S]+?require_live_ride_feature\('payments'\)[\s\S]+?private\.prepare_booking_checkout/);
+  assert.match(sql, /create or replace function public\.record_booking_eta[\s\S]+?require_live_ride_feature\('tracking'\)/);
+  assert.match(sql, /new\.status in \('completed', 'cancelled'\)[\s\S]+?delete from public\.booking_live_locations/);
+  assert.match(sql, /create policy booking_live_locations_select_participants[\s\S]+?booking\.passenger_id[\s\S]+?booking\.assigned_driver_id/);
+  assert.match(sql, /create policy booking_activity_select_participants[\s\S]+?booking\.passenger_id[\s\S]+?booking\.assigned_driver_id/);
+  assert.match(sql, /create policy booking_support_tickets_select_reporter[\s\S]+?auth\.uid\(\)\) = user_id/);
+  assert.match(sql, /where support_ticket\.user_id = v_user_id/);
+  assert.match(sql, /create or replace function public\.get_driver_earnings\(\)[\s\S]+?v_role <> 'driver'[\s\S]+?booking\.assigned_driver_id = v_user_id[\s\S]+?booking\.status = 'completed'/);
+  assert.match(sql, /create table private\.booking_dispatch_candidates/);
+  assert.match(sql, /create unique index booking_dispatch_one_offered_candidate_idx[\s\S]+?where state = 'offered'/);
+  assert.match(sql, /private\.driver_available_for_booking\(p_booking_id, v_candidate\.driver_id\)/);
+  assert.match(sql, /assigned\.pickup_at < booking\.pickup_at \+ pg_catalog\.make_interval\(secs => booking\.duration_seconds\)/);
+  assert.match(sql, /create or replace function public\.create_booking_with_dispatch/);
+  assert.match(sql, /create or replace function public\.create_recurring_bookings_with_dispatch[\s\S]+?p_requested_driver_id uuid default null/);
+  assert.match(sql, /revoke execute on function public\.create_booking_from_quote\(uuid, uuid\) from authenticated/);
+  assert.match(sql, /revoke execute on function public\.create_recurring_bookings_from_quote[\s\S]+?from authenticated/);
+  assert.match(sql, /create table private\.booking_payment_releases/);
+  assert.match(sql, /create trigger bookings_queue_card_release[\s\S]+?queue_booking_card_release/);
+  assert.match(sql, /schedule_version = private\.pricing_rate_schedule\.schedule_version \+ 1/);
+  assert.match(sql, /create or replace function public\.get_my_pricing_admin\(\)/);
+  assert.match(sql, /'dispatch_updated'[\s\S]+?v_booking\.cancellation_reason/);
+  const trackingStart = sql.lastIndexOf("create or replace function public.get_booking_tracking");
+  const trackingEnd = sql.indexOf("$function$;", trackingStart);
+  assert.doesNotMatch(sql.slice(trackingStart, trackingEnd), /profile\.full_name/);
+  assert.match(sql, /profile\.driver_directory_visible[\s\S]+?profile\.driver_directory_display_name is not null/);
+  assert.match(workerSource, /create_booking_with_dispatch/);
+  assert.match(workerSource, /create_recurring_bookings_with_dispatch/);
+  assert.match(workerSource, /claim_pending_booking_payment_releases/);
+  assert.match(workerSource, /retry_booking_payment_release/);
+  assert.match(workerSource, /\/api\/customer\/drivers/);
+  assert.match(workerSource, /\/api\/customer\/favorites/);
+  assert.match(workerSource, /\/api\/driver\/directory-profile/);
+  assert.match(workerSource, /\/api\/admin\/rates/);
+
+  const customerRpcOwnershipChecks = new Map([
+    ["public.create_booking_from_quote", /quote\.passenger_id = v_user_id/],
+    ["public.create_recurring_bookings_from_quote", /quote\.passenger_id = v_user_id/],
+    ["public.cancel_booking", /booking\.passenger_id = v_user_id/],
+    ["public.cancel_recurring_booking_series", /series\.passenger_id = v_user_id/],
+    ["private.set_booking_payment_method", /booking\.passenger_id = v_user_id/],
+    ["private.prepare_booking_checkout", /booking\.passenger_id = v_user_id/],
+  ]);
+  for (const [functionName, ownershipCheck] of customerRpcOwnershipChecks) {
+    const functionStart = sql.lastIndexOf(`create or replace function ${functionName}`);
+    assert.notEqual(functionStart, -1, `${functionName} is redefined in the pending migration`);
+    const functionEnd = sql.indexOf("$function$;", functionStart);
+    assert.notEqual(functionEnd, -1, `${functionName} has a complete function body`);
+    const definition = sql.slice(functionStart, functionEnd);
+    assert.match(definition, /v_role not in \('passenger', 'driver'\)/);
+    assert.match(definition, /auth\.uid\(\)/);
+    assert.match(definition, ownershipCheck);
+  }
+  assert.match(sql, /guard_driver_response_feature_gate[\s\S]+?new\.decision = 'accept'[\s\S]+?booking\.passenger_id = new\.driver_id/);
+});
+
+test("stale card offers remain visible for decline while acceptance checks payment readiness", async () => {
+  const sql = await readFile(new URL("../supabase/migrations/20261207084744_steadlane_live_rides.sql", import.meta.url), "utf8");
+  const visibility = sql.match(/create or replace function public\.is_current_booking_dispatch_candidate[\s\S]*?\$function\$;/)?.[0];
+  const response = sql.match(/create or replace function public\.respond_to_booking[\s\S]*?\$function\$;/)?.[0];
+
+  assert.ok(visibility, "the current-offer visibility function is present");
+  assert.ok(response, "the driver response function is present");
+  assert.match(visibility, /candidate\.state = 'offered'/);
+  assert.match(visibility, /booking\.status = 'pending'/);
+  assert.doesNotMatch(visibility, /payment_(?:status|authorized_at)/);
+  assert.match(response, /if p_decision = 'accept'\s+and \([\s\S]*?payment_authorized_at/);
+  assert.match(response, /message = 'Payment is not ready for driver acceptance'/);
+  assert.match(response, /else\s+update private\.booking_dispatch_candidates\s+set state = 'declined'/);
 });

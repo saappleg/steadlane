@@ -1,3 +1,12 @@
+const BOOKING_STATUSES = new Set([
+  "pending", "assigned", "accepted", "driver_en_route", "arrived", "in_progress", "completed", "cancelled",
+]);
+const PAYMENT_STATUSES = new Set([
+  "method_required", "authorization_pending", "authorized", "capture_pending", "capture_failed",
+  "authorization_failed", "authorization_expired", "due_on_arrival", "received", "paid",
+  "partially_refunded", "refunded", "reconciliation_required", "cancelled",
+]);
+
 function apiError(payload, status) {
   const message = payload?.error?.message || payload?.message || payload?.error;
   if (typeof message === "string" && message.length <= 300) return new Error(message);
@@ -29,6 +38,7 @@ function normalizeProfile(profile) {
     fullName: profile.full_name ?? profile.fullName ?? null,
     phone: profile.phone ?? null,
     createdAt: profile.created_at ?? profile.createdAt ?? null,
+    pricingAdmin: profile.pricingAdmin === true || profile.pricing_admin === true,
   };
 }
 
@@ -63,6 +73,16 @@ function normalizeBooking(row) {
 
   return {
     id: row.id,
+    isOwnRequest: row.isOwnRequest === true,
+    requestedDriverName: typeof row.requestedDriverName === "string" ? row.requestedDriverName : null,
+    driverName: typeof row.driverName === "string" ? row.driverName : null,
+    dispatchStatus: ["waiting", "fallback", "cancelled_no_drivers"].includes(row.dispatchStatus)
+      ? row.dispatchStatus
+      : null,
+    dispatchMessage: typeof row.dispatchMessage === "string" && row.dispatchMessage.length <= 300
+      ? row.dispatchMessage
+      : null,
+    cancellationReason: typeof row.cancellationReason === "string" ? row.cancellationReason : null,
     pickupLabel: row.pickup_label ?? row.pickupLabel ?? "",
     destinationLabel: row.destination_label ?? row.destinationLabel ?? "",
     pickupAt: row.pickup_at ?? row.pickupAt ?? null,
@@ -88,11 +108,216 @@ function normalizeBooking(row) {
     paymentAuthorizedAt: row.payment_authorized_at ?? row.paymentAuthorizedAt ?? null,
     paymentReceivedAt: row.payment_received_at ?? row.paymentReceivedAt ?? null,
     paymentReceivedBy: row.payment_received_by ?? row.paymentReceivedBy ?? null,
+    driverEnRouteAt: row.driver_en_route_at ?? row.driverEnRouteAt ?? null,
+    arrivedAt: row.arrived_at ?? row.arrivedAt ?? null,
+    inProgressAt: row.in_progress_at ?? row.inProgressAt ?? null,
+    completedAt: row.completed_at ?? row.completedAt ?? null,
     driverId: row.assigned_driver_id ?? row.driver_id ?? row.driverId ?? null,
     createdAt: row.created_at ?? row.createdAt ?? null,
     passengerName: row.passenger_name ?? row.passengerName ?? null,
     passengerPhone: row.passenger_phone ?? row.passengerPhone ?? null,
     routeGeometry: row.route_geometry ?? row.routeGeometry ?? null,
+  };
+}
+
+function isUuid(value) {
+  return typeof value === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value);
+}
+
+function normalizeCustomerDrivers(payload) {
+  const drivers = payload?.drivers;
+  if (!Array.isArray(drivers) || drivers.length > 100) return null;
+  const normalized = drivers.map((driver) => {
+    if (
+      !driver || typeof driver !== "object" || Array.isArray(driver) || !isUuid(driver.id) ||
+      typeof driver.displayName !== "string" || driver.displayName.length < 2 || driver.displayName.length > 120 ||
+      !(driver.available === true || driver.available === false || driver.available === null) ||
+      typeof driver.isFavorite !== "boolean" ||
+      !(driver.favoritePosition === null || (
+        Number.isInteger(driver.favoritePosition) && driver.favoritePosition >= 1 && driver.favoritePosition <= 20
+      )) ||
+      (driver.isFavorite !== (driver.favoritePosition !== null))
+    ) return null;
+    return {
+      id: driver.id,
+      displayName: driver.displayName,
+      available: driver.available,
+      isFavorite: driver.isFavorite,
+      favoritePosition: driver.favoritePosition,
+    };
+  });
+  if (normalized.some((driver) => driver === null)) return null;
+  return normalized;
+}
+
+function normalizeFavoriteDriverIds(payload) {
+  const driverIds = payload?.driverIds;
+  if (
+    !Array.isArray(driverIds) || driverIds.length > 20 ||
+    driverIds.some((id) => !isUuid(id)) || new Set(driverIds).size !== driverIds.length
+  ) return null;
+  return [...driverIds];
+}
+
+function validateFavoriteDriverIds(driverIds) {
+  if (
+    !Array.isArray(driverIds) || driverIds.length > 20 ||
+    driverIds.some((id) => !isUuid(id)) || new Set(driverIds).size !== driverIds.length
+  ) throw new TypeError("Choose up to 20 unique driver profiles.");
+}
+
+function normalizeDirectoryProfile(payload) {
+  const profile = payload?.profile;
+  if (
+    !profile || typeof profile !== "object" || Array.isArray(profile) ||
+    typeof profile.visible !== "boolean" ||
+    !(typeof profile.displayName === "string" || (!profile.visible && profile.displayName == null)) ||
+    profile.displayName?.length > 120 ||
+    (profile.visible && profile.displayName.trim().length < 2)
+  ) return null;
+  return { visible: profile.visible, displayName: profile.displayName || "" };
+}
+
+function normalizeRatesResponse(payload) {
+  const rates = payload?.rates;
+  if (
+    payload?.currency !== "USD" || payload?.provisional !== true ||
+    !rates || ![rates.baseFare, rates.perMile, rates.perMinute, rates.minimumFare, rates.bookingFee].every(Number.isFinite) ||
+    !(rates.stopFeePerStop === null || Number.isFinite(rates.stopFeePerStop))
+  ) return null;
+  return {
+    currency: "USD",
+    provisional: true,
+    rates: {
+      baseFare: rates.baseFare,
+      perMile: rates.perMile,
+      perMinute: rates.perMinute,
+      minimumFare: rates.minimumFare,
+      bookingFee: rates.bookingFee,
+      stopFeePerStop: rates.stopFeePerStop,
+    },
+  };
+}
+
+function validCoordinate(latitude, longitude) {
+  return Number.isFinite(latitude) && Number.isFinite(longitude) &&
+    latitude >= -90 && latitude <= 90 && longitude >= -180 && longitude <= 180;
+}
+
+function normalizeLiveLocation(location) {
+  if (
+    !location || typeof location !== "object" || Array.isArray(location) ||
+    !validCoordinate(location.latitude, location.longitude) ||
+    typeof location.recordedAt !== "string" || !Number.isFinite(Date.parse(location.recordedAt))
+  ) return null;
+  return {
+    latitude: location.latitude,
+    longitude: location.longitude,
+    recordedAt: location.recordedAt,
+  };
+}
+
+function normalizeTracking(tracking) {
+  if (
+    !tracking || typeof tracking !== "object" || Array.isArray(tracking) ||
+    !isUuid(tracking.bookingId) || !BOOKING_STATUSES.has(tracking.status) ||
+    typeof tracking.pickupAt !== "string" || !Number.isFinite(Date.parse(tracking.pickupAt)) ||
+    !(tracking.driverName === null || (typeof tracking.driverName === "string" && tracking.driverName.length <= 120)) ||
+    !(tracking.location === null || normalizeLiveLocation(tracking.location)) ||
+    !(tracking.distanceMeters === null || (Number.isFinite(tracking.distanceMeters) && tracking.distanceMeters > 0)) ||
+    !(tracking.etaSeconds === null || (Number.isInteger(tracking.etaSeconds) && tracking.etaSeconds > 0)) ||
+    !(tracking.etaUpdatedAt === null || (typeof tracking.etaUpdatedAt === "string" && Number.isFinite(Date.parse(tracking.etaUpdatedAt)))) ||
+    !Array.isArray(tracking.activity) || tracking.activity.length > 50
+  ) return null;
+  const activity = tracking.activity.map((entry) => {
+    const validStatusEvent = entry?.type === "status_changed" && BOOKING_STATUSES.has(entry.status);
+    const validDispatchEvent = entry?.type === "dispatch_updated" &&
+      typeof entry.message === "string" && entry.message.length > 0 && entry.message.length <= 300;
+    if (
+      !entry || typeof entry !== "object" || Array.isArray(entry) ||
+      !isUuid(entry.id) || (!validStatusEvent && !validDispatchEvent) ||
+      typeof entry.createdAt !== "string" || !Number.isFinite(Date.parse(entry.createdAt))
+    ) return null;
+    return {
+      id: entry.id,
+      type: entry.type,
+      status: validStatusEvent ? entry.status : null,
+      message: validDispatchEvent ? entry.message : null,
+      createdAt: entry.createdAt,
+    };
+  });
+  if (activity.some((entry) => entry === null)) return null;
+  return {
+    bookingId: tracking.bookingId,
+    status: tracking.status,
+    pickupAt: tracking.pickupAt,
+    driverName: tracking.driverName,
+    location: tracking.location === null ? null : normalizeLiveLocation(tracking.location),
+    distanceMeters: tracking.distanceMeters,
+    etaSeconds: tracking.etaSeconds,
+    etaUpdatedAt: tracking.etaUpdatedAt,
+    activity,
+  };
+}
+
+function normalizeSupportTicket(ticket) {
+  if (
+    !ticket || typeof ticket !== "object" || Array.isArray(ticket) ||
+    !isUuid(ticket.id) || !(ticket.bookingId === null || isUuid(ticket.bookingId)) ||
+    !["safety", "ride", "payment", "account", "other"].includes(ticket.category) ||
+    typeof ticket.message !== "string" || ticket.message.length < 1 || ticket.message.length > 2000 ||
+    !["new", "in_review", "resolved"].includes(ticket.status) ||
+    typeof ticket.createdAt !== "string" || !Number.isFinite(Date.parse(ticket.createdAt))
+  ) return null;
+  return {
+    id: ticket.id,
+    bookingId: ticket.bookingId,
+    category: ticket.category,
+    message: ticket.message,
+    status: ticket.status,
+    createdAt: ticket.createdAt,
+  };
+}
+
+function normalizeDriverEarnings(payload) {
+  const summary = payload?.summary;
+  if (
+    !summary || summary.currency !== "USD" ||
+    !Number.isSafeInteger(summary.completedRideCount) || summary.completedRideCount < 0 ||
+    !Number.isSafeInteger(summary.grossCompletedFareCents) || summary.grossCompletedFareCents < 0 ||
+    summary.provisional !== true ||
+    summary.description !== "Gross completed provisional fares; not net earnings or a payout." ||
+    !Array.isArray(payload.activity) || payload.activity.length > 100
+  ) return null;
+  const activity = payload.activity.map((entry) => {
+    if (
+      !entry || typeof entry !== "object" || Array.isArray(entry) || !isUuid(entry.bookingId) ||
+      typeof entry.completedAt !== "string" || !Number.isFinite(Date.parse(entry.completedAt)) ||
+      typeof entry.pickupLabel !== "string" || typeof entry.destinationLabel !== "string" ||
+      !Number.isSafeInteger(entry.grossFareCents) || entry.grossFareCents < 0 || entry.currency !== "USD" ||
+      !PAYMENT_STATUSES.has(entry.paymentStatus) || entry.provisional !== true
+    ) return null;
+    return {
+      bookingId: entry.bookingId,
+      completedAt: entry.completedAt,
+      pickupLabel: entry.pickupLabel,
+      destinationLabel: entry.destinationLabel,
+      grossFareCents: entry.grossFareCents,
+      currency: entry.currency,
+      paymentStatus: entry.paymentStatus,
+      provisional: true,
+    };
+  });
+  if (activity.some((entry) => entry === null)) return null;
+  return {
+    summary: {
+      currency: summary.currency,
+      completedRideCount: summary.completedRideCount,
+      grossCompletedFareCents: summary.grossCompletedFareCents,
+      provisional: true,
+      description: summary.description,
+    },
+    activity,
   };
 }
 
@@ -196,12 +421,85 @@ export function createBookingApi(authClient) {
       return payload?.quote ?? null;
     },
 
-    async createBooking({ quoteId, idempotencyKey, paymentMethod }) {
+    async createBooking({ quoteId, idempotencyKey, paymentMethod, requestedDriverId = null }) {
+      if (requestedDriverId !== null && !isUuid(requestedDriverId)) {
+        throw new TypeError("Choose a valid preferred driver.");
+      }
+      const body = { quoteId, idempotencyKey, paymentMethod };
+      if (requestedDriverId !== null) body.requestedDriverId = requestedDriverId;
       const payload = await request("/api/bookings", {
         method: "POST",
-        body: { quoteId, idempotencyKey, paymentMethod },
+        body,
       });
       return { booking: normalizeBooking(payload?.booking) };
+    },
+
+    async listCustomerDrivers({ pickupAt, signal } = {}) {
+      if (
+        typeof pickupAt !== "string" ||
+        !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?(?:Z|[+-]\d{2}:\d{2})$/.test(pickupAt) ||
+        !Number.isFinite(Date.parse(pickupAt)) || Date.parse(pickupAt) <= Date.now()
+      ) {
+        throw new TypeError("Choose a valid pickup time before loading driver preferences.");
+      }
+      const params = new URLSearchParams({ pickupAt });
+      const payload = await request(`/api/customer/drivers?${params}`, { signal });
+      const drivers = normalizeCustomerDrivers(payload);
+      if (!drivers) throw new Error("The driver directory returned an invalid response.");
+      return { drivers };
+    },
+
+    async getCustomerFavorites() {
+      const payload = await request("/api/customer/favorites");
+      const driverIds = normalizeFavoriteDriverIds(payload);
+      if (!driverIds) throw new Error("Your favorite drivers could not be read.");
+      return { driverIds };
+    },
+
+    async updateCustomerFavorites({ driverIds } = {}) {
+      validateFavoriteDriverIds(driverIds);
+      const payload = await request("/api/customer/favorites", {
+        method: "PUT",
+        body: { driverIds },
+      });
+      const savedDriverIds = normalizeFavoriteDriverIds(payload);
+      if (!savedDriverIds) throw new Error("Your favorite drivers could not be saved.");
+      return { driverIds: savedDriverIds };
+    },
+
+    async getDriverDirectoryProfile() {
+      const payload = await request("/api/driver/directory-profile");
+      const profile = normalizeDirectoryProfile(payload);
+      if (!profile) throw new Error("The directory profile returned an invalid response.");
+      return { profile };
+    },
+
+    async updateDriverDirectoryProfile({ visible, displayName } = {}) {
+      if (typeof visible !== "boolean" || typeof displayName !== "string" || displayName.length > 120 || (visible && displayName.trim().length < 2)) {
+        throw new TypeError("Enter a display name between 2 and 120 characters to opt in.");
+      }
+      const payload = await request("/api/driver/directory-profile", {
+        method: "PATCH",
+        body: { visible, displayName: displayName.trim() },
+      });
+      const profile = normalizeDirectoryProfile(payload);
+      if (!profile) throw new Error("The directory profile returned an invalid response.");
+      return { profile };
+    },
+
+    async updateAdminRates({ rates } = {}) {
+      const required = ["baseFare", "perMile", "perMinute", "minimumFare", "bookingFee"];
+      if (
+        !rates || typeof rates !== "object" ||
+        required.some((key) => !Number.isFinite(rates[key])) ||
+        !(rates.stopFeePerStop === null || Number.isFinite(rates.stopFeePerStop))
+      ) {
+        throw new TypeError("Enter a complete provisional USD rate schedule.");
+      }
+      const payload = await request("/api/admin/rates", { method: "PATCH", body: { rates } });
+      const normalized = normalizeRatesResponse(payload);
+      if (!normalized) throw new Error("The pricing service returned an invalid rate schedule.");
+      return normalized;
     },
 
     async listBookings() {
@@ -237,6 +535,73 @@ export function createBookingApi(authClient) {
       return { booking: normalizeBooking(payload?.booking) };
     },
 
+    async updateBookingLifecycle({ bookingId, status }) {
+      const payload = await request(`/api/bookings/${encodeURIComponent(bookingId)}/lifecycle`, {
+        method: "POST",
+        body: { status },
+      });
+      return { booking: normalizeBooking(payload?.booking) };
+    },
+
+    async updateDriverLocation({ bookingId, latitude, longitude, recordedAt }) {
+      const payload = await request(`/api/bookings/${encodeURIComponent(bookingId)}/location`, {
+        method: "PUT",
+        body: { latitude, longitude, recordedAt },
+      });
+      const location = normalizeLiveLocation(payload?.location);
+      if (!location) throw new Error("The tracking service returned an invalid location.");
+      return { location };
+    },
+
+    async clearDriverLocation({ bookingId }) {
+      const payload = await request(`/api/bookings/${encodeURIComponent(bookingId)}/location`, {
+        method: "DELETE",
+      });
+      if (payload?.location !== null) throw new Error("The tracking service did not confirm location removal.");
+      return { location: null };
+    },
+
+    async getBookingTracking({ bookingId }) {
+      const payload = await request(`/api/bookings/${encodeURIComponent(bookingId)}/tracking`);
+      const tracking = normalizeTracking(payload?.tracking);
+      if (!tracking) throw new Error("The tracking service returned an invalid ride update.");
+      return { tracking };
+    },
+
+    async getDriverEarnings() {
+      const payload = await request("/api/driver/earnings");
+      const earnings = normalizeDriverEarnings(payload);
+      if (!earnings) throw new Error("The earnings service returned an invalid summary.");
+      return earnings;
+    },
+
+    async listSupportTickets({ bookingId } = {}) {
+      const path = bookingId
+        ? `/api/bookings/${encodeURIComponent(bookingId)}/support`
+        : "/api/support";
+      const payload = await request(path);
+      const tickets = Array.isArray(payload?.tickets) && payload.tickets.length <= 50
+        ? payload.tickets.map(normalizeSupportTicket)
+        : null;
+      if (!tickets || tickets.some((ticket) => ticket === null)) {
+        throw new Error("The support service returned invalid ticket history.");
+      }
+      return { tickets };
+    },
+
+    async createSupportTicket({ bookingId, category, message }) {
+      const path = bookingId
+        ? `/api/bookings/${encodeURIComponent(bookingId)}/support`
+        : "/api/support";
+      const payload = await request(path, {
+        method: "POST",
+        body: { category, message },
+      });
+      const ticket = normalizeSupportTicket(payload?.ticket);
+      if (!ticket) throw new Error("The support service returned an invalid ticket.");
+      return { ticket };
+    },
+
     async markPaymentReceived({ bookingId }) {
       const payload = await request(`/api/bookings/${encodeURIComponent(bookingId)}/payment-received`, {
         method: "POST",
@@ -258,10 +623,15 @@ export function createBookingApi(authClient) {
       return normalizeAvailability(payload?.availability);
     },
 
-    async createRecurringBooking({ quoteId, idempotencyKey, weekdays, startDate, endDate, pickupTime, paymentMethod }) {
+    async createRecurringBooking({ quoteId, idempotencyKey, weekdays, startDate, endDate, pickupTime, paymentMethod, requestedDriverId = null }) {
+      if (requestedDriverId !== null && !isUuid(requestedDriverId)) {
+        throw new TypeError("Choose a valid preferred driver.");
+      }
+      const body = { quoteId, idempotencyKey, weekdays, startDate, endDate, pickupTime, paymentMethod };
+      if (requestedDriverId !== null) body.requestedDriverId = requestedDriverId;
       const payload = await request("/api/recurring-bookings", {
         method: "POST",
-        body: { quoteId, idempotencyKey, weekdays, startDate, endDate, pickupTime, paymentMethod },
+        body,
       });
       const bookings = Array.isArray(payload?.bookings) ? payload.bookings : [];
       return {

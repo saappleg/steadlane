@@ -1,5 +1,5 @@
 import { createAuthClient } from "./auth.js";
-import { createBookingApi } from "./booking-api.js";
+import { createBookingApi } from "./booking-api.js?v=11";
 import { createRouteMap } from "./map.js";
 
 const $ = (selector) => document.querySelector(selector);
@@ -12,6 +12,9 @@ const driverView = $("#driver-view");
 const siteNav = $("#site-nav");
 const accountLabel = $("#account-label");
 const driverNavButton = $("#nav-driver");
+const customerModeButton = $("#nav-mode-customer");
+const driverModeButton = $("#nav-mode-driver");
+const portalModeButtons = [customerModeButton, driverModeButton];
 const passengerNavButtons = [$("#nav-booking"), $("#nav-history")];
 const authMessage = $("#auth-message");
 const offlineNotice = $("#offline-notice");
@@ -67,9 +70,19 @@ const checkoutReturnBookingId = checkoutReturnParams.get("checkout") === "return
   : null;
 const historyBookings = new Map();
 const checkoutConfirmationPending = new Set();
+const activeRideStatuses = new Set(["accepted", "assigned", "driver_en_route", "arrived", "in_progress"]);
+const driverLocationMinimumIntervalMs = 5_500;
+const nextRideStatuses = Object.freeze({
+  accepted: "driver_en_route",
+  assigned: "driver_en_route",
+  driver_en_route: "arrived",
+  arrived: "in_progress",
+  in_progress: "completed",
+});
 let authClient = null;
 let bookingApi = null;
 let routeMap = null;
+let trackingRouteMap = null;
 let currentQuote = null;
 let currentTrip = null;
 let currentBooking = null;
@@ -88,12 +101,49 @@ let driverAvailabilityLoaded = false;
 let isSavingAvailability = false;
 let isRequestingRecurring = false;
 let signedInRole = null;
+let activePortalMode = null;
+let activePassengerPanel = "booking";
+let sessionUserId = null;
 let authSetupError = "";
+let accountConfigurationUnavailable = false;
 let bookingRequestsEnabled = false;
 let stripePaymentsEnabled = false;
+let rideLifecycleEnabled = false;
+let driverTrackingEnabled = false;
+let driverEarningsEnabled = false;
+let supportTicketsEnabled = false;
 let currentRecurringSeries = null;
 let activeCheckoutBookingId = null;
 let checkoutReturnHandled = false;
+let selectedTrackingBookingId = null;
+let trackingRequestSequence = 0;
+let trackingBookingInFlight = null;
+let isLoadingDriverEarnings = false;
+let isSubmittingSupport = false;
+let driverLocationSession = null;
+let supportRequestSequence = 0;
+const cachedTrackingByBooking = new Map();
+const cachedSupportBySelection = new Map();
+let cachedDriverEarnings = null;
+let preferredDriverId = null;
+let customerDrivers = [];
+let customerFavoriteIds = [];
+let customerPreferenceRequestSequence = 0;
+let isSavingCustomerFavorites = false;
+let driverDirectoryLoaded = false;
+let isLoadingDriverDirectory = false;
+let isSavingDriverDirectory = false;
+let driverDirectoryRequestSequence = 0;
+let driverDistanceFix = null;
+let driverDistanceExpiryTimer = null;
+let currentDriverBookings = [];
+let hasDriverQueueBaseline = false;
+let previousPendingDriverOfferIds = new Set();
+let driverOfferDialogReturnFocus = null;
+let driverQueueRequestSequence = 0;
+let pricingAdmin = false;
+let isSavingOwnerRates = false;
+let currentRateSchedule = null;
 
 function text(selector, value) {
   const element = $(selector);
@@ -197,6 +247,9 @@ function setMinimumPickupTime() {
 }
 
 function showAuthView(message = "") {
+  signedInRole = null;
+  activePortalMode = null;
+  updatePortalModeControls();
   authView.hidden = false;
   passengerView.hidden = true;
   driverView.hidden = true;
@@ -208,8 +261,30 @@ function showAuthView(message = "") {
   setAuthMessage(authSetupError || message, authSetupError ? "error" : "info");
 }
 
+function isCustomerMode() {
+  return signedInRole === "passenger" ||
+    (signedInRole === "driver" && activePortalMode === "customer");
+}
+
+function updatePortalModeControls() {
+  const driverAccount = signedInRole === "driver";
+  for (const button of portalModeButtons) {
+    const selected = driverAccount && button.dataset.portalMode === activePortalMode;
+    button.hidden = !driverAccount;
+    button.classList.toggle("is-active", selected);
+    button.setAttribute("aria-pressed", String(selected));
+  }
+}
+
 function showPublicPlanner(message = "") {
+  if (driverLocationSession) void stopDriverLocationSharing({ clearRemote: true, message: "Location sharing stopped because you signed out." });
   signedInRole = null;
+  activePortalMode = null;
+  pricingAdmin = false;
+  hidden("#owner-rate-form", true);
+  clearDriverDistanceFix("Location has not been requested.");
+  activePassengerPanel = "booking";
+  updatePortalModeControls();
   authView.hidden = true;
   passengerView.hidden = false;
   driverView.hidden = true;
@@ -219,6 +294,7 @@ function showPublicPlanner(message = "") {
   signInButton.disabled = Boolean(authSetupError) || !authClient;
   signOutButton.hidden = true;
   appShell.dataset.authState = "signed-out";
+  hidden("#account-setup-notice", !accountConfigurationUnavailable);
   $("#nav-booking").hidden = false;
   $("#nav-booking").classList.add("is-active");
   $("#nav-booking").setAttribute("aria-pressed", "true");
@@ -239,6 +315,83 @@ function clearPassengerSessionState() {
   currentBooking = null;
   historyBookings.clear();
   checkoutConfirmationPending.clear();
+  cachedTrackingByBooking.clear();
+  cachedSupportBySelection.clear();
+  cachedDriverEarnings = null;
+  preferredDriverId = null;
+  customerDrivers = [];
+  customerFavoriteIds = [];
+  customerPreferenceRequestSequence += 1;
+  isSavingCustomerFavorites = false;
+  driverDirectoryLoaded = false;
+  isLoadingDriverDirectory = false;
+  isSavingDriverDirectory = false;
+  driverDirectoryRequestSequence += 1;
+  if (driverDistanceExpiryTimer !== null) window.clearTimeout(driverDistanceExpiryTimer);
+  driverDistanceExpiryTimer = null;
+  driverDistanceFix = null;
+  text("#driver-distance-status", "Location has not been requested.");
+  $("#driver-distance-button").disabled = false;
+  currentDriverBookings = [];
+  isLoadingDriverQueue = false;
+  driverQueueRequestSequence += 1;
+  hasDriverQueueBaseline = false;
+  previousPendingDriverOfferIds = new Set();
+  pricingAdmin = false;
+  isSavingOwnerRates = false;
+  driverOfferDialogReturnFocus = null;
+  if ($("#driver-offer-dialog")?.open) $("#driver-offer-dialog").close();
+  $("#customer-driver-list").replaceChildren();
+  $("#customer-favorites-list").replaceChildren();
+  $("#customer-driver-options").hidden = true;
+  $("#customer-driver-preferences").hidden = true;
+  $("#driver-directory-visible").checked = false;
+  $("#driver-directory-name").value = "";
+  $("#driver-directory-name").disabled = true;
+  $("#driver-directory-visible").disabled = true;
+  $("#driver-directory-save").disabled = true;
+  $("#driver-directory-form").removeAttribute("aria-busy");
+  $("#owner-rate-form").removeAttribute("aria-busy");
+  hidden("#owner-rate-form", true);
+  selectedTrackingBookingId = null;
+  trackingRequestSequence += 1;
+  supportRequestSequence += 1;
+  $("#history-list").replaceChildren();
+  $("#history-list").hidden = true;
+  $("#ride-activity-list").replaceChildren();
+  $("#ride-activity-list").hidden = true;
+  $("#support-history-list").replaceChildren();
+  $("#support-history-list").hidden = true;
+  $("#driver-list").replaceChildren();
+  $("#driver-list").hidden = true;
+  $("#driver-earnings-activity-list").replaceChildren();
+  $("#driver-earnings-activity-list").hidden = true;
+  $("#driver-earnings-summary").hidden = true;
+  $("#ride-tracking-content").hidden = true;
+  $("#ride-tracking-status").textContent = "";
+  $("#ride-tracking-route").textContent = "";
+  $("#ride-tracking-distance").textContent = "";
+  $("#ride-tracking-eta").textContent = "";
+  $("#ride-tracking-driver").textContent = "";
+  $("#driver-earnings-gross").textContent = "";
+  $("#driver-earnings-period").textContent = "";
+  $("#driver-earnings-completed-ride-count").textContent = "";
+  $("#support-form").reset();
+  for (const selector of [
+    "#history-loading", "#history-empty", "#history-error",
+    "#ride-tracking-loading", "#ride-tracking-empty", "#ride-tracking-disabled", "#ride-tracking-stale", "#ride-tracking-error",
+    "#ride-activity-loading", "#ride-activity-empty", "#ride-activity-stale", "#ride-activity-error",
+    "#support-history-selection-prompt", "#support-history-loading", "#support-history-empty", "#support-history-disabled", "#support-history-stale", "#support-history-error",
+    "#support-disabled", "#support-submit-loading", "#support-submit-error", "#support-submit-status",
+    "#driver-earnings-loading", "#driver-earnings-empty", "#driver-earnings-disabled", "#driver-earnings-stale", "#driver-earnings-error",
+    "#driver-earnings-activity-loading", "#driver-earnings-activity-empty", "#driver-earnings-activity-stale", "#driver-earnings-activity-error",
+    "#customer-drivers-loading", "#customer-drivers-empty", "#customer-drivers-error", "#customer-drivers-retry",
+    "#customer-favorites-empty", "#customer-favorites-error", "#customer-favorites-status",
+    "#driver-directory-loading", "#driver-directory-error", "#driver-directory-retry", "#driver-directory-save-error", "#driver-directory-status",
+    "#owner-rate-error", "#owner-rate-status", "#portal-mode-status",
+  ]) hidden(selector, true);
+  trackingRouteMap?.clearRoute();
+  trackingRouteMap?.clearDriverLocation();
   activeCheckoutBookingId = null;
   bookingStatus.hidden = true;
   bookingStatusMessage.textContent = "";
@@ -246,7 +399,8 @@ function clearPassengerSessionState() {
 }
 
 function showPassengerPanel(name) {
-  const panelName = name === "history" ? "history" : "booking";
+  const panelName = name === "history" || name === "support" ? name : "booking";
+  activePassengerPanel = panelName;
   for (const panel of $$("[data-passenger-panel]").filter((item) => item.closest("#passenger-view"))) {
     panel.hidden = panel.dataset.passengerPanel !== panelName;
   }
@@ -261,9 +415,15 @@ function showPassengerPanel(name) {
     button.setAttribute("aria-pressed", String(active));
   }
   if (panelName === "history") void loadHistory();
+  if (panelName === "support") {
+    void loadHistory({ quiet: true }).finally(() => loadSupportHistory());
+  }
 }
 
 function showDriverView() {
+  if (signedInRole !== "driver") return;
+  activePortalMode = "driver";
+  updatePortalModeControls();
   authView.hidden = true;
   passengerView.hidden = true;
   driverView.hidden = false;
@@ -275,8 +435,60 @@ function showDriverView() {
   driverNavButton.hidden = false;
   driverNavButton.classList.add("is-active");
   driverNavButton.setAttribute("aria-pressed", "true");
+  hidden("#portal-mode-status", true);
+  void loadDriverDirectoryProfile();
   void loadDriverQueue();
   void loadDriverAvailability();
+  void loadDriverEarnings();
+}
+
+function showCustomerView() {
+  if (signedInRole !== "passenger" && signedInRole !== "driver") return;
+  const hadLocationSession = Boolean(driverLocationSession);
+  if (hadLocationSession) {
+    hidden("#portal-mode-status", false);
+    text("#portal-mode-status", "Stopping location sharing on this page and clearing the last reported point…");
+    void stopDriverLocationSharing({
+      clearRemote: true,
+      message: "Location sharing stopped because you switched to Customer mode.",
+    }).then((cleared) => {
+      if (!isCustomerMode()) return;
+      text("#portal-mode-status", cleared
+        ? "Location sharing stopped and the last reported point was cleared."
+        : "Location sharing stopped on this page. The last reported point could not be cleared yet; return to Driver mode and reconnect to retry.");
+    });
+  }
+  clearDriverDistanceFix("Location has not been requested.");
+  if ($("#driver-offer-dialog")?.open) {
+    driverOfferDialogReturnFocus = null;
+    $("#driver-offer-dialog").close();
+  }
+  activePortalMode = "customer";
+  updatePortalModeControls();
+  authView.hidden = true;
+  passengerView.hidden = false;
+  driverView.hidden = true;
+  passengerNavButtons.forEach((button) => {
+    button.hidden = false;
+  });
+  driverNavButton.hidden = true;
+  driverNavButton.classList.remove("is-active");
+  driverNavButton.setAttribute("aria-pressed", "false");
+  $(".local-nav").hidden = false;
+  showPassengerPanel(activePassengerPanel);
+  void loadHistory({ quiet: true });
+  if (currentQuote && currentTrip) {
+    void loadCustomerDriverPreferences(currentTrip.pickupAt);
+  }
+  if (currentQuote && !currentQuote.id && selectedPlaces.pickup && selectedPlaces.destination) {
+    void requestRouteAndFare({ preventDefault() {} });
+  }
+}
+
+function switchPortalMode(mode) {
+  if (signedInRole !== "driver") return;
+  if (mode === "driver") showDriverView();
+  else showCustomerView();
 }
 
 function showRoleView(profile, email) {
@@ -292,32 +504,19 @@ function showRoleView(profile, email) {
   signInButton.hidden = true;
   signOutButton.hidden = false;
   appShell.dataset.authState = "signed-in";
+  signedInRole = role;
+  pricingAdmin = profile?.pricingAdmin === true;
+  hidden("#owner-rate-form", !pricingAdmin);
+  if (pricingAdmin && currentRateSchedule) renderPricingSchedule(currentRateSchedule);
 
   if (role === "driver") {
-    signedInRole = "driver";
-    passengerNavButtons.forEach((button) => {
-      button.hidden = true;
-      button.classList.remove("is-active");
-      button.setAttribute("aria-pressed", "false");
-    });
-    driverNavButton.hidden = false;
-    showDriverView();
     text("#driver-account-label", profile.fullName || email || "Driver account");
+    if (activePortalMode === "customer") showCustomerView();
+    else showDriverView();
     return;
   }
 
-  passengerView.hidden = false;
-  driverView.hidden = true;
-  signedInRole = "passenger";
-  driverNavButton.hidden = true;
-  $(".local-nav").hidden = false;
-  passengerNavButtons.forEach((button) => {
-    button.hidden = false;
-  });
-  showPassengerPanel("booking");
-  if (currentQuote && !currentQuote.id && selectedPlaces.pickup && selectedPlaces.destination) {
-    void requestRouteAndFare({ preventDefault() {} });
-  }
+  showCustomerView();
 }
 
 function setAuthFormBusy(form, isBusy) {
@@ -713,6 +912,7 @@ function invalidateRouteAndQuote(message) {
   currentQuote = null;
   currentTrip = null;
   currentRecurringSeries = null;
+  resetCustomerDriverPreferences();
   bookingIdempotencyKey = null;
   rideForm.removeAttribute("aria-busy");
   for (const button of rideForm.querySelectorAll("button")) button.disabled = !navigator.onLine;
@@ -783,7 +983,7 @@ function hasUnpricedStops(quote) {
 }
 
 function updateQuoteActions(quote) {
-  const signedInPassenger = signedInRole === "passenger";
+  const signedInPassenger = isCustomerMode();
   const canRequestRide = bookingRequestsEnabled;
   const recurring = $("#repeat-weekly-toggle").checked;
   const paymentMethod = updatePaymentMethodCopy();
@@ -1048,6 +1248,7 @@ async function requestRouteAndFare(event) {
   setRouteBusy(true);
   const sequence = ++quoteRequestSequence;
   currentTrip = trip;
+  resetCustomerDriverPreferences();
 
   try {
     const result = await bookingApi.createRouteQuote({
@@ -1063,6 +1264,7 @@ async function requestRouteAndFare(event) {
 
     currentQuote = quote;
     renderFare(quote);
+    if (isCustomerMode()) void loadCustomerDriverPreferences(trip.pickupAt);
     routeEmpty.hidden = true;
     routeResult.hidden = false;
     text("#route-distance", `${quote.route.distanceMiles.toFixed(1)} mi`);
@@ -1104,7 +1306,7 @@ async function requestRouteAndFare(event) {
 
 function bookingStatusCopy(status) {
   const normalized = String(status || "").toLowerCase();
-  if (normalized === "accepted") return "accepted";
+  if (["accepted", "assigned", "driver_en_route", "arrived", "in_progress", "completed"].includes(normalized)) return "accepted";
   if (normalized === "declined") return "declined";
   if (normalized === "cancelled" || normalized === "canceled") return "cancelled";
   return "requested";
@@ -1194,7 +1396,7 @@ function canStartCheckout(booking) {
   const paymentStatus = String(booking?.paymentStatus || "").toLowerCase();
   const bookingStatus = bookingStatusCopy(booking?.status);
   return stripePaymentsEnabled &&
-    signedInRole === "passenger" &&
+    isCustomerMode() &&
     booking?.paymentMethod === "card" &&
     ((bookingStatus === "requested" && ["authorization_pending", "authorization_failed", "authorization_expired"].includes(paymentStatus)) ||
       (bookingStatus === "accepted" && ["authorization_pending", "authorization_failed", "authorization_expired", "authorized", "capture_pending", "capture_failed"].includes(paymentStatus))) &&
@@ -1218,6 +1420,20 @@ function setCheckoutButton(button, booking, { opening = false } = {}) {
   button.disabled = opening || !navigator.onLine || activeCheckoutBookingId === booking?.id;
 }
 
+function customerDispatchCopy(booking) {
+  if (booking?.dispatchStatus === "cancelled_no_drivers") {
+    return "No eligible listed driver could take this ride. Your request was cancelled. Please check other rideshare apps for another ride.";
+  }
+  if (typeof booking?.dispatchMessage === "string" && booking.dispatchMessage.trim()) return booking.dispatchMessage;
+  if (booking?.dispatchStatus === "waiting") {
+    return "Steadlane is checking the first preferred or eligible listed driver for this request.";
+  }
+  if (booking?.dispatchStatus === "fallback") {
+    return "A driver declined or became unavailable. Steadlane is checking the next eligible listed driver.";
+  }
+  return "";
+}
+
 function renderBookingStatus(booking, { focus = false } = {}) {
   currentBooking = booking;
   const status = bookingStatusCopy(booking?.status);
@@ -1235,6 +1451,9 @@ function renderBookingStatus(booking, { focus = false } = {}) {
   text("#booking-requested-description", pendingCardAuthorization
     ? `${paymentMessage} The driver will see the request after the hold is in place.`
     : "Your request is waiting for a driver to accept.");
+  const dispatchCopy = customerDispatchCopy(booking);
+  hidden("#booking-dispatch-message", !dispatchCopy);
+  text("#booking-dispatch-message", dispatchCopy);
   text("#booking-accepted-payment-status", status === "accepted" ? paymentMessage : "");
   setCheckoutButton(payForRideButton, status === "accepted" ? booking : null, { opening: activeCheckoutBookingId === booking?.id });
   setCheckoutButton(payForPendingRideButton, status === "requested" ? booking : null, { opening: activeCheckoutBookingId === booking?.id });
@@ -1255,6 +1474,7 @@ function renderBookingStatus(booking, { focus = false } = {}) {
           : pendingCardAuthorization
             ? `Finish the card authorization before a driver can see the request. ${paymentMessage}`
             : `Your ride request is waiting for a driver. ${paymentMessage}`;
+  if (dispatchCopy) bookingStatusMessage.textContent = `${bookingStatusMessage.textContent} ${dispatchCopy}`;
   const phone = booking.passengerPhone;
   const driverDetails = $("#booking-driver-details");
   if (driverDetails && status === "accepted") {
@@ -1331,6 +1551,215 @@ async function startCheckout({ bookingId, button, feedback }) {
   }
 }
 
+function resetCustomerDriverPreferences() {
+  customerPreferenceRequestSequence += 1;
+  preferredDriverId = null;
+  customerDrivers = [];
+  customerFavoriteIds = [];
+  $("#customer-driver-list").replaceChildren();
+  $("#customer-favorites-list").replaceChildren();
+  $("#customer-driver-options").hidden = true;
+  hidden("#customer-driver-preferences", true);
+  hidden("#customer-drivers-loading", true);
+  hidden("#customer-drivers-empty", true);
+  hidden("#customer-drivers-error", true);
+  hidden("#customer-drivers-retry", true);
+  hidden("#customer-favorites-empty", true);
+  hidden("#customer-favorites-error", true);
+  hidden("#customer-favorites-status", true);
+}
+
+function customerDriverAvailabilityCopy(available) {
+  if (currentTrip?.recurrence) {
+    if (available === true) return "Available at the first pickup time. Each weekly ride is checked separately.";
+    if (available === false) return "Unavailable at the first pickup time. Other weekly dates are checked separately.";
+    return "Availability for the first pickup time is unconfirmed. Each weekly ride is checked separately.";
+  }
+  if (available === true) return "Available for this pickup time.";
+  if (available === false) return "Unavailable for this pickup time.";
+  return "Availability has not been confirmed for this pickup time.";
+}
+
+function updateCustomerDriverFavoriteMetadata() {
+  const positions = new Map(customerFavoriteIds.map((id, index) => [id, index + 1]));
+  customerDrivers = customerDrivers.map((driver) => ({
+    ...driver,
+    isFavorite: positions.has(driver.id),
+    favoritePosition: positions.get(driver.id) ?? null,
+  }));
+}
+
+function renderCustomerDriverPreferences() {
+  const list = $("#customer-driver-list");
+  const favoriteList = $("#customer-favorites-list");
+  const options = $("#customer-driver-options");
+  list.replaceChildren();
+  favoriteList.replaceChildren();
+  const noPreference = options.querySelector('input[name="requestedDriverId"][value=""]');
+  if (noPreference) noPreference.checked = !preferredDriverId;
+
+  for (const driver of customerDrivers) {
+    const item = document.createElement("li");
+    const label = document.createElement("label");
+    label.className = "customer-driver-option";
+    const radio = document.createElement("input");
+    radio.type = "radio";
+    radio.name = "requestedDriverId";
+    radio.value = driver.id;
+    radio.disabled = driver.available === false && !currentTrip?.recurrence;
+    radio.checked = preferredDriverId === driver.id;
+    const copy = document.createElement("span");
+    copy.className = "customer-driver-option__copy";
+    const name = document.createElement("span");
+    name.textContent = driver.displayName;
+    const availability = document.createElement("small");
+    availability.textContent = customerDriverAvailabilityCopy(driver.available);
+    copy.append(name, availability);
+    label.append(radio, copy);
+
+    const favoriteButton = document.createElement("button");
+    favoriteButton.type = "button";
+    favoriteButton.className = "button button--quiet";
+    favoriteButton.dataset.driverFavorite = driver.isFavorite ? "remove" : "add";
+    favoriteButton.dataset.driverId = driver.id;
+    favoriteButton.textContent = driver.isFavorite ? "Remove favorite" : "Add favorite";
+    favoriteButton.setAttribute("aria-label", `${driver.isFavorite ? "Remove" : "Add"} ${driver.displayName} ${driver.isFavorite ? "from" : "to"} favorites`);
+    favoriteButton.disabled = isSavingCustomerFavorites || !navigator.onLine || (!driver.isFavorite && customerFavoriteIds.length >= 20);
+    item.append(label, favoriteButton);
+    list.append(item);
+  }
+
+  options.hidden = customerDrivers.length === 0;
+  hidden("#customer-drivers-empty", customerDrivers.length > 0);
+  if (customerDrivers.length === 0) text("#customer-drivers-empty", currentTrip?.recurrence
+    ? "No drivers have opted into the directory for the first pickup time."
+    : "No drivers have opted into the directory for this pickup time.");
+
+  customerFavoriteIds.forEach((driverId, index) => {
+    const driver = customerDrivers.find((item) => item.id === driverId);
+    const item = document.createElement("li");
+    item.dataset.driverId = driverId;
+    const copy = document.createElement("span");
+    copy.className = "customer-favorite__copy";
+    const name = document.createElement("span");
+    name.textContent = driver?.displayName || "Profile not in current directory results";
+    copy.append(name);
+    if (!driver) {
+      const note = document.createElement("small");
+      note.textContent = "You can keep this favorite or remove it.";
+      copy.append(note);
+    }
+    const actions = document.createElement("div");
+    actions.className = "customer-favorite-actions";
+    for (const [action, labelText, disabled] of [
+      ["up", "Move up", index === 0],
+      ["down", "Move down", index === customerFavoriteIds.length - 1],
+      ["remove", "Remove", false],
+    ]) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "button button--quiet";
+      button.dataset.favoriteAction = action;
+      button.dataset.driverId = driverId;
+      button.textContent = labelText;
+      button.setAttribute("aria-label", action === "remove"
+        ? `Remove ${driver?.displayName || "this driver profile"} from favorites`
+        : `${labelText} ${driver?.displayName || "this driver profile"} in favorites`);
+      button.disabled = isSavingCustomerFavorites || !navigator.onLine || disabled;
+      actions.append(button);
+    }
+    item.append(copy, actions);
+    favoriteList.append(item);
+  });
+  hidden("#customer-favorites-empty", customerFavoriteIds.length > 0);
+}
+
+async function saveCustomerFavoriteIds(nextIds) {
+  if (!bookingApi || !isCustomerMode() || isSavingCustomerFavorites) return;
+  const sequence = sessionSequence;
+  const userId = sessionUserId;
+  isSavingCustomerFavorites = true;
+  hidden("#customer-favorites-error", true);
+  hidden("#customer-favorites-status", false);
+  text("#customer-favorites-status", "Saving favorites…");
+  renderCustomerDriverPreferences();
+  try {
+    const saved = await bookingApi.updateCustomerFavorites({ driverIds: nextIds });
+    if (sequence !== sessionSequence || userId !== sessionUserId) return;
+    customerFavoriteIds = saved.driverIds;
+    updateCustomerDriverFavoriteMetadata();
+    renderCustomerDriverPreferences();
+    text("#customer-favorites-status", "Favorites saved.");
+  } catch (error) {
+    if (sequence !== sessionSequence || userId !== sessionUserId) return;
+    hidden("#customer-favorites-error", false);
+    text("#customer-favorites-error", errorMessage(error, "We couldn’t save your favorites. Try again."));
+  } finally {
+    if (sequence === sessionSequence && userId === sessionUserId) {
+      isSavingCustomerFavorites = false;
+      renderCustomerDriverPreferences();
+    }
+  }
+}
+
+function changeCustomerFavorite(driverId, action) {
+  const index = customerFavoriteIds.indexOf(driverId);
+  if (action === "add") {
+    if (index >= 0) return;
+    if (customerFavoriteIds.length >= 20) {
+      hidden("#customer-favorites-error", false);
+      text("#customer-favorites-error", "You can save up to 20 favorite drivers.");
+      return;
+    }
+    void saveCustomerFavoriteIds([...customerFavoriteIds, driverId]);
+    return;
+  }
+  if (index < 0) return;
+  const next = [...customerFavoriteIds];
+  if (action === "remove") next.splice(index, 1);
+  else if (action === "up" && index > 0) [next[index - 1], next[index]] = [next[index], next[index - 1]];
+  else if (action === "down" && index < next.length - 1) [next[index], next[index + 1]] = [next[index + 1], next[index]];
+  void saveCustomerFavoriteIds(next);
+}
+
+async function loadCustomerDriverPreferences(pickupAt) {
+  if (!bookingApi || !isCustomerMode() || !currentQuote || !pickupAt) {
+    hidden("#customer-driver-preferences", true);
+    return;
+  }
+  const sequence = ++customerPreferenceRequestSequence;
+  hidden("#customer-driver-preferences", false);
+  hidden("#customer-drivers-loading", false);
+  hidden("#customer-drivers-empty", true);
+  hidden("#customer-drivers-error", true);
+  hidden("#customer-drivers-retry", true);
+  hidden("#customer-favorites-error", true);
+  hidden("#customer-favorites-status", true);
+  text(".customer-driver-preferences > .input-hint", currentTrip?.recurrence
+    ? "You can request a preferred driver for each date. Availability is shown for the first pickup time, and dispatch checks every ride separately."
+    : "You can request a preferred driver. The request is not a guarantee; dispatch depends on driver availability.");
+  $("#customer-driver-options").hidden = true;
+  try {
+    const [directory, favorites] = await Promise.all([
+      bookingApi.listCustomerDrivers({ pickupAt }),
+      bookingApi.getCustomerFavorites(),
+    ]);
+    if (sequence !== customerPreferenceRequestSequence || !isCustomerMode() || currentTrip?.pickupAt !== pickupAt) return;
+    customerDrivers = directory.drivers;
+    customerFavoriteIds = favorites.driverIds;
+    preferredDriverId = null;
+    updateCustomerDriverFavoriteMetadata();
+    renderCustomerDriverPreferences();
+  } catch (error) {
+    if (sequence !== customerPreferenceRequestSequence) return;
+    hidden("#customer-drivers-error", false);
+    text("#customer-drivers-error", errorMessage(error, "Driver preferences are unavailable. You can still request this ride without a preference."));
+    hidden("#customer-drivers-retry", false);
+  } finally {
+    if (sequence === customerPreferenceRequestSequence) hidden("#customer-drivers-loading", true);
+  }
+}
+
 function createIdempotencyKey() {
   if (typeof crypto.randomUUID === "function") return crypto.randomUUID();
   const bytes = new Uint8Array(16);
@@ -1342,8 +1771,12 @@ function createIdempotencyKey() {
 }
 
 async function requestRide() {
-  if (signedInRole !== "passenger") {
-    showAuthView("Sign in with a passenger account to request this ride.");
+  if (!isCustomerMode()) {
+    if (signedInRole === "driver") {
+      setFormError(rideFormError, "Switch to Customer mode before requesting a ride.");
+      return;
+    }
+    showAuthView("Sign in to request this ride.");
     showAuthTab("login");
     return;
   }
@@ -1366,6 +1799,14 @@ async function requestRide() {
     paymentMethodSelect.focus();
     return;
   }
+  if (preferredDriverId) {
+    const selectedDriver = customerDrivers.find((driver) => driver.id === preferredDriverId);
+    if (!selectedDriver || selectedDriver.available === false) {
+      setFormError(rideFormError, "Refresh the driver list or clear the preferred driver before requesting this ride.");
+      $("#customer-driver-options input[name='requestedDriverId']:not(:disabled)")?.focus();
+      return;
+    }
+  }
   if (!navigator.onLine || isRequestingBooking) return;
 
   isRequestingBooking = true;
@@ -1379,6 +1820,7 @@ async function requestRide() {
       quoteId: currentQuote.id,
       idempotencyKey: bookingIdempotencyKey,
       paymentMethod,
+      requestedDriverId: preferredDriverId,
     });
     const booking = result?.booking ?? result;
     if (!booking?.id) throw new Error("The ride request could not be confirmed. Please try again.");
@@ -1398,8 +1840,12 @@ async function requestRide() {
 }
 
 async function requestRecurringRides() {
-  if (signedInRole !== "passenger") {
-    showAuthView("Sign in with a passenger account to request weekly rides.");
+  if (!isCustomerMode()) {
+    if (signedInRole === "driver") {
+      setFormError(rideFormError, "Switch to Customer mode before requesting weekly rides.");
+      return;
+    }
+    showAuthView("Sign in to request weekly rides.");
     showAuthTab("login");
     return;
   }
@@ -1422,6 +1868,11 @@ async function requestRecurringRides() {
     paymentMethodSelect.focus();
     return;
   }
+  if (preferredDriverId && !customerDrivers.some((driver) => driver.id === preferredDriverId)) {
+    setFormError(rideFormError, "Refresh the driver list or clear the preferred driver before requesting weekly rides.");
+    $("#customer-driver-options input[name='requestedDriverId']:not(:disabled)")?.focus();
+    return;
+  }
   if (!navigator.onLine || isRequestingRecurring || !bookingApi) return;
 
   isRequestingRecurring = true;
@@ -1441,6 +1892,7 @@ async function requestRecurringRides() {
       endDate: plan.endDate,
       pickupTime: plan.pickupTime,
       paymentMethod,
+      requestedDriverId: preferredDriverId,
     });
     const bookings = Array.isArray(result?.bookings) ? result.bookings : [];
     if (!result?.series || bookings.length === 0) {
@@ -1497,10 +1949,19 @@ function normalizeBookings(result) {
   return [];
 }
 
+function hasPendingHistoryRide() {
+  return [...historyBookings.values()].some((booking) => String(booking.status || "").toLowerCase() === "pending");
+}
+
 function historyStatus(status) {
   const labels = {
     pending: "Waiting for a driver",
     accepted: "Accepted",
+    assigned: "Driver assigned",
+    driver_en_route: "Driver on the way",
+    arrived: "Driver has arrived",
+    in_progress: "Ride in progress",
+    completed: "Ride completed",
     declined: "Not accepted",
     cancelled: "Cancelled",
   };
@@ -1513,6 +1974,611 @@ function historyPaymentCopy(booking) {
   if (!method) return "Payment method unavailable";
   if (method === "card" && !stripePaymentsEnabled) return "Card authorization is not set up in this preview";
   return `${paymentMethodLabels[method] || "Payment"} · ${paymentStatusCopy(status, method, booking?.status)}`;
+}
+
+function lifecycleStatusLabel(status) {
+  const labels = {
+    pending: "Waiting for a driver",
+    assigned: "Driver assigned",
+    accepted: "Driver assigned",
+    driver_en_route: "Driver is on the way",
+    arrived: "Driver has arrived",
+    in_progress: "Ride in progress",
+    completed: "Ride completed",
+    cancelled: "Ride cancelled",
+    declined: "No driver accepted this ride",
+  };
+  return labels[String(status || "").toLowerCase()] || "Ride status unavailable";
+}
+
+function isActiveRide(booking) {
+  return activeRideStatuses.has(String(booking?.status || "").toLowerCase());
+}
+
+function formatTrackingDistance(value) {
+  if (!Number.isFinite(value) || value < 0) return "Waiting for the driver’s first location.";
+  const miles = value / 1609.344;
+  return miles < 0.1 ? "Less than 0.1 mi" : `${miles.toFixed(1)} mi`;
+}
+
+function formatTrackingEta(seconds) {
+  if (!Number.isFinite(seconds) || seconds < 0) return "Waiting for an updated arrival estimate.";
+  if (seconds < 30) return "Arriving now";
+  const minutes = Math.max(1, Math.ceil(seconds / 60));
+  const arrival = new Date(Date.now() + seconds * 1000);
+  const clock = new Intl.DateTimeFormat(undefined, {
+    hour: "numeric",
+    minute: "2-digit",
+  }).format(arrival);
+  return `About ${minutes} min · around ${clock}`;
+}
+
+function setTrackingState(state, message = "") {
+  for (const name of ["loading", "empty", "disabled", "stale", "error"]) {
+    hidden(`#ride-tracking-${name}`, name !== state);
+  }
+  if (message && state) text(`#ride-tracking-${state}`, message);
+}
+
+function renderRideActivity(items, bookingId) {
+  const list = $("#ride-activity-list");
+  const template = $("#ride-activity-item-template");
+  if (!list || !template) return;
+  list.replaceChildren();
+  const activity = Array.isArray(items) ? items : [];
+  const titles = {
+    pending: "Ride request sent",
+    assigned: "Driver assigned",
+    accepted: "Driver assigned",
+    driver_en_route: "Driver is on the way",
+    arrived: "Driver arrived",
+    in_progress: "Ride started",
+    completed: "Ride completed",
+    cancelled: "Ride cancelled",
+    declined: "Ride was not accepted",
+  };
+  const typeTitles = {
+    ride_requested: "Ride request sent",
+    driver_assigned: "Driver assigned",
+    status_changed: "Ride status updated",
+    dispatch_updated: "Dispatch update",
+    support_created: "Support request received",
+  };
+  for (const item of activity) {
+    if (!item || typeof item !== "object") continue;
+    const status = String(item.status || "").toLowerCase();
+    const type = String(item.type || "").toLowerCase();
+    const fragment = template.content.cloneNode(true);
+    const row = fragment.querySelector("li");
+    row.dataset.bookingId = bookingId;
+    fragment.querySelector("[data-ride-activity-title]").textContent =
+      typeTitles[type] || titles[status] || "Ride update";
+    fragment.querySelector("[data-ride-activity-description]").textContent =
+      type === "dispatch_updated" && typeof item.message === "string"
+        ? item.message
+        : status ? lifecycleStatusLabel(status) : "Your ride activity was updated.";
+    const time = fragment.querySelector("[data-ride-activity-time]");
+    const date = new Date(item.createdAt);
+    time.dateTime = Number.isFinite(date.getTime()) ? date.toISOString() : "";
+    time.textContent = Number.isFinite(date.getTime())
+      ? new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }).format(date)
+      : "Time unavailable";
+    list.append(fragment);
+  }
+  const hasActivity = list.childElementCount > 0;
+  list.hidden = !hasActivity;
+  hidden("#ride-activity-empty", hasActivity);
+  if (!hasActivity) text("#ride-activity-empty", "No ride updates yet.");
+  hidden("#ride-activity-error", true);
+  hidden("#ride-activity-loading", true);
+}
+
+function renderTrackingMap(booking, tracking) {
+  const mapLoading = $("#ride-tracking-map-loading");
+  const mapStatus = $("#ride-tracking-map-status");
+  if (!mapLoading || !mapStatus) return;
+  mapLoading.hidden = false;
+  mapStatus.hidden = true;
+  if (!trackingRouteMap) {
+    mapStatus.textContent = "Map unavailable. Ride status and estimated arrival are still shown above.";
+    mapStatus.hidden = false;
+    mapLoading.hidden = true;
+    return;
+  }
+  try {
+    let geometry = booking?.routeGeometry;
+    if (typeof geometry === "string") {
+      try {
+        geometry = JSON.parse(geometry);
+      } catch {
+        geometry = null;
+      }
+    }
+    if (!geometry || typeof geometry !== "object") {
+      trackingRouteMap.clearRoute();
+      mapStatus.textContent = "A route map is not available for this ride. Status and estimated arrival remain available.";
+      mapStatus.hidden = false;
+      return;
+    }
+    trackingRouteMap.setRoute({ geometry, stops: booking.stops });
+    const location = tracking?.location;
+    if (
+      location && Number.isFinite(location.latitude) && Number.isFinite(location.longitude) &&
+      location.latitude >= -90 && location.latitude <= 90 &&
+      location.longitude >= -180 && location.longitude <= 180
+    ) {
+      trackingRouteMap.setDriverLocation(location);
+      mapStatus.hidden = true;
+    } else {
+      trackingRouteMap.clearDriverLocation();
+      mapStatus.textContent = "The route is shown. Waiting for the driver’s first location update.";
+      mapStatus.hidden = false;
+    }
+  } catch {
+    trackingRouteMap.clearRoute();
+    mapStatus.textContent = "Map unavailable. Ride status and estimated arrival are still shown above.";
+    mapStatus.hidden = false;
+  } finally {
+    mapLoading.hidden = true;
+  }
+}
+
+function renderRideTracking(tracking, booking) {
+  const status = String(tracking?.status || booking?.status || "").toLowerCase();
+  const location = tracking?.location;
+  const recordedAt = location?.recordedAt || tracking?.etaUpdatedAt || "";
+  const recordedDate = new Date(recordedAt);
+  const hasRecordedDate = Number.isFinite(recordedDate.getTime());
+  const updated = $("#ride-tracking-content-updated");
+  updated.dateTime = hasRecordedDate ? recordedDate.toISOString() : "";
+  updated.textContent = hasRecordedDate
+    ? new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }).format(recordedDate)
+    : "No driver location yet";
+  text("#ride-tracking-status", lifecycleStatusLabel(status));
+  text("#ride-tracking-route", `${booking.pickupLabel || "Pickup"} → ${booking.destinationLabel || "Destination"}`);
+  const pickupTime = $("#ride-tracking-pickup-time");
+  const pickupDate = new Date(tracking?.pickupAt || booking.pickupAt || "");
+  pickupTime.dateTime = Number.isFinite(pickupDate.getTime()) ? pickupDate.toISOString() : "";
+  pickupTime.textContent = Number.isFinite(pickupDate.getTime()) ? formatPickupTime(pickupDate) : "Pickup time unavailable";
+  text("#ride-tracking-distance", formatTrackingDistance(tracking?.distanceMeters));
+  text("#ride-tracking-eta", formatTrackingEta(tracking?.etaSeconds));
+  text("#ride-tracking-driver", tracking?.driverName || (booking.driverId ? "Assigned driver" : "Not assigned"));
+  $("#ride-tracking-content").dataset.bookingId = booking.id;
+  $("#ride-tracking-content").hidden = false;
+  const routeLabel = $("#ride-tracking-selected-route");
+  routeLabel.textContent = `${booking.pickupLabel || "Pickup"} → ${booking.destinationLabel || "Destination"}`;
+  renderTrackingMap(booking, tracking);
+  renderRideActivity(tracking?.activity, booking.id);
+  const stale = hasRecordedDate && Date.now() - recordedDate.getTime() > 90_000;
+  hidden("#ride-tracking-stale", !stale);
+  if (stale) {
+    const staleTime = $("#ride-tracking-last-updated");
+    staleTime.dateTime = recordedDate.toISOString();
+    staleTime.textContent = updated.textContent;
+  }
+}
+
+function syncActiveRideSelection(bookings) {
+  const activeBookings = bookings.filter(isActiveRide);
+  const select = $("#ride-tracking-booking");
+  const selector = $("#ride-tracking-ride-selector");
+  const selectedRoute = $("#ride-tracking-selected-route");
+  if (select) {
+    const previousSelection = selectedTrackingBookingId;
+    select.replaceChildren(new Option("Choose an active ride", ""));
+    for (const booking of activeBookings) {
+      const label = `${booking.pickupLabel || "Pickup"} → ${booking.destinationLabel || "Destination"}`;
+      select.add(new Option(label, booking.id));
+    }
+    const stillActive = activeBookings.some((booking) => booking.id === previousSelection);
+    selectedTrackingBookingId = stillActive ? previousSelection : activeBookings[0]?.id || null;
+    select.value = selectedTrackingBookingId || "";
+    if (selector) selector.hidden = activeBookings.length < 2;
+    if (selectedRoute) selectedRoute.hidden = activeBookings.length !== 1;
+  }
+  if (!activeBookings.length) {
+    selectedTrackingBookingId = null;
+    if (selectedRoute) selectedRoute.hidden = true;
+    $("#ride-tracking-content").hidden = true;
+    $("#ride-activity-list").hidden = true;
+    if (trackingRouteMap) {
+      trackingRouteMap.clearRoute();
+      trackingRouteMap.clearDriverLocation();
+    }
+    setTrackingState("empty");
+    hidden("#ride-activity-empty", true);
+    hidden("#ride-activity-loading", true);
+    hidden("#ride-activity-error", true);
+    return;
+  }
+  const booking = activeBookings.find((item) => item.id === selectedTrackingBookingId);
+  if (booking && selectedRoute && activeBookings.length === 1) {
+    selectedRoute.textContent = `${booking.pickupLabel || "Pickup"} → ${booking.destinationLabel || "Destination"}`;
+    selectedRoute.hidden = false;
+  }
+  if (driverTrackingEnabled && booking && !passengerView.hidden && !$("#passenger-history-panel").hidden) {
+    void loadSelectedRideTracking();
+  } else if (!driverTrackingEnabled) {
+    setTrackingState("disabled", "Live ride tracking is disabled until its launch gates pass.");
+  }
+}
+
+async function loadSelectedRideTracking({ quiet = false } = {}) {
+  const bookingId = selectedTrackingBookingId;
+  const booking = historyBookings.get(bookingId);
+  if (!bookingId || !booking || !isCustomerMode() || !driverTrackingEnabled || !bookingApi) return;
+  if (trackingBookingInFlight === bookingId) return;
+  const sequence = ++trackingRequestSequence;
+  const hasCached = cachedTrackingByBooking.has(bookingId);
+  trackingBookingInFlight = bookingId;
+  if (!quiet && !hasCached) {
+    setTrackingState("loading");
+    hidden("#ride-tracking-content", true);
+    hidden("#ride-activity-loading", false);
+    hidden("#ride-activity-empty", true);
+    hidden("#ride-activity-error", true);
+    $("#ride-activity-list").hidden = true;
+  }
+  try {
+    const result = await bookingApi.getBookingTracking({ bookingId });
+    if (sequence !== trackingRequestSequence || selectedTrackingBookingId !== bookingId) return;
+    const tracking = result?.tracking;
+    if (!tracking || tracking.bookingId !== bookingId) throw new Error("The ride status response did not match the selected ride.");
+    cachedTrackingByBooking.set(bookingId, { tracking, fetchedAt: Date.now() });
+    setTrackingState("");
+    renderRideTracking(tracking, booking);
+  } catch (error) {
+    if (sequence !== trackingRequestSequence || selectedTrackingBookingId !== bookingId) return;
+    const cached = cachedTrackingByBooking.get(bookingId);
+    if (cached) {
+      renderRideTracking(cached.tracking, booking);
+      setTrackingState("stale");
+      const lastUpdatedValue = cached.tracking.location?.recordedAt || cached.tracking.etaUpdatedAt || "";
+      const lastUpdated = $("#ride-tracking-last-updated");
+      const date = new Date(lastUpdatedValue);
+      lastUpdated.dateTime = Number.isFinite(date.getTime()) ? date.toISOString() : "";
+      lastUpdated.textContent = Number.isFinite(date.getTime())
+        ? new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" }).format(date)
+        : "a previous update";
+    } else {
+      setTrackingState("error", errorMessage(error, "We couldn’t load your ride status. Try again."));
+      hidden("#ride-activity-loading", true);
+      hidden("#ride-activity-empty", true);
+      hidden("#ride-activity-error", false);
+      text("#ride-activity-error", errorMessage(error, "We couldn’t load ride activity. Try again."));
+    }
+  } finally {
+    if (trackingBookingInFlight === bookingId) {
+      trackingBookingInFlight = null;
+    }
+  }
+}
+
+function syncSupportRideOptions(bookings) {
+  const select = $("#support-ride");
+  if (!select) return;
+  const previous = select.value;
+  select.replaceChildren(new Option("All account messages", ""));
+  for (const booking of bookings) {
+    const date = new Date(booking.pickupAt || "");
+    const time = Number.isFinite(date.getTime()) ? formatPickupTime(date) : "Time unavailable";
+    select.add(new Option(`${booking.pickupLabel || "Pickup"} → ${booking.destinationLabel || "Destination"} · ${time}`, booking.id));
+  }
+  select.value = bookings.some((booking) => booking.id === previous) ? previous : "";
+}
+
+function supportStatusLabel(status) {
+  const labels = {
+    new: "Received",
+    in_review: "Under review",
+    resolved: "Resolved",
+  };
+  return labels[String(status || "").toLowerCase()] || "Status unavailable";
+}
+
+function renderSupportHistoryTickets(tickets, bookingId) {
+  const list = $("#support-history-list");
+  const template = $("#support-history-item-template");
+  list.replaceChildren();
+  for (const ticket of tickets) {
+    if (!ticket || typeof ticket !== "object") continue;
+    const fragment = template.content.cloneNode(true);
+    const row = fragment.querySelector("li");
+    row.dataset.bookingId = ticket.bookingId || "";
+    const category = String(ticket.category || "other");
+    const label = { safety: "Safety", ride: "Ride", payment: "Payment", account: "Account", other: "Other" }[category] || "Support";
+    const message = typeof ticket.message === "string" ? ticket.message.trim() : "";
+    fragment.querySelector("[data-support-history-subject]").textContent = message
+      ? `${label}: ${message.slice(0, 160)}${message.length > 160 ? "…" : ""}`
+      : `${label} support request`;
+    fragment.querySelector("[data-support-history-status]").textContent = supportStatusLabel(ticket.status);
+    const time = fragment.querySelector("[data-support-history-time]");
+    const date = new Date(ticket.createdAt);
+    time.dateTime = Number.isFinite(date.getTime()) ? date.toISOString() : "";
+    time.textContent = Number.isFinite(date.getTime())
+      ? new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }).format(date)
+      : "Time unavailable";
+    list.append(fragment);
+  }
+  const hasTickets = list.childElementCount > 0;
+  list.hidden = !hasTickets;
+  hidden("#support-history-empty", hasTickets);
+  if (!hasTickets) text("#support-history-empty", "No support messages for this selection.");
+  hidden("#support-history-selection-prompt", false);
+  text("#support-history-selection-prompt", bookingId
+    ? "Support messages for this ride."
+    : "Support messages for your account and all rides.");
+  hidden("#support-history-loading", true);
+  hidden("#support-history-error", true);
+  return hasTickets;
+}
+
+async function loadSupportHistory({ quiet = false } = {}) {
+  if (!isCustomerMode()) return;
+  const bookingId = $("#support-ride").value || null;
+  const cacheKey = bookingId || "account";
+  const sequence = ++supportRequestSequence;
+  if (!supportTicketsEnabled) {
+    hidden("#support-history-loading", true);
+    hidden("#support-history-empty", true);
+    hidden("#support-history-error", true);
+    hidden("#support-history-stale", true);
+    hidden("#support-history-list", true);
+    hidden("#support-history-retry-button", true);
+    hidden("#support-history-selection-prompt", true);
+    hidden("#support-disabled", false);
+    return;
+  }
+  if (!bookingApi || !navigator.onLine) {
+    const cached = cachedSupportBySelection.get(cacheKey);
+    hidden("#support-disabled", true);
+    hidden("#support-history-loading", true);
+    hidden("#support-history-retry-button", false);
+    if (cached) {
+      renderSupportHistoryTickets(cached.tickets, bookingId);
+      hidden("#support-history-stale", false);
+      const time = $("#support-history-last-updated");
+      const date = new Date(cached.fetchedAt);
+      time.dateTime = date.toISOString();
+      time.textContent = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" }).format(date);
+      hidden("#support-history-error", true);
+    } else {
+      $("#support-history-list").replaceChildren();
+      hidden("#support-history-list", true);
+      hidden("#support-history-empty", true);
+      hidden("#support-history-stale", true);
+      hidden("#support-history-error", false);
+      text("#support-history-error", !navigator.onLine
+        ? "Connect to the internet to load support activity."
+        : "Support activity is not configured yet.");
+    }
+    hidden("#support-history-selection-prompt", false);
+    text("#support-history-selection-prompt", bookingId
+      ? "Support messages for this ride."
+      : "Support messages for your account and all rides.");
+    hidden("#support-history-retry-button", navigator.onLine && !bookingApi);
+    return;
+  }
+  const hasCached = cachedSupportBySelection.has(cacheKey);
+  hidden("#support-disabled", true);
+  hidden("#support-history-retry-button", true);
+  hidden("#support-history-selection-prompt", true);
+  if (hasCached) {
+    const cached = cachedSupportBySelection.get(cacheKey);
+    renderSupportHistoryTickets(cached.tickets, bookingId);
+    const time = $("#support-history-last-updated");
+    const date = new Date(cached.fetchedAt);
+    time.dateTime = date.toISOString();
+    time.textContent = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" }).format(date);
+    hidden("#support-history-stale", !quiet);
+  } else if (!quiet) {
+    hidden("#support-history-loading", false);
+    hidden("#support-history-empty", true);
+    hidden("#support-history-error", true);
+    $("#support-history-list").hidden = true;
+  }
+  try {
+    const result = await bookingApi.listSupportTickets({ bookingId: bookingId || undefined });
+    if (sequence !== supportRequestSequence || cacheKey !== (($("#support-ride").value || null) || "account")) return;
+    const tickets = Array.isArray(result?.tickets) ? result.tickets : Array.isArray(result) ? result : null;
+    if (!tickets) throw new Error("The service returned an invalid support history.");
+    cachedSupportBySelection.set(cacheKey, { tickets, fetchedAt: Date.now() });
+    renderSupportHistoryTickets(tickets, bookingId);
+    hidden("#support-history-error", true);
+    hidden("#support-history-stale", true);
+    hidden("#support-history-retry-button", true);
+  } catch (error) {
+    if (sequence !== supportRequestSequence) return;
+    const cached = cachedSupportBySelection.get(cacheKey);
+    if (cached) {
+      renderSupportHistoryTickets(cached.tickets, bookingId);
+      hidden("#support-history-stale", false);
+      const time = $("#support-history-last-updated");
+      const date = new Date(cached.fetchedAt);
+      time.dateTime = date.toISOString();
+      time.textContent = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" }).format(date);
+    } else {
+      hidden("#support-history-error", false);
+      text("#support-history-error", errorMessage(error, "We couldn’t load support activity. Try again."));
+    }
+    hidden("#support-history-retry-button", false);
+  } finally {
+    if (sequence === supportRequestSequence) {
+      hidden("#support-history-loading", true);
+    }
+  }
+}
+
+async function submitSupportRequest() {
+  const form = $("#support-form");
+  if (!form || !isCustomerMode() || !bookingApi || !supportTicketsEnabled || isSubmittingSupport || !navigator.onLine) return;
+  const messageInput = $("#support-message");
+  const category = $("#support-category").value;
+  const message = messageInput.value.trim();
+  if (!message) {
+    messageInput.setCustomValidity("Enter a support message.");
+    form.reportValidity();
+    return;
+  }
+  messageInput.setCustomValidity("");
+  if (!form.reportValidity()) return;
+  if (message.length > 2000) {
+    setFormError($("#support-submit-error"), "Keep your message to 2,000 characters or fewer.");
+    return;
+  }
+  isSubmittingSupport = true;
+  const button = $("#support-submit-button");
+  button.disabled = true;
+  hidden("#support-submit-error", true);
+  hidden("#support-submit-status", true);
+  hidden("#support-submit-loading", false);
+  try {
+    const bookingId = $("#support-ride").value || undefined;
+    const result = await bookingApi.createSupportTicket({ bookingId, category, message });
+    if (!result?.ticket?.id) throw new Error("The support request was not confirmed.");
+    const selectedRide = $("#support-ride").value;
+    form.reset();
+    $("#support-ride").value = selectedRide;
+    cachedSupportBySelection.delete(selectedRide || "account");
+    hidden("#support-submit-status", false);
+    text("#support-submit-status", "Your support request was saved to your private support activity.");
+    await loadSupportHistory({ quiet: true });
+  } catch (error) {
+    setFormError($("#support-submit-error"), errorMessage(error, "We couldn’t send your support request. Try again."));
+  } finally {
+    hidden("#support-submit-loading", true);
+    isSubmittingSupport = false;
+    button.disabled = !navigator.onLine || !supportTicketsEnabled;
+  }
+}
+
+function driverEarningsPaymentLabel(status) {
+  const labels = {
+    method_required: "Payment method needed",
+    paid: "Stripe payment confirmed",
+    received: "Driver recorded payment",
+    due_on_arrival: "Payment due on arrival",
+    authorization_pending: "Card authorization pending",
+    authorized: "Card hold; not charged",
+    capture_pending: "Card charge processing",
+    capture_failed: "Card charge failed",
+    authorization_failed: "Card authorization failed",
+    authorization_expired: "Card authorization expired",
+    reconciliation_required: "Payment needs review",
+    cancelled: "Payment cancelled",
+    partially_refunded: "Partially refunded",
+    refunded: "Refunded",
+  };
+  return labels[String(status || "").toLowerCase()] || "Payment status unavailable";
+}
+
+function renderDriverEarnings(result, fetchedAt = Date.now()) {
+  const summary = result?.summary;
+  const rows = result?.activity;
+  if (
+    !summary || !Array.isArray(rows) ||
+    summary.provisional !== true ||
+    !Number.isSafeInteger(summary.grossCompletedFareCents) || summary.grossCompletedFareCents < 0 ||
+    !Number.isSafeInteger(summary.completedRideCount) || summary.completedRideCount < 0
+  ) throw new Error("The earnings response is incomplete.");
+  const currency = /^[A-Z]{3}$/.test(summary.currency) ? summary.currency : "USD";
+  text("#driver-earnings-description", summary.description || "Amounts are provisional gross fares, not take-home pay or a payout.");
+  text("#driver-earnings-gross", formatCurrency(summary.grossCompletedFareCents / 100, currency));
+  text("#driver-earnings-period", "All completed rides");
+  text("#driver-earnings-completed-ride-count", String(summary.completedRideCount));
+  hidden("#driver-earnings-summary", false);
+  const list = $("#driver-earnings-activity-list");
+  const template = $("#driver-earnings-activity-item-template");
+  list.replaceChildren();
+  for (const row of rows) {
+    if (
+      !row || row.provisional !== true || typeof row.bookingId !== "string" ||
+      !Number.isSafeInteger(row.grossFareCents) || row.grossFareCents < 0
+    ) continue;
+    const fragment = template.content.cloneNode(true);
+    fragment.querySelector("li").dataset.bookingId = row.bookingId;
+    fragment.querySelector("[data-driver-earnings-route]").textContent = `${row.pickupLabel || "Pickup"} → ${row.destinationLabel || "Destination"}`;
+    const time = fragment.querySelector("[data-driver-earnings-time]");
+    const date = new Date(row.completedAt);
+    time.dateTime = Number.isFinite(date.getTime()) ? date.toISOString() : "";
+    time.textContent = Number.isFinite(date.getTime()) ? formatPickupTime(date) : "Completion time unavailable";
+    const rowCurrency = /^[A-Z]{3}$/.test(row.currency) ? row.currency : currency;
+    fragment.querySelector("[data-driver-earnings-gross]").textContent = formatCurrency(row.grossFareCents / 100, rowCurrency);
+    fragment.querySelector("[data-driver-earnings-payment-status]").textContent = driverEarningsPaymentLabel(row.paymentStatus);
+    list.append(fragment);
+  }
+  const hasRows = list.childElementCount > 0;
+  list.hidden = !hasRows;
+  hidden("#driver-earnings-loading", true);
+  hidden("#driver-earnings-error", true);
+  hidden("#driver-earnings-empty", summary.completedRideCount > 0 || hasRows);
+  hidden("#driver-earnings-activity-loading", true);
+  hidden("#driver-earnings-activity-empty", hasRows);
+  hidden("#driver-earnings-activity-error", true);
+  if (!hasRows) {
+    text("#driver-earnings-activity-empty", summary.completedRideCount > 0
+      ? "Completed fare total is available, but ride details were not returned."
+      : "No completed rides in this period.");
+  }
+  const updated = $("#driver-earnings-last-updated");
+  const date = new Date(fetchedAt);
+  updated.dateTime = Number.isFinite(date.getTime()) ? date.toISOString() : "";
+  updated.textContent = Number.isFinite(date.getTime())
+    ? new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" }).format(date)
+    : "Time unavailable";
+}
+
+async function loadDriverEarnings({ quiet = false } = {}) {
+  if (signedInRole !== "driver") return;
+  if (!driverEarningsEnabled) {
+    hidden("#driver-earnings-loading", true);
+    hidden("#driver-earnings-empty", true);
+    hidden("#driver-earnings-error", true);
+    hidden("#driver-earnings-stale", true);
+    hidden("#driver-earnings-activity-stale", true);
+    hidden("#driver-earnings-disabled", false);
+    hidden("#driver-earnings-summary", true);
+    hidden("#driver-earnings-activity-list", true);
+    return;
+  }
+  if (!bookingApi || isLoadingDriverEarnings || !navigator.onLine) return;
+  const hasCached = Boolean(cachedDriverEarnings);
+  isLoadingDriverEarnings = true;
+  hidden("#driver-earnings-disabled", true);
+  hidden("#driver-earnings-stale", true);
+  hidden("#driver-earnings-activity-stale", true);
+  if (!quiet && !hasCached) {
+    hidden("#driver-earnings-loading", false);
+    hidden("#driver-earnings-empty", true);
+    hidden("#driver-earnings-error", true);
+    hidden("#driver-earnings-summary", true);
+    hidden("#driver-earnings-activity-list", true);
+  }
+  try {
+    const result = await bookingApi.getDriverEarnings();
+    renderDriverEarnings(result);
+    cachedDriverEarnings = { result, fetchedAt: Date.now() };
+  } catch (error) {
+    if (cachedDriverEarnings) {
+      renderDriverEarnings(cachedDriverEarnings.result, cachedDriverEarnings.fetchedAt);
+      const date = new Date(cachedDriverEarnings.fetchedAt);
+      const staleTime = $("#driver-earnings-last-updated");
+      staleTime.dateTime = date.toISOString();
+      staleTime.textContent = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" }).format(date);
+      const activityTime = $("#driver-earnings-activity-last-updated");
+      activityTime.dateTime = date.toISOString();
+      activityTime.textContent = staleTime.textContent;
+      hidden("#driver-earnings-stale", false);
+      hidden("#driver-earnings-activity-stale", false);
+    } else {
+      hidden("#driver-earnings-loading", true);
+      hidden("#driver-earnings-error", false);
+      text("#driver-earnings-error", errorMessage(error, "We couldn’t load gross earnings. Try again."));
+    }
+  } finally {
+    hidden("#driver-earnings-loading", true);
+    isLoadingDriverEarnings = false;
+  }
 }
 
 async function loadHistory({ quiet = false } = {}) {
@@ -1535,20 +2601,28 @@ async function loadHistory({ quiet = false } = {}) {
 
   try {
     const result = await bookingApi.listBookings();
-    const bookings = normalizeBookings(result).sort(
+    const bookings = normalizeBookings(result)
+      .filter((booking) => signedInRole !== "driver" || booking.isOwnRequest)
+      .sort(
       (left, right) => new Date(right.createdAt || right.pickupAt).getTime() - new Date(left.createdAt || left.pickupAt).getTime(),
-    );
+      );
     historyBookings.clear();
     for (const booking of bookings) {
       if (typeof booking.id !== "string" || !booking.id) continue;
       historyBookings.set(booking.id, booking);
       if (!["authorization_pending", "capture_pending"].includes(booking.paymentStatus)) checkoutConfirmationPending.delete(booking.id);
     }
+    const selectedSupportRide = $("#support-ride").value;
+    syncSupportRideOptions(bookings);
+    syncActiveRideSelection(bookings);
     if (currentBooking?.id) {
       const latestBooking = bookings.find((booking) => booking.id === currentBooking.id);
       if (latestBooking && (
         latestBooking.status !== currentBooking.status ||
-        latestBooking.paymentStatus !== currentBooking.paymentStatus
+        latestBooking.paymentStatus !== currentBooking.paymentStatus ||
+        latestBooking.dispatchStatus !== currentBooking.dispatchStatus ||
+        latestBooking.dispatchMessage !== currentBooking.dispatchMessage ||
+        latestBooking.cancellationReason !== currentBooking.cancellationReason
       )) renderBookingStatus(latestBooking);
     }
     if (checkoutReturnBookingId && !checkoutReturnHandled) {
@@ -1579,6 +2653,10 @@ async function loadHistory({ quiet = false } = {}) {
       fragment.querySelector("[data-history-status]").textContent = historyStatus(booking.status);
       fragment.querySelector("[data-history-total]").textContent = formatCurrency(booking.fareTotal, booking.currency);
       fragment.querySelector("[data-history-payment]").textContent = historyPaymentCopy(booking);
+      const dispatch = fragment.querySelector("[data-history-dispatch]");
+      const dispatchCopy = customerDispatchCopy(booking);
+      dispatch.textContent = dispatchCopy;
+      dispatch.hidden = !dispatchCopy;
       const payButton = fragment.querySelector("[data-history-pay]");
       payButton.hidden = !canStartCheckout(booking);
       payButton.disabled = !navigator.onLine || activeCheckoutBookingId === booking.id;
@@ -1598,6 +2676,9 @@ async function loadHistory({ quiet = false } = {}) {
     list.hidden = bookings.length === 0;
     hidden("#history-empty", bookings.length > 0);
     if (!bookings.length) text("#history-empty", "You don’t have any rides yet.");
+    if (!$("#passenger-support-panel").hidden && selectedSupportRide !== $("#support-ride").value) {
+      void loadSupportHistory({ quiet: true });
+    }
   } catch (error) {
     hidden("#history-loading", true);
     hidden("#history-empty", true);
@@ -1644,10 +2725,231 @@ async function handleHistoryAction(event) {
   await handleCancelSeries(event);
 }
 
+function nextLifecycleLabel(status) {
+  return {
+    driver_en_route: "Mark driver on the way",
+    arrived: "Mark arrived",
+    in_progress: "Start ride",
+    completed: "Complete ride",
+  }[status] || "Update ride status";
+}
+
+function updateDriverLocationRow(bookingId, message, error = "") {
+  if (driverLocationSession?.bookingId === bookingId) {
+    driverLocationSession.displayStatus = message;
+    driverLocationSession.displayError = error;
+  }
+  const request = [...$("#driver-list").querySelectorAll("[data-driver-request]")]
+    .find((item) => item.dataset.bookingId === bookingId);
+  if (!request) return;
+  const status = request.querySelector("[data-driver-location-status]");
+  const errorOutput = request.querySelector("[data-driver-location-error]");
+  if (status && message) status.textContent = message;
+  if (errorOutput) {
+    errorOutput.textContent = error;
+    errorOutput.hidden = !error;
+  }
+  const start = request.querySelector('[data-driver-location="start"]');
+  const stop = request.querySelector('[data-driver-location="stop"]');
+  if (start && stop) {
+    const sharing = driverLocationSession?.bookingId === bookingId;
+    start.hidden = sharing || !driverTrackingEnabled;
+    stop.hidden = !sharing;
+    start.disabled = !navigator.onLine || !driverTrackingEnabled;
+    stop.disabled = !sharing;
+  }
+}
+
+async function sendDriverLocation(session) {
+  if (
+    !session || driverLocationSession !== session || session.sending ||
+    !session.latest || !bookingApi || !driverTrackingEnabled || signedInRole !== "driver"
+  ) return;
+  if (!navigator.onLine) {
+    updateDriverLocationRow(session.bookingId, "Location sharing is paused while you’re offline. No updates are queued on this device.");
+    return;
+  }
+  const age = Date.now() - session.latest.capturedAt;
+  if (age > 30_000) {
+    updateDriverLocationRow(session.bookingId, "Waiting for a fresh location fix.");
+    return;
+  }
+  const now = Date.now();
+  if (
+    (session.lastSentAt && now - session.lastSentAt < driverLocationMinimumIntervalMs) ||
+    (session.lastSentCapturedAt && session.latest.capturedAt <= session.lastSentCapturedAt)
+  ) return;
+  session.sending = true;
+  session.lastSentCapturedAt = session.latest.capturedAt;
+  try {
+    await bookingApi.updateDriverLocation({
+      bookingId: session.bookingId,
+      latitude: session.latest.latitude,
+      longitude: session.latest.longitude,
+      recordedAt: new Date(session.latest.capturedAt).toISOString(),
+    });
+    session.lastSentAt = Date.now();
+    if (driverLocationSession === session) {
+      const time = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit", second: "2-digit" }).format(new Date());
+      updateDriverLocationRow(session.bookingId, `Location shared at ${time}. Updates are sent about every 5 seconds while this page stays open.`);
+    }
+  } catch (error) {
+    if (driverLocationSession === session) {
+      updateDriverLocationRow(
+        session.bookingId,
+        "The latest location could not be shared. The next fresh point will be tried automatically.",
+        errorMessage(error, "We couldn’t share your location. Check the connection and try again."),
+      );
+    }
+  } finally {
+    session.sending = false;
+  }
+}
+
+async function clearDriverLocationForRide(bookingId) {
+  if (!bookingId || !bookingApi || !driverTrackingEnabled || !navigator.onLine) {
+    updateDriverLocationRow(bookingId, "Sharing stopped on this device. The last shared point could not be cleared while offline.", "Reconnect to clear the last location from the ride.");
+    return false;
+  }
+  try {
+    await bookingApi.clearDriverLocation({ bookingId });
+    updateDriverLocationRow(bookingId, "Location sharing stopped. The last shared point was cleared.");
+    return true;
+  } catch (error) {
+    updateDriverLocationRow(
+      bookingId,
+      "Sharing stopped on this device. The last shared point could not be cleared yet.",
+      errorMessage(error, "Reconnect and stop sharing again to clear the last location."),
+    );
+    return false;
+  }
+}
+
+async function stopDriverLocationSharing({ clearRemote = true, message = "Location sharing stopped." } = {}) {
+  const session = driverLocationSession;
+  if (!session) return true;
+  driverLocationSession = null;
+  clearInterval(session.timer);
+  if (session.watchId !== null) navigator.geolocation?.clearWatch(session.watchId);
+  updateDriverLocationRow(session.bookingId, message);
+  return clearRemote ? clearDriverLocationForRide(session.bookingId) : true;
+}
+
+async function startDriverLocationSharing(bookingId, request) {
+  if (
+    !bookingId || !request || signedInRole !== "driver" ||
+    !driverTrackingEnabled || !isActiveRide({ status: request.dataset.bookingStatus })
+  ) return;
+  if (!navigator.onLine) {
+    updateDriverLocationRow(bookingId, "Connect to the internet before sharing location.");
+    return;
+  }
+  if (!navigator.geolocation) {
+    updateDriverLocationRow(bookingId, "This browser cannot share location.", "Open Steadlane in a browser with location support.");
+    return;
+  }
+  if (driverLocationSession?.bookingId === bookingId) return;
+  if (driverLocationSession) await stopDriverLocationSharing({ clearRemote: true, message: "Location sharing moved to another active ride." });
+  const session = {
+    bookingId,
+    watchId: null,
+    timer: null,
+    latest: null,
+    sending: false,
+    lastSentAt: 0,
+    lastSentCapturedAt: 0,
+  };
+  driverLocationSession = session;
+  updateDriverLocationRow(bookingId, "Requesting location permission…");
+  try {
+    session.watchId = navigator.geolocation.watchPosition(
+      (position) => {
+        if (driverLocationSession !== session) return;
+        const capturedAt = Number.isFinite(position.timestamp) ? position.timestamp : Date.now();
+        session.latest = {
+          latitude: position.coords.latitude,
+          longitude: position.coords.longitude,
+          capturedAt,
+        };
+        void sendDriverLocation(session);
+      },
+      (error) => {
+        if (driverLocationSession !== session) return;
+        const copy = error.code === error.PERMISSION_DENIED
+          ? "Allow location access in browser settings to share the driver’s approach."
+          : error.code === error.POSITION_UNAVAILABLE
+            ? "The device could not determine its location. Try again outside or check location services."
+            : "The location request timed out. Try again.";
+        void stopDriverLocationSharing({ clearRemote: true, message: "Location sharing stopped." }).finally(() => {
+          updateDriverLocationRow(bookingId, "Location sharing stopped.", copy);
+        });
+      },
+      { enableHighAccuracy: true, maximumAge: 2_000, timeout: 15_000 },
+    );
+    session.timer = window.setInterval(() => void sendDriverLocation(session), 5_000);
+  } catch {
+    driverLocationSession = null;
+    updateDriverLocationRow(bookingId, "Location sharing stopped.", "The browser could not start location updates. Check site permissions and try again.");
+  }
+}
+
+async function handleDriverLifecycle(event) {
+  const button = event.target.closest("[data-driver-lifecycle]");
+  const request = button?.closest("[data-driver-request]");
+  const bookingId = button?.dataset.bookingId;
+  const currentStatus = String(request?.dataset.bookingStatus || "").toLowerCase();
+  const status = nextRideStatuses[currentStatus];
+  if (!button || !request || !bookingId || !status || button.disabled || !navigator.onLine || !rideLifecycleEnabled || !bookingApi) return;
+  const loading = request.querySelector("[data-driver-lifecycle-loading]");
+  const feedback = request.querySelector("[data-driver-lifecycle-feedback]");
+  const errorOutput = request.querySelector("[data-driver-lifecycle-error]");
+  button.disabled = true;
+  loading.hidden = false;
+  feedback.hidden = true;
+  errorOutput.hidden = true;
+  try {
+    const result = await bookingApi.updateBookingLifecycle({ bookingId, status });
+    const updatedBooking = result?.booking;
+    if (!updatedBooking || updatedBooking.id !== bookingId) throw new Error("The ride status change could not be confirmed.");
+    const finalStatus = String(updatedBooking.status || status).toLowerCase();
+    feedback.textContent = `Ride status updated: ${lifecycleStatusLabel(finalStatus)}.`;
+    feedback.hidden = false;
+    request.dataset.bookingStatus = finalStatus;
+    if (finalStatus === "completed" && driverLocationSession?.bookingId === bookingId) {
+      await stopDriverLocationSharing({ clearRemote: false, message: "Ride completed. Location sharing stopped and the last point was cleared." });
+    }
+    await loadDriverQueue({ quiet: true });
+    if (finalStatus === "completed") void loadDriverEarnings({ quiet: true });
+  } catch (error) {
+    errorOutput.textContent = errorMessage(error, "We couldn’t update the ride status. Refresh and try again.");
+    errorOutput.hidden = false;
+    button.disabled = false;
+  } finally {
+    loading.hidden = true;
+  }
+}
+
+async function handleDriverLocationAction(event) {
+  const button = event.target.closest("[data-driver-location]");
+  const request = button?.closest("[data-driver-request]");
+  const bookingId = button?.dataset.bookingId;
+  if (!button || !request || !bookingId || button.disabled) return;
+  if (button.dataset.driverLocation === "start") {
+    await startDriverLocationSharing(bookingId, request);
+  } else if (button.dataset.driverLocation === "stop") {
+    await stopDriverLocationSharing({ clearRemote: true });
+  }
+}
+
 function driverStatus(status) {
   const labels = {
     pending: "New request",
     accepted: "Accepted by you",
+    assigned: "Accepted by you",
+    driver_en_route: "On the way",
+    arrived: "Arrived at pickup",
+    in_progress: "Ride in progress",
+    completed: "Ride completed",
     declined: "Declined",
     cancelled: "Cancelled",
   };
@@ -1682,6 +2984,7 @@ function driverActionAllowed(action, request) {
 }
 
 function renderDriverBookings(bookings) {
+  currentDriverBookings = bookings;
   const list = $("#driver-list");
   const template = $("#driver-request-template");
   list.replaceChildren();
@@ -1702,6 +3005,10 @@ function renderDriverBookings(bookings) {
     fragment.querySelector("[data-request-passengers]").textContent = `${booking.passengerCount} ${booking.passengerCount === 1 ? "passenger" : "passengers"}`;
     fragment.querySelector("[data-request-route]").textContent =
       `${Number(booking.distanceMiles).toFixed(1)} mi · ${Math.round(Number(booking.durationMinutes))} min`;
+    const directDistance = fragment.querySelector("[data-driver-direct-distance]");
+    directDistance.textContent = String(booking.status).toLowerCase() === "pending"
+      ? driverDirectDistanceCopy(booking)
+      : "Shown for new requests after a one-time location check.";
     fragment.querySelector("[data-request-total]").textContent = formatCurrency(booking.fareTotal, booking.currency);
     fragment.querySelector("[data-request-payment]").textContent = driverPaymentCopy(booking);
 
@@ -1721,11 +3028,164 @@ function renderDriverBookings(bookings) {
     if (booking.paymentMethod === "tap_to_pay" && !receiptButton.hidden) {
       receiptButton.textContent = "Record Tap to Pay received";
     }
+
+    const lifecycleButton = fragment.querySelector("[data-driver-lifecycle]");
+    const nextStatus = nextRideStatuses[String(booking.status || "").toLowerCase()];
+    lifecycleButton.dataset.bookingId = booking.id;
+    lifecycleButton.textContent = nextStatus ? nextLifecycleLabel(nextStatus) : "Update ride status";
+    lifecycleButton.hidden = !rideLifecycleEnabled || !nextStatus;
+    lifecycleButton.disabled = !navigator.onLine || !rideLifecycleEnabled || !nextStatus;
+    if (!rideLifecycleEnabled && isActiveRide(booking)) {
+      const lifecycleFeedback = fragment.querySelector("[data-driver-lifecycle-feedback]");
+      lifecycleFeedback.textContent = "Ride status updates are disabled until their launch gates pass.";
+      lifecycleFeedback.hidden = false;
+    }
+
+    const locationPanel = fragment.querySelector("[data-driver-location-panel]");
+    const locationStatus = fragment.querySelector("[data-driver-location-status]");
+    const locationStart = fragment.querySelector('[data-driver-location="start"]');
+    const locationStop = fragment.querySelector('[data-driver-location="stop"]');
+    const sharing = driverLocationSession?.bookingId === booking.id;
+    locationPanel.hidden = !isActiveRide(booking);
+    locationStart.dataset.bookingId = booking.id;
+    locationStop.dataset.bookingId = booking.id;
+    locationStart.hidden = sharing || !driverTrackingEnabled;
+    locationStop.hidden = !sharing;
+    locationStart.disabled = !driverTrackingEnabled || !navigator.onLine;
+    locationStop.disabled = !sharing;
+    locationStatus.textContent = sharing
+      ? driverLocationSession.displayStatus || "Location sharing is active while this page stays open."
+      : driverTrackingEnabled
+        ? "Location is not being shared."
+        : "Location sharing is disabled until its launch gates pass.";
+    const locationError = fragment.querySelector("[data-driver-location-error]");
+    locationError.textContent = sharing ? driverLocationSession.displayError || "" : "";
+    locationError.hidden = !sharing || !driverLocationSession.displayError;
     list.append(fragment);
   }
 
   list.hidden = bookings.length === 0;
   hidden("#driver-empty", bookings.length > 0);
+}
+
+function clearDriverDistanceFix(message = "Location has not been requested.") {
+  if (driverDistanceExpiryTimer !== null) window.clearTimeout(driverDistanceExpiryTimer);
+  driverDistanceExpiryTimer = null;
+  driverDistanceFix = null;
+  text("#driver-distance-status", message);
+  if (!driverView.hidden && currentDriverBookings.length) renderDriverBookings(currentDriverBookings);
+}
+
+function pickupPointFromRouteGeometry(geometry) {
+  const coordinates = geometry?.type === "Feature"
+    ? geometry.geometry?.coordinates
+    : geometry?.coordinates;
+  const pickup = Array.isArray(coordinates) ? coordinates[0] : null;
+  if (
+    !Array.isArray(pickup) || pickup.length < 2 ||
+    !Number.isFinite(pickup[0]) || !Number.isFinite(pickup[1]) ||
+    pickup[0] < -180 || pickup[0] > 180 || pickup[1] < -90 || pickup[1] > 90
+  ) return null;
+  return { longitude: pickup[0], latitude: pickup[1] };
+}
+
+function directDistanceMiles(from, to) {
+  if (!from || !to) return null;
+  const radians = (degrees) => degrees * Math.PI / 180;
+  const latitudeDelta = radians(to.latitude - from.latitude);
+  const longitudeDelta = radians(to.longitude - from.longitude);
+  const a = Math.sin(latitudeDelta / 2) ** 2 +
+    Math.cos(radians(from.latitude)) * Math.cos(radians(to.latitude)) * Math.sin(longitudeDelta / 2) ** 2;
+  const boundedA = Math.min(1, Math.max(0, a));
+  return 3958.7613 * 2 * Math.atan2(Math.sqrt(boundedA), Math.sqrt(1 - boundedA));
+}
+
+function driverDirectDistanceCopy(booking) {
+  if (!driverDistanceFix) return "Use the one-time location check to calculate.";
+  if (Date.now() - driverDistanceFix.capturedAt > 5 * 60_000) return "The one-time location fix expired. Check again for an updated distance.";
+  const pickup = pickupPointFromRouteGeometry(booking.routeGeometry);
+  const distance = directDistanceMiles(driverDistanceFix, pickup);
+  if (!Number.isFinite(distance)) return "Pickup coordinates are not available for this route.";
+  return `${distance < 0.1 ? "<0.1" : distance.toFixed(1)} mi direct · approximate, not road distance`;
+}
+
+function requestDriverDistanceFix() {
+  if (signedInRole !== "driver" || driverView.hidden) return;
+  const button = $("#driver-distance-button");
+  const status = $("#driver-distance-status");
+  if (!navigator.geolocation) {
+    status.textContent = "This browser does not support a location check.";
+    return;
+  }
+  clearDriverDistanceFix("Requesting one fresh location fix. Your coordinates stay on this page.");
+  button.disabled = true;
+  status.textContent = "Requesting one location fix. Your coordinates stay on this page.";
+  try {
+    navigator.geolocation.getCurrentPosition((position) => {
+    button.disabled = false;
+    if (driverView.hidden || document.hidden || signedInRole !== "driver") {
+      clearDriverDistanceFix("Location fix discarded because the Driver page is no longer open.");
+      return;
+    }
+    const latitude = position.coords.latitude;
+    const longitude = position.coords.longitude;
+    if (
+      !Number.isFinite(latitude) || !Number.isFinite(longitude) ||
+      latitude < -90 || latitude > 90 || longitude < -180 || longitude > 180
+    ) {
+      status.textContent = "The browser returned an invalid location. Try again.";
+      return;
+    }
+    if (driverDistanceExpiryTimer !== null) window.clearTimeout(driverDistanceExpiryTimer);
+    const capturedAt = Date.now();
+    driverDistanceFix = { latitude, longitude, capturedAt };
+    const time = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" }).format(new Date(capturedAt));
+    status.textContent = `One-time fix captured at ${time}. Coordinates are kept only on this page; distances are direct, not road distances.`;
+    renderDriverBookings(currentDriverBookings);
+    driverDistanceExpiryTimer = window.setTimeout(() => {
+      if (driverDistanceFix?.capturedAt === capturedAt) {
+        clearDriverDistanceFix("The one-time location fix expired. Check again for an updated distance.");
+      }
+    }, 5 * 60_000);
+  }, (error) => {
+    button.disabled = false;
+    status.textContent = error.code === error.PERMISSION_DENIED
+      ? "Location access was denied. Allow it in browser settings, then try again."
+      : error.code === error.POSITION_UNAVAILABLE
+        ? "The device could not determine its location. Try again outside or check location services."
+        : "The location request timed out. Try again.";
+    }, { enableHighAccuracy: false, maximumAge: 0, timeout: 15_000 });
+  } catch {
+    button.disabled = false;
+    status.textContent = "The browser could not start a location check. Use a secure page and allow location access, then try again.";
+  }
+}
+
+function showDriverOfferDialog(bookings) {
+  const dialog = $("#driver-offer-dialog");
+  if (!dialog || driverView.hidden || document.hidden || !bookings.length) return;
+  const list = $("#driver-offer-list");
+  const existingIds = new Set([...list.children].map((item) => item.dataset.bookingId));
+  for (const booking of bookings) {
+    if (existingIds.has(booking.id)) continue;
+    const item = document.createElement("li");
+    item.dataset.bookingId = booking.id;
+    const route = document.createElement("strong");
+    route.textContent = `${booking.pickupLabel || "Pickup"} → ${booking.destinationLabel || "Destination"}`;
+    const time = document.createElement("span");
+    time.textContent = ` · ${formatPickupTime(booking.pickupAt)}`;
+    item.append(route, time);
+    list.append(item);
+    existingIds.add(booking.id);
+  }
+  if (dialog.open) return;
+  driverOfferDialogReturnFocus = $("#driver-queue-heading");
+  try {
+    dialog.showModal();
+    $("#driver-offer-review").focus();
+  } catch {
+    driverOfferDialogReturnFocus?.focus();
+  }
 }
 
 async function loadDriverQueue({ quiet = false } = {}) {
@@ -1738,6 +3198,7 @@ async function loadDriverQueue({ quiet = false } = {}) {
     return;
   }
   isLoadingDriverQueue = true;
+  const requestSequence = ++driverQueueRequestSequence;
   if (!quiet) {
     hidden("#driver-loading", false);
     hidden("#driver-empty", true);
@@ -1747,10 +3208,32 @@ async function loadDriverQueue({ quiet = false } = {}) {
 
   try {
     const result = await bookingApi.listBookings();
+    if (requestSequence !== driverQueueRequestSequence) return;
+    if (driverView.hidden || activePortalMode !== "driver" || signedInRole !== "driver") return;
     const bookings = normalizeBookings(result).filter((booking) =>
-      ["pending", "accepted"].includes(String(booking.status || "").toLowerCase()),
+      !booking.isOwnRequest &&
+      ["pending", "accepted", "assigned", "driver_en_route", "arrived", "in_progress"].includes(String(booking.status || "").toLowerCase()),
     );
+    const pendingBookings = bookings.filter((booking) => String(booking.status || "").toLowerCase() === "pending");
+    const pendingIds = new Set(pendingBookings.map((booking) => booking.id));
+    if (hasDriverQueueBaseline) {
+      const newOffers = pendingBookings.filter((booking) => !previousPendingDriverOfferIds.has(booking.id));
+      if (newOffers.length) showDriverOfferDialog(newOffers);
+    }
+    previousPendingDriverOfferIds = pendingIds;
+    hasDriverQueueBaseline = true;
     renderDriverBookings(bookings);
+    const locationSession = driverLocationSession;
+    if (
+      locationSession &&
+      driverLocationSession === locationSession &&
+      !bookings.some((booking) => booking.id === locationSession.bookingId && isActiveRide(booking))
+    ) {
+      await stopDriverLocationSharing({
+        clearRemote: false,
+        message: "Location sharing stopped because this ride is no longer active.",
+      });
+    }
     hidden("#driver-loading", true);
     hidden("#driver-error", true);
   } catch (error) {
@@ -1759,7 +3242,7 @@ async function loadDriverQueue({ quiet = false } = {}) {
     hidden("#driver-error", false);
     text("#driver-error", errorMessage(error, "We couldn’t load requests. Try again."));
   } finally {
-    isLoadingDriverQueue = false;
+    if (requestSequence === driverQueueRequestSequence) isLoadingDriverQueue = false;
   }
 }
 
@@ -1872,6 +3355,14 @@ async function saveDriverAvailability(event) {
 }
 
 async function handleDriverAction(event) {
+  if (event.target.closest("[data-driver-lifecycle]")) {
+    await handleDriverLifecycle(event);
+    return;
+  }
+  if (event.target.closest("[data-driver-location]")) {
+    await handleDriverLocationAction(event);
+    return;
+  }
   const button = event.target.closest("[data-action='accept'], [data-action='decline'], [data-action='mark-payment-received']");
   const request = button?.closest("[data-driver-request]");
   const bookingId = request?.dataset.bookingId;
@@ -1912,11 +3403,20 @@ async function synchronizeSession(session) {
   }
   const sequence = ++sessionSequence;
   if (!session?.access_token) {
+    if (driverLocationSession) void stopDriverLocationSharing({ clearRemote: true, message: "Location sharing stopped because you signed out." });
+    sessionUserId = null;
     clearPassengerSessionState();
     if (currentQuote?.id) invalidateRouteAndQuote("You’re signed out. Get a new public estimate or sign in to request a ride.");
     showPublicPlanner();
     return;
   }
+
+  const nextUserId = session.user?.id || null;
+  if (sessionUserId && nextUserId && sessionUserId !== nextUserId) {
+    if (driverLocationSession) void stopDriverLocationSharing({ clearRemote: true, message: "Location sharing stopped because the account changed." });
+    clearPassengerSessionState();
+  }
+  sessionUserId = nextUserId;
 
   appShell.dataset.authState = "checking-account";
   try {
@@ -1924,7 +3424,7 @@ async function synchronizeSession(session) {
     if (sequence !== sessionSequence) return;
     const profile = result?.profile ?? result;
     showRoleView(profile, session.user?.email);
-    if (profile.role === "passenger") void loadHistory({ quiet: true });
+    if (isCustomerMode()) void loadHistory({ quiet: true });
   } catch (error) {
     if (sequence !== sessionSequence) return;
     const message = errorMessage(error, "We couldn’t verify this account.");
@@ -1947,14 +3447,7 @@ async function loadPublicPricing() {
       ![rates.baseFare, rates.perMile, rates.perMinute, rates.minimumFare, rates.bookingFee].every(Number.isFinite) ||
       !(rates.stopFeePerStop === null || Number.isFinite(rates.stopFeePerStop))
     ) throw new Error("The rate schedule is incomplete.");
-    text("#rate-base", formatCurrency(rates.baseFare, result.currency));
-    text("#rate-mile", `${formatCurrency(rates.perMile, result.currency)} / mile`);
-    text("#rate-minute", `${formatCurrency(rates.perMinute, result.currency)} / minute`);
-    text("#rate-minimum", formatCurrency(rates.minimumFare, result.currency));
-    text("#rate-booking", formatCurrency(rates.bookingFee, result.currency));
-    hidden("#rate-stop-row", false);
-    text("#rate-stop", rates.stopFeePerStop === null ? "Not set" : formatCurrency(rates.stopFeePerStop, result.currency));
-    hidden("#pricing-list", false);
+    renderPricingSchedule(result);
   } catch (error) {
     hidden("#pricing-list", true);
     hidden("#pricing-error", false);
@@ -1962,6 +3455,161 @@ async function loadPublicPricing() {
     text("#pricing-error", errorMessage(error, "Sample rates are unavailable right now."));
   } finally {
     hidden("#pricing-loading", true);
+  }
+}
+
+function renderPricingSchedule(result) {
+  currentRateSchedule = result;
+  const { rates, currency } = result;
+  text("#rate-base", formatCurrency(rates.baseFare, currency));
+  text("#rate-mile", `${formatCurrency(rates.perMile, currency)} / mile`);
+  text("#rate-minute", `${formatCurrency(rates.perMinute, currency)} / minute`);
+  text("#rate-minimum", formatCurrency(rates.minimumFare, currency));
+  text("#rate-booking", formatCurrency(rates.bookingFee, currency));
+  hidden("#rate-stop-row", false);
+  text("#rate-stop", rates.stopFeePerStop === null ? "Not set" : formatCurrency(rates.stopFeePerStop, currency));
+  hidden("#pricing-list", false);
+  const form = $("#owner-rate-form");
+  form.hidden = !pricingAdmin;
+  if (pricingAdmin) {
+    $("#owner-rate-base").value = String(rates.baseFare);
+    $("#owner-rate-mile").value = String(rates.perMile);
+    $("#owner-rate-minute").value = String(rates.perMinute);
+    $("#owner-rate-minimum").value = String(rates.minimumFare);
+    $("#owner-rate-booking").value = String(rates.bookingFee);
+    $("#owner-rate-stop").value = rates.stopFeePerStop === null ? "" : String(rates.stopFeePerStop);
+  }
+}
+
+function setDriverDirectoryBusy(busy) {
+  const form = $("#driver-directory-form");
+  form.setAttribute("aria-busy", String(busy));
+  $("#driver-directory-visible").disabled = busy || !driverDirectoryLoaded;
+  $("#driver-directory-name").disabled = busy || !driverDirectoryLoaded || !$("#driver-directory-visible").checked;
+  $("#driver-directory-save").disabled = busy || !driverDirectoryLoaded || !navigator.onLine;
+}
+
+async function loadDriverDirectoryProfile({ force = false } = {}) {
+  if (signedInRole !== "driver" || driverView.hidden || !bookingApi || isLoadingDriverDirectory || (driverDirectoryLoaded && !force)) return;
+  const sequence = ++driverDirectoryRequestSequence;
+  isLoadingDriverDirectory = true;
+  setDriverDirectoryBusy(true);
+  hidden("#driver-directory-loading", false);
+  hidden("#driver-directory-error", true);
+  hidden("#driver-directory-retry", true);
+  try {
+    const result = await bookingApi.getDriverDirectoryProfile();
+    if (sequence !== driverDirectoryRequestSequence || signedInRole !== "driver") return;
+    $("#driver-directory-visible").checked = result.profile.visible;
+    $("#driver-directory-name").value = result.profile.displayName;
+    $("#driver-directory-name").required = result.profile.visible;
+    setDriverDirectoryBusy(false);
+    driverDirectoryLoaded = true;
+  } catch (error) {
+    if (sequence !== driverDirectoryRequestSequence) return;
+    hidden("#driver-directory-error", false);
+    text("#driver-directory-error", errorMessage(error, "We couldn’t load your directory profile."));
+    hidden("#driver-directory-retry", false);
+  } finally {
+    if (sequence === driverDirectoryRequestSequence) {
+      hidden("#driver-directory-loading", true);
+      isLoadingDriverDirectory = false;
+      setDriverDirectoryBusy(false);
+    }
+  }
+}
+
+async function saveDriverDirectoryProfile(event) {
+  event.preventDefault();
+  if (
+    signedInRole !== "driver" || !bookingApi || !navigator.onLine ||
+    isSavingDriverDirectory
+  ) return;
+  const form = $("#driver-directory-form");
+  const visible = $("#driver-directory-visible").checked;
+  const displayName = $("#driver-directory-name").value.trim();
+  $("#driver-directory-name").required = visible;
+  $("#driver-directory-name").setCustomValidity(visible && displayName.length < 2
+    ? "Enter a display name with at least two characters to opt in."
+    : "");
+  if (!form.reportValidity()) return;
+  isSavingDriverDirectory = true;
+  setDriverDirectoryBusy(true);
+  hidden("#driver-directory-save-error", true);
+  hidden("#driver-directory-status", false);
+  text("#driver-directory-status", "Saving your directory profile…");
+  const sequence = driverDirectoryRequestSequence;
+  try {
+    const result = await bookingApi.updateDriverDirectoryProfile({ visible, displayName });
+    if (sequence !== driverDirectoryRequestSequence || signedInRole !== "driver") return;
+    $("#driver-directory-visible").checked = result.profile.visible;
+    $("#driver-directory-name").value = result.profile.displayName;
+    $("#driver-directory-name").required = result.profile.visible;
+    text("#driver-directory-status", result.profile.visible
+      ? "Your profile is listed for customer driver preferences."
+      : "Your profile is no longer listed in the customer directory.");
+    driverDirectoryLoaded = true;
+  } catch (error) {
+    if (sequence !== driverDirectoryRequestSequence) return;
+    hidden("#driver-directory-save-error", false);
+    text("#driver-directory-save-error", errorMessage(error, "We couldn’t save your directory profile. Try again."));
+    hidden("#driver-directory-status", true);
+  } finally {
+    if (sequence === driverDirectoryRequestSequence) {
+      isSavingDriverDirectory = false;
+      setDriverDirectoryBusy(false);
+    }
+  }
+}
+
+async function saveOwnerRates(event) {
+  event.preventDefault();
+  const form = $("#owner-rate-form");
+  if (!pricingAdmin || !bookingApi || isSavingOwnerRates) return;
+  if (!navigator.onLine) {
+    hidden("#owner-rate-error", false);
+    text("#owner-rate-error", "Connect to the internet before saving rates.");
+    return;
+  }
+  if (!form.reportValidity()) return;
+  const rates = {
+    baseFare: $("#owner-rate-base").valueAsNumber,
+    perMile: $("#owner-rate-mile").valueAsNumber,
+    perMinute: $("#owner-rate-minute").valueAsNumber,
+    minimumFare: $("#owner-rate-minimum").valueAsNumber,
+    bookingFee: $("#owner-rate-booking").valueAsNumber,
+    stopFeePerStop: $("#owner-rate-stop").value.trim() === "" ? null : $("#owner-rate-stop").valueAsNumber,
+  };
+  if (Object.values(rates).some((value) => value !== null && (!Number.isFinite(value) || value < 0))) {
+    hidden("#owner-rate-error", false);
+    text("#owner-rate-error", "Enter non-negative amounts for every rate, or leave the per-stop rate unset.");
+    return;
+  }
+  isSavingOwnerRates = true;
+  form.setAttribute("aria-busy", "true");
+  $("#owner-rate-save").disabled = true;
+  hidden("#owner-rate-error", true);
+  hidden("#owner-rate-status", false);
+  text("#owner-rate-status", "Saving provisional rates for future quotes…");
+  const ownerSessionSequence = sessionSequence;
+  const ownerUserId = sessionUserId;
+  try {
+    const result = await bookingApi.updateAdminRates({ rates });
+    if (ownerSessionSequence !== sessionSequence || ownerUserId !== sessionUserId || !pricingAdmin) return;
+    renderPricingSchedule(result);
+    hidden("#owner-rate-status", false);
+    text("#owner-rate-status", "Saved. New quotes will use these provisional rates; existing quotes are unchanged.");
+  } catch (error) {
+    if (ownerSessionSequence !== sessionSequence || ownerUserId !== sessionUserId) return;
+    hidden("#owner-rate-error", false);
+    text("#owner-rate-error", errorMessage(error, "We couldn’t save the rate schedule. Review the amounts and try again."));
+    hidden("#owner-rate-status", true);
+  } finally {
+    if (ownerSessionSequence === sessionSequence && ownerUserId === sessionUserId) {
+      isSavingOwnerRates = false;
+      form.removeAttribute("aria-busy");
+      $("#owner-rate-save").disabled = !pricingAdmin || !navigator.onLine;
+    }
   }
 }
 
@@ -1988,6 +3636,12 @@ async function initializeApplication() {
   } catch {
     routeMap = null;
   }
+  try {
+    const trackingMapElement = $("#ride-tracking-map");
+    trackingRouteMap = trackingMapElement ? createRouteMap(trackingMapElement) : null;
+  } catch {
+    trackingRouteMap = null;
+  }
   if ("serviceWorker" in navigator) {
     navigator.serviceWorker.register("/service-worker.js", { scope: "/" }).catch(() => {
       // The online booking experience still works when offline installation is unavailable.
@@ -2008,14 +3662,21 @@ async function initializeApplication() {
     if (!response.ok || !configuration?.supabaseUrl || !configuration?.supabasePublishableKey) {
       throw new Error(configuration?.error?.message || "Steadlane account setup is not complete yet.");
     }
+    accountConfigurationUnavailable = false;
     bookingRequestsEnabled = configuration.bookingRequestsEnabled === true;
     stripePaymentsEnabled = configuration.stripePaymentsEnabled === true;
+    rideLifecycleEnabled = configuration.rideLifecycleEnabled === true;
+    driverTrackingEnabled = configuration.driverTrackingEnabled === true;
+    driverEarningsEnabled = configuration.driverEarningsEnabled === true;
+    supportTicketsEnabled = configuration.supportTicketsEnabled === true;
     updatePaymentMethodCopy();
     if (currentQuote) updateQuoteActions(currentQuote);
     authClient = createAuthClient(configuration);
     bookingApi = createBookingApi(authClient);
   } catch (error) {
     authClient = null;
+    accountConfigurationUnavailable = true;
+    hidden("#account-setup-notice", false);
     try {
       bookingApi = createBookingApi(null);
     } catch {
@@ -2031,6 +3692,8 @@ async function initializeApplication() {
     $("#forgot-password-button").disabled = true;
     for (const input of $("#password-recovery-form").querySelectorAll("input, button")) input.disabled = true;
   }
+
+  updateNetworkState();
 
   if (!authClient) {
     showPublicPlanner();
@@ -2070,6 +3733,21 @@ function updateNetworkState() {
   setCheckoutButton(payForPendingRideButton, currentBookingStatus === "requested" ? currentBooking : null, { opening: activeCheckoutBookingId === currentBooking?.id });
   signInButton.disabled = !navigator.onLine || Boolean(authSetupError) || !authClient;
   updateDriverAvailabilityControls();
+  setDriverDirectoryBusy(isSavingDriverDirectory || isLoadingDriverDirectory);
+  $("#driver-directory-retry").disabled = !navigator.onLine;
+  $("#customer-drivers-retry").disabled = !navigator.onLine;
+  $("#owner-rate-save").disabled = !navigator.onLine || !pricingAdmin || isSavingOwnerRates;
+  const favoriteRows = [...$("#customer-favorites-list").children];
+  for (const button of $$("#customer-favorites-list [data-favorite-action]")) {
+    const index = favoriteRows.indexOf(button.closest("li"));
+    const edgeDisabled = button.dataset.favoriteAction === "up" && index === 0 ||
+      button.dataset.favoriteAction === "down" && index === favoriteRows.length - 1;
+    button.disabled = !navigator.onLine || isSavingCustomerFavorites || edgeDisabled;
+  }
+  for (const button of $$("#customer-driver-list [data-driver-favorite]")) {
+    button.disabled = !navigator.onLine || isSavingCustomerFavorites ||
+      (button.dataset.driverFavorite === "add" && customerFavoriteIds.length >= 20);
+  }
   for (const button of $$("#driver-list [data-action]")) {
     const request = button.closest("[data-driver-request]");
     button.disabled = !navigator.onLine || !driverActionAllowed(button.dataset.action, request);
@@ -2080,12 +3758,27 @@ function updateNetworkState() {
   for (const button of $$("#history-list [data-history-pay]")) {
     button.disabled = !navigator.onLine || activeCheckoutBookingId === button.dataset.bookingId;
   }
+  for (const button of $$("#driver-list [data-driver-lifecycle]")) {
+    const request = button.closest("[data-driver-request]");
+    button.disabled = !navigator.onLine || !rideLifecycleEnabled || !nextRideStatuses[String(request?.dataset.bookingStatus || "").toLowerCase()];
+  }
+  for (const button of $$("#driver-list [data-driver-location='start']")) {
+    button.disabled = !navigator.onLine || !driverTrackingEnabled;
+  }
+  $("#ride-tracking-refresh").disabled = !navigator.onLine || !driverTrackingEnabled || !selectedTrackingBookingId || Boolean(trackingBookingInFlight);
+  $("#driver-earnings-refresh").disabled = !navigator.onLine || !driverEarningsEnabled || isLoadingDriverEarnings;
+  $("#support-submit-button").disabled = !navigator.onLine || !supportTicketsEnabled || isSubmittingSupport;
+  $("#support-history-retry-button").disabled = !navigator.onLine || !supportTicketsEnabled;
   if (navigator.onLine) {
     if (!passengerView.hidden && (!$("#passenger-history-panel").hidden || currentBooking)) {
       void loadHistory({ quiet: true });
     }
     if (!driverView.hidden) void loadDriverQueue({ quiet: true });
     if (!driverView.hidden) void loadDriverAvailability();
+    if (!driverView.hidden) void loadDriverEarnings({ quiet: true });
+    if (!passengerView.hidden && !$("#passenger-history-panel").hidden) void loadSelectedRideTracking({ quiet: true });
+    if (!passengerView.hidden && !$("#passenger-support-panel").hidden) void loadSupportHistory({ quiet: true });
+    if (driverLocationSession) void sendDriverLocation(driverLocationSession);
   }
 }
 
@@ -2302,6 +3995,7 @@ $("#sign-out-button").addEventListener("click", async () => {
   const button = $("#sign-out-button");
   button.disabled = true;
   try {
+    if (driverLocationSession) await stopDriverLocationSharing({ clearRemote: true, message: "Location sharing stopped because you signed out." });
     const { error } = await authClient.auth.signOut();
     if (error) throw error;
     showPublicPlanner("You are signed out. Your trip plan is still here.");
@@ -2320,6 +4014,9 @@ $("#nav-driver").addEventListener("click", () => {
   if (driverNavButton.hidden) return;
   showDriverView();
 });
+
+customerModeButton.addEventListener("click", () => switchPortalMode("customer"));
+driverModeButton.addEventListener("click", () => switchPortalMode("driver"));
 
 rideForm.addEventListener("submit", requestRouteAndFare);
 rideForm.addEventListener("input", (event) => {
@@ -2364,8 +4061,83 @@ payForPendingRideButton.addEventListener("click", () => void startCheckout({
   feedback: $("#pending-checkout-feedback"),
 }));
 $("#driver-list").addEventListener("click", (event) => void handleDriverAction(event));
+$("#customer-driver-options").addEventListener("change", (event) => {
+  const radio = event.target.closest('input[name="requestedDriverId"]');
+  if (!radio || !radio.checked) return;
+  if (radio.value) {
+    const driver = customerDrivers.find((item) => item.id === radio.value);
+    if (!driver || (driver.available === false && !currentTrip?.recurrence)) return;
+  }
+  preferredDriverId = radio.value || null;
+  setFormError(rideFormError, "");
+});
+$("#customer-driver-list").addEventListener("click", (event) => {
+  const button = event.target.closest("[data-driver-favorite]");
+  if (!button || button.disabled) return;
+  changeCustomerFavorite(button.dataset.driverId, button.dataset.driverFavorite);
+});
+$("#customer-favorites-list").addEventListener("click", (event) => {
+  const button = event.target.closest("[data-favorite-action]");
+  if (!button || button.disabled) return;
+  changeCustomerFavorite(button.dataset.driverId, button.dataset.favoriteAction);
+});
+$("#customer-drivers-retry").addEventListener("click", () => {
+  if (currentTrip) void loadCustomerDriverPreferences(currentTrip.pickupAt);
+});
 $("#history-list").addEventListener("click", (event) => void handleHistoryAction(event));
+$("#ride-tracking-booking").addEventListener("change", () => {
+  selectedTrackingBookingId = $("#ride-tracking-booking").value || null;
+  if (selectedTrackingBookingId) void loadSelectedRideTracking();
+});
+$("#ride-tracking-refresh").addEventListener("click", () => void loadSelectedRideTracking());
+$("#driver-earnings-refresh").addEventListener("click", () => void loadDriverEarnings());
+$("#support-ride").addEventListener("change", () => void loadSupportHistory());
+$("#support-history-retry-button").addEventListener("click", () => void loadSupportHistory());
+$("#support-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  void submitSupportRequest();
+});
+$("#support-message").addEventListener("input", () => {
+  hidden("#support-submit-error", true);
+  hidden("#support-submit-status", true);
+  $("#support-message").setCustomValidity("");
+});
 $("#availability-form").addEventListener("submit", (event) => void saveDriverAvailability(event));
+$("#driver-directory-form").addEventListener("submit", (event) => void saveDriverDirectoryProfile(event));
+$("#driver-directory-visible").addEventListener("change", () => {
+  $("#driver-directory-name").required = $("#driver-directory-visible").checked;
+  setDriverDirectoryBusy(false);
+  hidden("#driver-directory-save-error", true);
+  hidden("#driver-directory-status", true);
+});
+$("#driver-directory-name").addEventListener("input", () => {
+  $("#driver-directory-name").setCustomValidity("");
+  hidden("#driver-directory-save-error", true);
+});
+$("#driver-directory-retry").addEventListener("click", () => void loadDriverDirectoryProfile({ force: true }));
+$("#driver-distance-button").addEventListener("click", requestDriverDistanceFix);
+$("#owner-rate-form").addEventListener("submit", (event) => void saveOwnerRates(event));
+for (const input of $$("#owner-rate-form input")) {
+  input.addEventListener("input", () => {
+    hidden("#owner-rate-error", true);
+    hidden("#owner-rate-status", true);
+  });
+}
+$("#driver-offer-review").addEventListener("click", () => {
+  const dialog = $("#driver-offer-dialog");
+  if (dialog.open) dialog.close();
+  const heading = $("#driver-queue-heading");
+  heading.focus();
+  $("#driver-list").scrollIntoView({ block: "start", behavior: "smooth" });
+});
+$("#driver-offer-close").addEventListener("click", () => {
+  if ($("#driver-offer-dialog").open) $("#driver-offer-dialog").close();
+});
+$("#driver-offer-dialog").addEventListener("close", () => {
+  const target = driverOfferDialogReturnFocus;
+  driverOfferDialogReturnFocus = null;
+  if (target?.isConnected && !driverView.hidden && !document.hidden) target.focus();
+});
 $("#availability-retry-button").addEventListener("click", () => void loadDriverAvailability());
 for (const checkbox of $$(".availability-day input[name='availability-day']")) {
   checkbox.addEventListener("change", () => {
@@ -2379,26 +4151,59 @@ for (const checkbox of $$(".availability-day input[name='availability-day']")) {
 }
 
 window.addEventListener("focus", () => {
-  if (!passengerView.hidden && (!$("#passenger-history-panel").hidden || currentBooking)) {
+  if (!document.hidden && !passengerView.hidden && (
+    !$("#passenger-history-panel").hidden || currentBooking || (isCustomerMode() && hasPendingHistoryRide())
+  )) {
     void loadHistory({ quiet: true });
   }
   if (!driverView.hidden) void loadDriverQueue({ quiet: true });
 });
 
-window.setInterval(() => {
-  if (!navigator.onLine) return;
-  if (!passengerView.hidden && currentBooking && (
-    bookingStatusCopy(currentBooking.status) === "requested" ||
-    (bookingStatusCopy(currentBooking.status) === "accepted" && !["paid", "partially_refunded", "refunded"].includes(currentBooking.paymentStatus))
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) {
+    clearDriverDistanceFix("One-time location fix discarded when the page left the foreground.");
+    if (driverLocationSession) {
+      void stopDriverLocationSharing({ clearRemote: true, message: "Location sharing stopped because this page is no longer visible." });
+    }
+    return;
+  }
+  if (!passengerView.hidden && (
+    !$("#passenger-history-panel").hidden || currentBooking || (isCustomerMode() && hasPendingHistoryRide())
   )) {
     void loadHistory({ quiet: true });
+  }
+  if (!driverView.hidden) {
+    void loadDriverQueue({ quiet: true });
+    void loadDriverEarnings({ quiet: true });
+  }
+});
+
+window.setInterval(() => {
+  if (!navigator.onLine) return;
+  if (!document.hidden && !passengerView.hidden) {
+    const currentBookingNeedsRefresh = currentBooking && (
+      bookingStatusCopy(currentBooking.status) === "requested" ||
+      (bookingStatusCopy(currentBooking.status) === "accepted" && !["paid", "partially_refunded", "refunded"].includes(currentBooking.paymentStatus))
+    );
+    const customerHasPendingHistoryRide = isCustomerMode() && hasPendingHistoryRide();
+    if (currentBookingNeedsRefresh || customerHasPendingHistoryRide) {
+      void loadHistory({ quiet: true });
+    }
   }
   if (!driverView.hidden) void loadDriverQueue({ quiet: true });
 }, 30_000);
 
+window.setInterval(() => {
+  if (!navigator.onLine || passengerView.hidden || $("#passenger-history-panel").hidden || !driverTrackingEnabled) return;
+  void loadSelectedRideTracking({ quiet: true });
+}, 15_000);
+
 window.addEventListener("beforeunload", () => {
+  clearDriverDistanceFix("Location has not been requested.");
+  if (driverLocationSession) void stopDriverLocationSharing({ clearRemote: true, message: "Location sharing stopped because you left the page." });
   authSubscription?.unsubscribe();
   routeMap?.destroy();
+  trackingRouteMap?.destroy();
   clearTimeout(quoteExpiryTimer);
   for (const state of Object.values(autocomplete)) {
     clearTimeout(state.timer);

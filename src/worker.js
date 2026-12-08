@@ -20,12 +20,18 @@ const QUOTE_LIFETIME_MS = 10 * 60 * 1000;
 const PRICING_VERSION = "sample-v1";
 const WEEKLY_SCHEDULE_TIME_ZONE = "America/New_York";
 const PAYMENT_METHODS = new Set(["card", "cash", "cash_app", "venmo", "zelle", "tap_to_pay", "other"]);
+const RIDE_LIFECYCLE_STATUSES = new Set(["driver_en_route", "arrived", "in_progress", "completed"]);
+const SUPPORT_CATEGORIES = new Set(["safety", "ride", "payment", "account", "other"]);
+const BOOKING_STATUSES = new Set([
+  "pending", "assigned", "driver_en_route", "arrived", "in_progress", "completed", "cancelled",
+]);
 const ADDRESS_SEARCH_AREA = Object.freeze({
   westLongitude: -90,
   eastLongitude: -80,
   southLatitude: 36,
   northLatitude: 42.2,
 });
+const CVG_AIRPORT_OFFICIAL_NAME = "Cincinnati/Northern Kentucky International Airport";
 const SERVICE_STATE_CODES = new Set(["OH", "KY", "IN"]);
 const SERVICE_STATE_NAMES = new Map([
   ["OHIO", "OH"],
@@ -34,6 +40,7 @@ const SERVICE_STATE_NAMES = new Map([
 ]);
 const BOOKING_COLUMNS = [
   "id",
+  "passenger_id",
   "pickup_label",
   "destination_label",
   "pickup_at",
@@ -46,11 +53,17 @@ const BOOKING_COLUMNS = [
   "stop_count",
   "currency",
   "status",
+  "dispatch_status",
+  "cancellation_reason",
   "payment_method",
   "payment_status",
   "payment_authorized_at",
   "payment_received_at",
   "payment_received_by",
+  "driver_en_route_at",
+  "arrived_at",
+  "in_progress_at",
+  "completed_at",
   "assigned_driver_id",
   "recurring_series_id",
   "created_at",
@@ -149,6 +162,14 @@ function bookingRequestsEnabled(env) {
   return env.BOOKING_ENABLED === "true";
 }
 
+function featureEnabled(env, name) {
+  return env[name] === "true";
+}
+
+function requireFeatureEnabled(env, name, code, message) {
+  if (!featureEnabled(env, name)) fail(503, code, message);
+}
+
 function requireBookingRequestsEnabled(env) {
   if (!bookingRequestsEnabled(env)) {
     fail(503, "booking_not_enabled", "Ride requests are not open yet.");
@@ -177,8 +198,85 @@ function fareRates(env) {
   };
 }
 
-function ratePayload(env) {
-  const rates = fareRates(env);
+function isWholeCentAmount(value) {
+  const cents = value * 100;
+  const roundedCents = Math.round(cents);
+  const tolerance = Number.EPSILON * Math.max(1, Math.abs(cents));
+  return Number.isSafeInteger(roundedCents) && Math.abs(cents - roundedCents) <= tolerance;
+}
+
+function validatePricingRates(rates) {
+  const keys = ["baseFare", "perMile", "perMinute", "minimumFare", "bookingFee", "stopFeePerStop"];
+  if (!isPlainObject(rates) || Object.keys(rates).length !== keys.length || keys.some((key) => !Object.hasOwn(rates, key))) {
+    fail(502, "pricing_invalid_response", "The pricing service returned an invalid schedule.");
+  }
+  for (const key of keys.slice(0, 5)) {
+    const value = rates[key];
+    if (!Number.isFinite(value) || value < 0 || value > 5_000 || !isWholeCentAmount(value)) {
+      fail(502, "pricing_invalid_response", "The pricing service returned an invalid schedule.");
+    }
+  }
+  if (rates.stopFeePerStop !== null && (
+    !Number.isFinite(rates.stopFeePerStop) || rates.stopFeePerStop < 0.01 || rates.stopFeePerStop > 5_000 ||
+    !isWholeCentAmount(rates.stopFeePerStop)
+  )) {
+    fail(502, "pricing_invalid_response", "The pricing service returned an invalid schedule.");
+  }
+  return { ...rates };
+}
+
+function samplePricingSchedule(env) {
+  return { rates: fareRates(env), pricingVersion: PRICING_VERSION };
+}
+
+function normalizePricingSchedule(payload) {
+  if (
+    !isPlainObject(payload) ||
+    payload.currency !== "USD" ||
+    payload.provisional !== true ||
+    typeof payload.pricingVersion !== "string" ||
+    !/^sample-v[1-9]\d*$/.test(payload.pricingVersion)
+  ) {
+    fail(502, "pricing_invalid_response", "The pricing service returned an invalid schedule.");
+  }
+  return { rates: validatePricingRates(payload.rates), pricingVersion: payload.pricingVersion };
+}
+
+async function getPricingSchedule(env) {
+  const config = currentConfig(env);
+  if (!config) return samplePricingSchedule(env);
+  let response;
+  try {
+    response = await fetch(`${config.supabaseUrl}/rest/v1/rpc/get_pricing_schedule`, {
+      method: "POST",
+      headers: {
+        apikey: config.supabasePublishableKey,
+        accept: "application/json",
+        "content-type": "application/json",
+      },
+      body: "{}",
+      signal: AbortSignal.timeout(12_000),
+      cache: "no-store",
+    });
+  } catch {
+    fail(502, "pricing_unavailable", "The fare schedule could not be reached.");
+  }
+  let payload = null;
+  try {
+    payload = await response.json();
+  } catch {
+    if (response.ok) fail(502, "pricing_invalid_response", "The pricing service returned an invalid schedule.");
+  }
+  if (!response.ok) {
+    if (response.status === 404 && payload?.code === "PGRST202") return samplePricingSchedule(env);
+    readUpstreamJson(new Response(JSON.stringify(payload), { status: response.status }), "database");
+    fail(502, "pricing_unavailable", "The fare schedule could not be read.");
+  }
+  return normalizePricingSchedule(payload);
+}
+
+function ratePayload(schedule) {
+  const rates = schedule.rates;
   return {
     currency: "USD",
     provisional: true,
@@ -292,6 +390,9 @@ async function readUpstreamJson(response, serviceName) {
     if (serviceName === "database" && response.status === 403) {
       fail(403, "not_allowed", "You do not have permission to do that.");
     }
+    if (serviceName === "database" && response.status === 404 && payload?.code === "PGRST202") {
+      fail(503, "database_rpc_unavailable", "The requested database feature is not installed yet.");
+    }
     if (serviceName === "database" && payload?.code === "23505") {
       fail(409, "already_processed", "This request was already used or processed.");
     }
@@ -310,6 +411,8 @@ async function readUpstreamJson(response, serviceName) {
       if (message.includes("stop pricing")) fail(409, "stop_pricing_required", "A stop fee must be configured before this route can be booked.");
       if (message.includes("decision already recorded")) fail(409, "decision_recorded", "You already responded to this ride request.");
       if (message.includes("driver is not available")) fail(409, "driver_unavailable", "This pickup is outside your saved availability.");
+      if (message.includes("requested driver is not listed")) fail(409, "driver_not_listed", "That driver is not currently listed for ride requests.");
+      if (message.includes("drivers cannot request themselves")) fail(400, "self_driver_request", "Choose another driver for this ride.");
       if (message.includes("payment method already selected")) fail(409, "payment_method_locked", "This ride already has a payment method. Cancel the pending request to choose another.");
       if (message.includes("weekly rides require")) fail(400, "arrival_payment_required", "Weekly rides need a payment method collected on arrival.");
       if (message.includes("fresh card authorization")) fail(409, "card_authorization_required", "A current card hold is required before a driver can accept this ride.");
@@ -317,6 +420,12 @@ async function readUpstreamJson(response, serviceName) {
       if (message.includes("ride is not paid on arrival") || message.includes("arrival payment is not due")) fail(409, "arrival_payment_not_due", "This ride is not ready to record an arrival payment.");
       if (message.includes("accepted before payment")) fail(409, "ride_not_accepted", "The driver must accept this ride before payment is available.");
       if (message.includes("fare is not payable")) fail(409, "fare_unavailable", "This stored fare cannot be paid yet.");
+      if (message.includes("feature is disabled")) fail(503, "feature_gate_closed", "This ride feature is not enabled in the database yet.");
+      if (message.includes("invalid lifecycle transition")) fail(409, "invalid_lifecycle_transition", "That ride status change is not allowed.");
+      if (message.includes("overlapping active ride")) fail(409, "driver_overlap", "This pickup overlaps another ride already assigned to you.");
+      if (message.includes("location point is stale")) fail(409, "stale_location", "This location update is too old. Send a fresh position.");
+      if (message.includes("limited to one every five seconds")) fail(429, "location_rate_limited", "Wait five seconds before sending another location update.");
+      if (message.includes("support request details")) fail(400, "invalid_support_request", "Check the support category and message.");
       if (message.includes("role")) fail(403, "role_required", "This account is not authorized for that action.");
     }
     fail(502, `${serviceName}_unavailable`, "A connected service could not complete the request.");
@@ -388,7 +497,12 @@ async function supabaseRequest(env, path, { method = "GET", accessToken, secretK
     "/rest/v1/rpc/record_unavailable_booking_checkout_session",
     "/rest/v1/rpc/expire_booking_checkout_session",
     "/rest/v1/rpc/record_stale_booking_payment_success",
+    "/rest/v1/rpc/claim_pending_booking_payment_releases",
+    "/rest/v1/rpc/complete_booking_payment_release",
+    "/rest/v1/rpc/retry_booking_payment_release",
+    "/rest/v1/rpc/review_booking_payment_release",
     "/rest/v1/rpc/process_stripe_webhook_event",
+    "/rest/v1/rpc/record_booking_eta",
   ]);
   const allowedSecretOperation =
     (path === "/rest/v1/ride_quotes" && method === "POST") ||
@@ -480,13 +594,30 @@ async function getProfile(user, env) {
   return rows[0];
 }
 
-async function requirePassenger(user, env) {
+async function getPricingAdmin(user, env) {
+  try {
+    const result = await supabaseRequest(env, "/rest/v1/rpc/get_my_pricing_admin", {
+      method: "POST",
+      accessToken: user.token,
+      body: {},
+    });
+    if (typeof result !== "boolean") fail(502, "profile_invalid_response", "The account service returned an invalid profile.");
+    return result;
+  } catch (error) {
+    if (error instanceof HttpError && error.code === "database_rpc_unavailable") return false;
+    throw error;
+  }
+}
+
+async function requireCustomer(user, env) {
   const profile = await getProfile(user, env);
-  if (profile.role !== "passenger") fail(403, "passenger_required", "Passenger access is required for this action.");
+  if (profile.role !== "passenger" && profile.role !== "driver") {
+    fail(403, "customer_access_required", "Customer access is required for this action.");
+  }
   return profile;
 }
 
-function formatProfile(user, profile) {
+function formatProfile(user, profile, pricingAdmin = false) {
   return {
     id: profile.id,
     email: user.email,
@@ -494,7 +625,154 @@ function formatProfile(user, profile) {
     full_name: profile.full_name,
     phone: profile.phone,
     created_at: profile.created_at,
+    pricingAdmin,
   };
+}
+
+function validateRateUpdate(rates) {
+  const keys = ["baseFare", "perMile", "perMinute", "minimumFare", "bookingFee", "stopFeePerStop"];
+  if (!isPlainObject(rates) || Object.keys(rates).length !== keys.length || keys.some((key) => !Object.hasOwn(rates, key))) {
+    fail(400, "invalid_rates", "Enter all six fare values using whole cents.");
+  }
+  for (const key of keys.slice(0, 5)) {
+    if (!Number.isFinite(rates[key]) || rates[key] < 0 || rates[key] > 5_000 || !isWholeCentAmount(rates[key])) {
+      fail(400, "invalid_rates", "Fare values must be between $0 and $5,000 using whole cents.");
+    }
+  }
+  if (rates.stopFeePerStop !== null && (
+    !Number.isFinite(rates.stopFeePerStop) || rates.stopFeePerStop < 0.01 || rates.stopFeePerStop > 5_000 ||
+    !isWholeCentAmount(rates.stopFeePerStop)
+  )) {
+    fail(400, "invalid_rates", "The optional stop fee must be null or between $0.01 and $5,000 using whole cents.");
+  }
+  return { ...rates };
+}
+
+function normalizeDirectoryProfile(payload) {
+  const profile = payload?.profile;
+  if (
+    !isPlainObject(profile) || typeof profile.visible !== "boolean" ||
+    !(profile.displayName === null || (typeof profile.displayName === "string" && profile.displayName.length >= 2 && profile.displayName.length <= 120)) ||
+    (profile.visible && profile.displayName === null)
+  ) {
+    fail(502, "directory_invalid_response", "The driver directory returned an invalid profile.");
+  }
+  return { profile: { visible: profile.visible, displayName: profile.displayName } };
+}
+
+async function listCustomerDrivers(request, env, user) {
+  const profile = await requireCustomer(user, env);
+  const pickupParam = new URL(request.url).searchParams.get("pickupAt");
+  const pickupAt = pickupParam === null ? null : validatePickupAt(pickupParam);
+  const result = await supabaseRequest(env, "/rest/v1/rpc/list_customer_drivers", {
+    method: "POST",
+    accessToken: user.token,
+    body: { p_pickup_at: pickupAt },
+  });
+  if (!isPlainObject(result) || !Array.isArray(result.drivers) || result.drivers.length > 500) {
+    fail(502, "directory_invalid_response", "The driver directory returned invalid results.");
+  }
+  const seen = new Set();
+  const drivers = result.drivers.map((driver) => {
+    if (
+      !isPlainObject(driver) || !validUuid(driver.id) || driver.id === user.id ||
+      typeof driver.displayName !== "string" || driver.displayName.trim().length < 2 || driver.displayName.length > 120 ||
+      !(driver.available === null || typeof driver.available === "boolean") ||
+      typeof driver.isFavorite !== "boolean" ||
+      !(driver.favoritePosition === null || (Number.isInteger(driver.favoritePosition) && driver.favoritePosition >= 1 && driver.favoritePosition <= 20)) ||
+      seen.has(driver.id)
+    ) {
+      fail(502, "directory_invalid_response", "The driver directory returned invalid results.");
+    }
+    seen.add(driver.id);
+    return {
+      id: driver.id,
+      displayName: driver.displayName,
+      available: driver.available,
+      isFavorite: driver.isFavorite,
+      favoritePosition: driver.favoritePosition,
+    };
+  });
+  return { drivers };
+}
+
+async function getCustomerFavorites(env, user) {
+  await requireCustomer(user, env);
+  const result = await supabaseRequest(env, "/rest/v1/rpc/get_customer_favorites", {
+    method: "POST", accessToken: user.token, body: {},
+  });
+  if (!isPlainObject(result) || !Array.isArray(result.driverIds) || result.driverIds.length > 20 ||
+    result.driverIds.some((id) => !validUuid(id)) || new Set(result.driverIds).size !== result.driverIds.length) {
+    fail(502, "favorites_invalid_response", "The saved driver list is invalid.");
+  }
+  return { driverIds: result.driverIds };
+}
+
+async function setCustomerFavorites(request, env, user) {
+  await requireCustomer(user, env);
+  const body = await readJson(request);
+  if (
+    Object.keys(body).some((key) => key !== "driverIds") || !Array.isArray(body.driverIds) ||
+    body.driverIds.length > 20 || body.driverIds.some((id) => !validUuid(id) || id === user.id) ||
+    new Set(body.driverIds).size !== body.driverIds.length
+  ) {
+    fail(400, "invalid_favorites", "Choose up to 20 unique listed drivers.");
+  }
+  const result = await supabaseRequest(env, "/rest/v1/rpc/set_customer_favorites", {
+    method: "POST", accessToken: user.token, body: { p_driver_ids: body.driverIds },
+  });
+  if (!isPlainObject(result) || !Array.isArray(result.driverIds) ||
+    result.driverIds.length !== body.driverIds.length || result.driverIds.some((id, index) => id !== body.driverIds[index])) {
+    fail(502, "favorites_invalid_response", "The saved driver list could not be confirmed.");
+  }
+  return { driverIds: result.driverIds };
+}
+
+async function getDirectoryProfile(env, user) {
+  const profile = await getProfile(user, env);
+  if (profile.role !== "driver") fail(403, "driver_required", "Invited driver access is required for this action.");
+  const result = await supabaseRequest(env, "/rest/v1/rpc/get_driver_directory_profile", {
+    method: "POST", accessToken: user.token, body: {},
+  });
+  return normalizeDirectoryProfile(result);
+}
+
+async function updateDirectoryProfile(request, env, user) {
+  const profile = await getProfile(user, env);
+  if (profile.role !== "driver") fail(403, "driver_required", "Invited driver access is required for this action.");
+  const body = await readJson(request);
+  if (
+    Object.keys(body).length !== 2 || !Object.hasOwn(body, "visible") || !Object.hasOwn(body, "displayName") ||
+    typeof body.visible !== "boolean"
+  ) {
+    fail(400, "invalid_directory_profile", "Choose whether to list your driver profile and provide a display name.");
+  }
+  const displayName = typeof body.displayName === "string" ? body.displayName.trim() : null;
+  if (
+    (body.visible && (displayName === null || displayName.length < 2 || displayName.length > 120)) ||
+    (displayName !== null && (displayName.length < 2 || displayName.length > 120))
+  ) {
+    fail(400, "invalid_directory_profile", "The directory display name must contain 2 to 120 characters.");
+  }
+  const result = await supabaseRequest(env, "/rest/v1/rpc/update_driver_directory_profile", {
+    method: "POST", accessToken: user.token,
+    body: { p_visible: body.visible, p_display_name: displayName },
+  });
+  return normalizeDirectoryProfile(result);
+}
+
+async function updatePricingRates(request, env, user) {
+  await getProfile(user, env);
+  if (!(await getPricingAdmin(user, env))) {
+    fail(403, "pricing_admin_required", "Pricing administration is not enabled for this account.");
+  }
+  const body = await readJson(request);
+  if (Object.keys(body).some((key) => key !== "rates")) fail(400, "invalid_rates", "Send a fare schedule only.");
+  const rates = validateRateUpdate(body.rates);
+  const result = await supabaseRequest(env, "/rest/v1/rpc/update_pricing_schedule", {
+    method: "POST", accessToken: user.token, body: { p_rates: rates },
+  });
+  return ratePayload(normalizePricingSchedule(result));
 }
 
 function validateNameAndPhone(body) {
@@ -522,7 +800,7 @@ async function patchProfile(request, env, user) {
     prefer: "return=representation",
   });
   if (!Array.isArray(rows) || !rows[0]) fail(403, "profile_missing", "This account is not ready for booking yet.");
-  return formatProfile(user, rows[0]);
+  return formatProfile(user, rows[0], await getPricingAdmin(user, env));
 }
 
 function validatePlaceId(value, name) {
@@ -729,7 +1007,7 @@ function cents(amount) {
 
 async function createRouteQuote(request, env) {
   const user = await optionalUser(request, env);
-  if (user) await requirePassenger(user, env);
+  if (user) await requireCustomer(user, env);
   const body = await readJson(request);
   if (!isPlainObject(body.pickup) || !isPlainObject(body.destination)) {
     fail(400, "invalid_route", "Choose a pickup and destination from the address suggestions.");
@@ -754,13 +1032,8 @@ async function createRouteQuote(request, env) {
     fail(400, "invalid_passenger_count", "Choose between one and six passengers.");
   }
 
-  let rates;
-  try {
-    rates = fareRates(env);
-  } catch (error) {
-    if (error instanceof HttpError) throw error;
-    fail(503, "invalid_stop_fee", "The configured stop fee is invalid.");
-  }
+  const pricingSchedule = await getPricingSchedule(env);
+  const rates = pricingSchedule.rates;
   const apiKey = requireGeoapifyKey(env);
   const resolvedPlaces = await Promise.all(
     selectedPlaceIds.map((placeId) => getPlaceDetails(placeId, apiKey)),
@@ -892,7 +1165,7 @@ async function createRouteQuote(request, env) {
       fare_total_cents: fareCents.total,
       bookable: fare.bookable,
       currency: "USD",
-      pricing_version: PRICING_VERSION,
+      pricing_version: pricingSchedule.pricingVersion,
       provisional: true,
       expires_at: expiresAt,
     };
@@ -956,15 +1229,34 @@ async function searchAddresses(request, env) {
   const addressResult = await fetchGeoapifyJson(createGeoapifyAddressUrl(endpoint, query, apiKey));
   const addressMatches = addressSuggestions(addressResult?.features);
   const nameQuery = placeNameSearchQuery(query);
-  if (!shouldSearchPlaceName(nameQuery, addressResult?.features, addressMatches)) {
+  const isCvgAirportAlias = /^cvg(?:\s+airport)?$/i.test(nameQuery);
+  const resolvedNameQuery = isCvgAirportAlias ? CVG_AIRPORT_OFFICIAL_NAME : nameQuery;
+  if (!isCvgAirportAlias && !shouldSearchPlaceName(nameQuery, addressResult?.features, addressMatches)) {
     return { suggestions: addressMatches };
   }
 
   const placeResult = await fetchGeoapifyJson(
-    createGeoapifyAddressUrl("search", nameQuery, apiKey, { type: "amenity", nameSearch: true }),
+    createGeoapifyAddressUrl("search", resolvedNameQuery, apiKey, { type: "amenity", nameSearch: true }),
   );
   const placeMatches = addressSuggestions(placeResult?.features);
-  return { suggestions: mergeAddressSuggestions(placeMatches, addressMatches) };
+  const prioritizedPlaceMatches = isCvgAirportAlias
+    ? prioritizeCvgAirportSuggestion(placeMatches)
+    : placeMatches;
+  return { suggestions: mergeAddressSuggestions(prioritizedPlaceMatches, addressMatches) };
+}
+
+function prioritizeCvgAirportSuggestion(suggestions) {
+  const officialName = CVG_AIRPORT_OFFICIAL_NAME.toLowerCase();
+  const airportIndex = suggestions.findIndex(({ label }) => {
+    const normalizedLabel = label.toLowerCase();
+    return normalizedLabel === officialName || normalizedLabel.startsWith(`${officialName},`);
+  });
+  if (airportIndex <= 0) return suggestions;
+  return [
+    suggestions[airportIndex],
+    ...suggestions.slice(0, airportIndex),
+    ...suggestions.slice(airportIndex + 1),
+  ];
 }
 
 function placeNameSearchQuery(query) {
@@ -1138,12 +1430,15 @@ async function saveDriverAvailability(request, user, env) {
 }
 
 async function createRecurringBooking(request, user, env) {
-  await requirePassenger(user, env);
+  await requireCustomer(user, env);
   const body = await readJson(request);
+  const hasRequestedDriver = Object.hasOwn(body, "requestedDriverId");
   if (
-    Object.keys(body).some((key) => !["quoteId", "idempotencyKey", "weekdays", "startDate", "endDate", "pickupTime", "paymentMethod"].includes(key)) ||
+    Object.keys(body).some((key) => !["quoteId", "idempotencyKey", "weekdays", "startDate", "endDate", "pickupTime", "paymentMethod", "requestedDriverId"].includes(key)) ||
     !validUuid(body.quoteId) || !validUuid(body.idempotencyKey) ||
-    !paymentMethodIsValid(body.paymentMethod) || body.paymentMethod === "card"
+    !paymentMethodIsValid(body.paymentMethod) || body.paymentMethod === "card" ||
+    (hasRequestedDriver && body.requestedDriverId !== null && !validUuid(body.requestedDriverId)) ||
+    (validUuid(body.requestedDriverId) && body.requestedDriverId === user.id)
   ) {
     fail(400, "invalid_booking", "Check the quote and weekly schedule details.");
   }
@@ -1160,7 +1455,7 @@ async function createRecurringBooking(request, user, env) {
     fail(400, "invalid_recurring_schedule", error instanceof Error ? error.message : "Check the weekly schedule and try again.");
   }
 
-  const result = await supabaseRequest(env, "/rest/v1/rpc/create_recurring_bookings_from_quote", {
+  const result = await supabaseRequest(env, "/rest/v1/rpc/create_recurring_bookings_with_dispatch", {
     method: "POST",
     accessToken: user.token,
     body: {
@@ -1170,6 +1465,8 @@ async function createRecurringBooking(request, user, env) {
       p_start_date: schedule.startDate,
       p_end_date: schedule.endDate,
       p_pickup_time: schedule.pickupTime,
+      p_payment_method: body.paymentMethod,
+      p_requested_driver_id: body.requestedDriverId ?? null,
     },
   });
   if (
@@ -1184,22 +1481,15 @@ async function createRecurringBooking(request, user, env) {
   if (bookingIds.length !== result.bookings.length || bookingIds.length === 0) {
     fail(502, "booking_invalid_response", "The recurring booking service returned invalid ride requests.");
   }
-  const paymentResult = await supabaseRequest(env, "/rest/v1/rpc/set_booking_payment_method", {
-    method: "POST",
-    accessToken: user.token,
-    body: { p_booking_ids: bookingIds, p_payment_method: body.paymentMethod },
-  });
-  if (!isPlainObject(paymentResult) || !Array.isArray(paymentResult.bookings) || paymentResult.bookings.length !== bookingIds.length) {
-    fail(502, "payment_invalid_response", "The payment service returned invalid weekly ride requests.");
-  }
+  const withContacts = await attachContacts(env, user, result.bookings);
   return {
     series: result.series,
-    bookings: await attachContacts(env, user, paymentResult.bookings),
+    bookings: await attachDispatchMetadata(env, user, withContacts),
   };
 }
 
 async function cancelRecurringBooking(user, env, seriesId) {
-  await requirePassenger(user, env);
+  await requireCustomer(user, env);
   if (!validUuid(seriesId)) fail(400, "invalid_series_id", "The recurring series ID is invalid.");
   const result = await supabaseRequest(env, "/rest/v1/rpc/cancel_recurring_booking_series", {
     method: "POST",
@@ -1228,37 +1518,99 @@ async function attachContacts(env, user, rows) {
   return rows.map((row) => ({ ...row, ...(contactById.get(row.id) || {}) }));
 }
 
+async function attachDispatchMetadata(env, user, rows) {
+  const ids = rows.map((row) => row?.id).filter(validUuid);
+  if (ids.length === 0) return rows;
+  const result = await supabaseRequest(env, "/rest/v1/rpc/get_booking_dispatch_metadata", {
+    method: "POST",
+    accessToken: user.token,
+    body: { p_booking_ids: [...new Set(ids)] },
+  });
+  if (!isPlainObject(result) || !Array.isArray(result.metadata) || result.metadata.length > ids.length) {
+    fail(502, "booking_invalid_response", "The ride dispatch service returned invalid details.");
+  }
+  const metadataById = new Map();
+  for (const item of result.metadata) {
+    if (
+      !isPlainObject(item) || !validUuid(item.bookingId) ||
+      !(item.requestedDriverName === null || (typeof item.requestedDriverName === "string" && item.requestedDriverName.length <= 120)) ||
+      !(item.driverName === null || (typeof item.driverName === "string" && item.driverName.length <= 120)) ||
+      !Array.isArray(item.dispatchEvents) || item.dispatchEvents.length > 20
+    ) {
+      fail(502, "booking_invalid_response", "The ride dispatch service returned invalid details.");
+    }
+    const messages = item.dispatchEvents.map((event) => {
+      if (
+        !isPlainObject(event) || !validUuid(event.id) || event.type !== "dispatch_updated" ||
+        typeof event.message !== "string" || event.message.length > 240 ||
+        typeof event.createdAt !== "string" || !Number.isFinite(Date.parse(event.createdAt))
+      ) {
+        fail(502, "booking_invalid_response", "The ride dispatch service returned invalid activity.");
+      }
+      return event.message;
+    });
+    metadataById.set(item.bookingId, {
+      requestedDriverName: item.requestedDriverName,
+      driverName: item.driverName,
+      dispatchMessage: messages[0] || null,
+    });
+  }
+  return rows.map((row) => {
+    const { passenger_id: passengerId, ...safeRow } = row;
+    const metadata = metadataById.get(row.id);
+    const dispatchStatus = row.dispatch_status ?? row.dispatchStatus;
+    return {
+      ...safeRow,
+      isOwnRequest: row.isOwnRequest === true || passengerId === user.id,
+      dispatchStatus: ["waiting", "fallback", "cancelled_no_drivers"].includes(dispatchStatus) ? dispatchStatus : null,
+      cancellationReason: typeof (row.cancellation_reason ?? row.cancellationReason) === "string"
+        ? row.cancellation_reason ?? row.cancellationReason
+        : null,
+      requestedDriverName: metadata?.requestedDriverName ?? null,
+      driverName: metadata?.driverName ?? null,
+      dispatchMessage: metadata?.dispatchMessage ?? null,
+    };
+  });
+}
+
 async function createBooking(request, env, user) {
-  await requirePassenger(user, env);
+  await requireCustomer(user, env);
   const body = await readJson(request);
+  const hasRequestedDriver = Object.hasOwn(body, "requestedDriverId");
   if (
-    Object.keys(body).some((key) => !["quoteId", "idempotencyKey", "paymentMethod"].includes(key)) ||
+    Object.keys(body).some((key) => !["quoteId", "idempotencyKey", "paymentMethod", "requestedDriverId"].includes(key)) ||
     !validUuid(body.quoteId) || !validUuid(body.idempotencyKey) ||
-    !paymentMethodIsValid(body.paymentMethod)
+    !paymentMethodIsValid(body.paymentMethod) ||
+    (hasRequestedDriver && body.requestedDriverId !== null && !validUuid(body.requestedDriverId)) ||
+    (validUuid(body.requestedDriverId) && body.requestedDriverId === user.id)
   ) {
     fail(400, "invalid_booking", "Check the ride request details and try again.");
   }
   if (body.paymentMethod === "card") requireStripeTestKey(env);
-  const result = await supabaseRequest(env, "/rest/v1/rpc/create_booking_from_quote", {
+  const result = await supabaseRequest(env, "/rest/v1/rpc/create_booking_with_dispatch", {
     method: "POST",
     accessToken: user.token,
-    body: { p_quote_id: body.quoteId, p_idempotency_key: body.idempotencyKey },
+    body: {
+      p_quote_id: body.quoteId,
+      p_idempotency_key: body.idempotencyKey,
+      p_payment_method: body.paymentMethod,
+      p_requested_driver_id: body.requestedDriverId ?? null,
+    },
   });
-  if (!isPlainObject(result) || !validUuid(result.id)) fail(502, "booking_invalid_response", "The booking service returned an invalid response.");
-  const paymentResult = await supabaseRequest(env, "/rest/v1/rpc/set_booking_payment_method", {
-    method: "POST",
-    accessToken: user.token,
-    body: { p_booking_ids: [result.id], p_payment_method: body.paymentMethod },
-  });
-  if (!isPlainObject(paymentResult) || !Array.isArray(paymentResult.bookings) || paymentResult.bookings.length !== 1) {
-    fail(502, "payment_invalid_response", "The payment service returned an invalid ride request.");
+  if (!isPlainObject(result?.booking) || !validUuid(result.booking.id)) {
+    fail(502, "booking_invalid_response", "The booking service returned an invalid response.");
   }
-  const [booking] = await attachContacts(env, user, paymentResult.bookings);
+  if (result.booking.status === "cancelled" && result.booking.payment_method === "card") {
+    await processPendingCardReleases(env, [result.booking.id]);
+  }
+  let [booking] = await attachContacts(env, user, [result.booking]);
+  [booking] = await attachDispatchMetadata(env, user, [booking]);
   return { booking };
 }
 
 async function listBookings(request, env, user) {
   await getProfile(user, env);
+  await processPendingCardReleases(env);
   const requestedLimit = Number(new URL(request.url).searchParams.get("limit") || "50");
   const limit = Number.isInteger(requestedLimit) ? Math.max(1, Math.min(100, requestedLimit)) : 50;
   const query = new URLSearchParams({
@@ -1268,8 +1620,13 @@ async function listBookings(request, env, user) {
   });
   const rows = await supabaseRequest(env, `/rest/v1/bookings?${query}`, { accessToken: user.token });
   if (!Array.isArray(rows)) fail(502, "booking_invalid_response", "The booking service returned an invalid response.");
-  const bookings = await attachContacts(env, user, rows);
-  return { bookings };
+  const bookings = await attachDispatchMetadata(env, user, await attachContacts(env, user, rows));
+  return {
+    bookings: bookings.map((booking) => ({
+      ...booking,
+      isOwnRequest: booking.isOwnRequest === true || booking.passenger_id === user.id,
+    })),
+  };
 }
 
 async function respondToBooking(request, env, user) {
@@ -1290,12 +1647,16 @@ async function respondToBooking(request, env, user) {
     const capture = await captureAcceptedBooking(env, result.id);
     bookingResult = { ...result, payment_status: capture.paymentStatus };
   }
+  if (body.decision === "decline" && result.status === "cancelled") {
+    await processPendingCardReleases(env, [result.id]);
+  }
   const [bookingWithContact] = await attachContacts(env, user, [bookingResult]);
-  return { booking: bookingWithContact };
+  const [bookingWithMetadata] = await attachDispatchMetadata(env, user, [bookingWithContact]);
+  return { booking: bookingWithMetadata };
 }
 
 async function cancelBooking(request, env, user, bookingId) {
-  await requirePassenger(user, env);
+  await requireCustomer(user, env);
   if (!validUuid(bookingId)) fail(400, "invalid_booking_id", "The ride request ID is invalid.");
   await readJson(request);
   const result = await supabaseRequest(env, "/rest/v1/rpc/cancel_booking", {
@@ -1324,6 +1685,311 @@ async function markBookingPaymentReceived(request, env, user, bookingId) {
   }
   const [booking] = await attachContacts(env, user, [result]);
   return { booking };
+}
+
+async function updateBookingLifecycle(request, env, user, bookingId) {
+  const profile = await getProfile(user, env);
+  if (profile.role !== "driver") fail(403, "driver_required", "Invited driver access is required for this action.");
+  if (!validUuid(bookingId)) fail(400, "invalid_booking_id", "The ride request ID is invalid.");
+  const body = await readJson(request);
+  if (
+    Object.keys(body).some((key) => key !== "status") ||
+    typeof body.status !== "string" ||
+    !RIDE_LIFECYCLE_STATUSES.has(body.status)
+  ) {
+    fail(400, "invalid_lifecycle_status", "Choose the next valid ride status.");
+  }
+  const result = await supabaseRequest(env, "/rest/v1/rpc/update_booking_lifecycle", {
+    method: "POST",
+    accessToken: user.token,
+    body: { p_booking_id: bookingId, p_status: body.status },
+  });
+  if (!isPlainObject(result) || result.id !== bookingId || !BOOKING_STATUSES.has(result.status)) {
+    fail(502, "booking_invalid_response", "The lifecycle service returned an invalid ride status.");
+  }
+  return { booking: result };
+}
+
+function validateRecordedAt(value) {
+  if (
+    typeof value !== "string" ||
+    !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?(?:Z|[+-]\d{2}:\d{2})$/.test(value)
+  ) {
+    fail(400, "invalid_location", "Send a location timestamp with a timezone.");
+  }
+  const timestamp = Date.parse(value);
+  const now = Date.now();
+  if (!Number.isFinite(timestamp) || timestamp < now - 30_000 || timestamp > now + 5_000) {
+    fail(400, "stale_location", "Send a fresh location timestamp no more than 30 seconds old.");
+  }
+  return new Date(timestamp).toISOString();
+}
+
+function normalizeLocation(value, errorCode = "location_invalid_response") {
+  if (
+    !isPlainObject(value) ||
+    !validCoordinate(value.latitude, value.longitude) ||
+    typeof value.recordedAt !== "string" ||
+    !Number.isFinite(Date.parse(value.recordedAt))
+  ) {
+    fail(502, errorCode, "The tracking service returned an invalid location.");
+  }
+  return {
+    latitude: value.latitude,
+    longitude: value.longitude,
+    recordedAt: value.recordedAt,
+  };
+}
+
+async function updateDriverLocation(request, env, user, bookingId) {
+  const profile = await getProfile(user, env);
+  if (profile.role !== "driver") fail(403, "driver_required", "Invited driver access is required for this action.");
+  if (!validUuid(bookingId)) fail(400, "invalid_booking_id", "The ride request ID is invalid.");
+  const body = await readJson(request);
+  if (Object.keys(body).some((key) => !["latitude", "longitude", "recordedAt"].includes(key))) {
+    fail(400, "invalid_location", "Only latitude, longitude, and recordedAt can be sent.");
+  }
+  if (
+    typeof body.latitude !== "number" ||
+    typeof body.longitude !== "number" ||
+    !validCoordinate(body.latitude, body.longitude)
+  ) {
+    fail(400, "invalid_location", "The driver location coordinates are invalid.");
+  }
+  const recordedAt = validateRecordedAt(body.recordedAt);
+  const result = await supabaseRequest(env, "/rest/v1/rpc/update_booking_location", {
+    method: "POST",
+    accessToken: user.token,
+    body: {
+      p_booking_id: bookingId,
+      p_latitude: body.latitude,
+      p_longitude: body.longitude,
+      p_recorded_at: recordedAt,
+    },
+  });
+  if (!isPlainObject(result)) fail(502, "location_invalid_response", "The tracking service returned an invalid location.");
+  return { location: normalizeLocation(result.location) };
+}
+
+async function clearDriverLocation(user, env, bookingId) {
+  const profile = await getProfile(user, env);
+  if (profile.role !== "driver") fail(403, "driver_required", "Invited driver access is required for this action.");
+  if (!validUuid(bookingId)) fail(400, "invalid_booking_id", "The ride request ID is invalid.");
+  const result = await supabaseRequest(env, "/rest/v1/rpc/clear_booking_location", {
+    method: "POST",
+    accessToken: user.token,
+    body: { p_booking_id: bookingId },
+  });
+  if (!isPlainObject(result) || result.location !== null) {
+    fail(502, "location_invalid_response", "The tracking service did not confirm location removal.");
+  }
+  return { location: null };
+}
+
+function normalizeTracking(result) {
+  const tracking = result?.tracking;
+  if (
+    !isPlainObject(tracking) ||
+    !validUuid(tracking.bookingId) ||
+    !BOOKING_STATUSES.has(tracking.status) ||
+    typeof tracking.pickupAt !== "string" || !Number.isFinite(Date.parse(tracking.pickupAt)) ||
+    !(tracking.driverName === null || (typeof tracking.driverName === "string" && tracking.driverName.length <= 120)) ||
+    !(tracking.location === null || isPlainObject(tracking.location)) ||
+    !(tracking.distanceMeters === null || (Number.isFinite(tracking.distanceMeters) && tracking.distanceMeters > 0)) ||
+    !(tracking.etaSeconds === null || (Number.isInteger(tracking.etaSeconds) && tracking.etaSeconds > 0)) ||
+    !(tracking.etaUpdatedAt === null || (typeof tracking.etaUpdatedAt === "string" && Number.isFinite(Date.parse(tracking.etaUpdatedAt)))) ||
+    !Array.isArray(tracking.activity) || tracking.activity.length > 50
+  ) {
+    fail(502, "tracking_invalid_response", "The tracking service returned an invalid ride update.");
+  }
+  const location = tracking.location === null ? null : normalizeLocation(tracking.location, "tracking_invalid_response");
+  const activity = tracking.activity.map((entry) => {
+    if (
+      !isPlainObject(entry) ||
+      !validUuid(entry.id) ||
+      entry.type !== "status_changed" ||
+      !BOOKING_STATUSES.has(entry.status) ||
+      typeof entry.createdAt !== "string" || !Number.isFinite(Date.parse(entry.createdAt))
+    ) {
+      fail(502, "tracking_invalid_response", "The tracking service returned invalid activity.");
+    }
+    return { id: entry.id, type: entry.type, status: entry.status, createdAt: entry.createdAt };
+  });
+  return {
+    bookingId: tracking.bookingId,
+    status: tracking.status,
+    pickupAt: tracking.pickupAt,
+    driverName: tracking.driverName,
+    location,
+    distanceMeters: tracking.distanceMeters,
+    etaSeconds: tracking.etaSeconds,
+    etaUpdatedAt: tracking.etaUpdatedAt,
+    activity,
+  };
+}
+
+async function getBookingTracking(env, user, bookingId) {
+  if (!validUuid(bookingId)) fail(400, "invalid_booking_id", "The ride request ID is invalid.");
+  const result = await supabaseRequest(env, "/rest/v1/rpc/get_booking_tracking", {
+    method: "POST",
+    accessToken: user.token,
+    body: { p_booking_id: bookingId },
+  });
+  let tracking = normalizeTracking(result);
+  if (result.etaRefreshDue === true && tracking.location && Array.isArray(result.routePoints)) {
+    const routePoints = result.routePoints;
+    if (
+      routePoints.length >= 2 && routePoints.length <= 5 &&
+      routePoints.every((point) => isPlainObject(point) && validCoordinate(point.latitude, point.longitude)) &&
+      typeof result.etaClaimedAt === "string" && Number.isFinite(Date.parse(result.etaClaimedAt))
+    ) {
+      try {
+        const route = await fetchGeoapifyRouteJson(
+          createGeoapifyRouteUrl(routePoints, routePoints.length - 2, requireGeoapifyKey(env)),
+        );
+        const routeFeature = Array.isArray(route?.features) ? route.features[0] : null;
+        const distanceMeters = Number(routeFeature?.properties?.distance);
+        const etaSeconds = Math.ceil(Number(routeFeature?.properties?.time));
+        if (
+          Number.isFinite(distanceMeters) && distanceMeters > 0 && distanceMeters <= MAX_DISTANCE_MILES * 1609.344 &&
+          Number.isInteger(etaSeconds) && etaSeconds > 0 && etaSeconds <= MAX_DURATION_MINUTES * 60
+        ) {
+          const saved = await supabaseRequest(env, "/rest/v1/rpc/record_booking_eta", {
+            method: "POST",
+            secretKey: requireSupabaseSecretKey(env),
+            body: {
+              p_booking_id: bookingId,
+              p_recorded_at: tracking.location.recordedAt,
+              p_claimed_at: result.etaClaimedAt,
+              p_distance_meters: distanceMeters,
+              p_eta_seconds: etaSeconds,
+            },
+          });
+          if (isPlainObject(saved) && saved.recorded === true) {
+            tracking = {
+              ...tracking,
+              distanceMeters,
+              etaSeconds,
+              etaUpdatedAt: new Date().toISOString(),
+            };
+          }
+        }
+      } catch (error) {
+        if (!(error instanceof HttpError)) throw error;
+        // A routing outage should not hide the latest participant-authorized location and activity.
+      }
+    }
+  }
+  return { tracking };
+}
+
+function normalizeSupportTicket(ticket) {
+  if (
+    !isPlainObject(ticket) ||
+    !validUuid(ticket.id) ||
+    !(ticket.bookingId === null || validUuid(ticket.bookingId)) ||
+    !SUPPORT_CATEGORIES.has(ticket.category) ||
+    typeof ticket.message !== "string" || ticket.message.length < 1 || ticket.message.length > 2000 ||
+    !["new", "in_review", "resolved"].includes(ticket.status) ||
+    typeof ticket.createdAt !== "string" || !Number.isFinite(Date.parse(ticket.createdAt))
+  ) {
+    fail(502, "support_invalid_response", "The support service returned an invalid ticket.");
+  }
+  return {
+    id: ticket.id,
+    bookingId: ticket.bookingId,
+    category: ticket.category,
+    message: ticket.message,
+    status: ticket.status,
+    createdAt: ticket.createdAt,
+  };
+}
+
+async function createSupportTicket(request, env, user, bookingId = null) {
+  if (bookingId !== null && !validUuid(bookingId)) fail(400, "invalid_booking_id", "The ride request ID is invalid.");
+  const body = await readJson(request);
+  if (
+    Object.keys(body).some((key) => !["category", "message"].includes(key)) ||
+    !SUPPORT_CATEGORIES.has(body.category) ||
+    typeof body.message !== "string" ||
+    body.message.trim().length < 1 || body.message.trim().length > 2000
+  ) {
+    fail(400, "invalid_support_request", "Check the support category and enter a message of up to 2,000 characters.");
+  }
+  const result = await supabaseRequest(env, "/rest/v1/rpc/create_booking_support_ticket", {
+    method: "POST",
+    accessToken: user.token,
+    body: {
+      p_booking_id: bookingId,
+      p_category: body.category,
+      p_message: body.message.trim(),
+    },
+  });
+  return { ticket: normalizeSupportTicket(result) };
+}
+
+async function listSupportTickets(env, user, bookingId = null) {
+  if (bookingId !== null && !validUuid(bookingId)) fail(400, "invalid_booking_id", "The ride request ID is invalid.");
+  const result = await supabaseRequest(env, "/rest/v1/rpc/list_booking_support_tickets", {
+    method: "POST",
+    accessToken: user.token,
+    body: { p_booking_id: bookingId },
+  });
+  if (!isPlainObject(result) || !Array.isArray(result.tickets) || result.tickets.length > 50) {
+    fail(502, "support_invalid_response", "The support service returned invalid ticket history.");
+  }
+  return { tickets: result.tickets.map(normalizeSupportTicket) };
+}
+
+async function getDriverEarnings(env, user) {
+  const profile = await getProfile(user, env);
+  if (profile.role !== "driver") fail(403, "driver_required", "Invited driver access is required for this action.");
+  const result = await supabaseRequest(env, "/rest/v1/rpc/get_driver_earnings", {
+    method: "POST",
+    accessToken: user.token,
+    body: {},
+  });
+  if (
+    !isPlainObject(result) || !isPlainObject(result.summary) || result.summary.currency !== "USD" ||
+    !Number.isSafeInteger(result.summary.completedRideCount) || result.summary.completedRideCount < 0 ||
+    !Number.isSafeInteger(result.summary.grossCompletedFareCents) || result.summary.grossCompletedFareCents < 0 ||
+    result.summary.provisional !== true ||
+    result.summary.description !== "Gross completed provisional fares; not net earnings or a payout." ||
+    !Array.isArray(result.activity) || result.activity.length > 100
+  ) {
+    fail(502, "earnings_invalid_response", "The earnings service returned an invalid summary.");
+  }
+  const activity = result.activity.map((entry) => {
+    if (
+      !isPlainObject(entry) || !validUuid(entry.bookingId) ||
+      typeof entry.completedAt !== "string" || !Number.isFinite(Date.parse(entry.completedAt)) ||
+      typeof entry.pickupLabel !== "string" || typeof entry.destinationLabel !== "string" ||
+      !Number.isSafeInteger(entry.grossFareCents) || entry.grossFareCents < 0 || entry.currency !== "USD" ||
+      typeof entry.paymentStatus !== "string" || entry.provisional !== true
+    ) {
+      fail(502, "earnings_invalid_response", "The earnings service returned an invalid completed ride.");
+    }
+    return {
+      bookingId: entry.bookingId,
+      completedAt: entry.completedAt,
+      pickupLabel: entry.pickupLabel,
+      destinationLabel: entry.destinationLabel,
+      grossFareCents: entry.grossFareCents,
+      currency: entry.currency,
+      paymentStatus: entry.paymentStatus,
+      provisional: true,
+    };
+  });
+  return {
+    summary: {
+      currency: "USD",
+      completedRideCount: result.summary.completedRideCount,
+      grossCompletedFareCents: result.summary.grossCompletedFareCents,
+      provisional: true,
+      description: result.summary.description,
+    },
+    activity,
+  };
 }
 
 function requireStripeTestKey(env) {
@@ -1418,53 +2084,89 @@ async function cancelStripeAuthorizationIfOpen(env, paymentIntentId) {
   }
 }
 
-async function releaseCancelledBookingPayment(env, bookingId) {
-  const result = await supabaseRequest(env, "/rest/v1/rpc/prepare_booking_payment_release", {
-    method: "POST",
-    secretKey: requireSupabaseSecretKey(env),
-    body: { p_booking_id: bookingId },
-  });
-  if (!isPlainObject(result) || typeof result.release_required !== "boolean" || !Array.isArray(result.payments)) {
-    fail(502, "payment_invalid_response", "The payment service returned an invalid release request.");
+async function closeQueuedPayment(env, payment) {
+  let paymentIntentId = payment.paymentIntentId;
+  let sessionPaymentStatus = null;
+  if (payment.checkoutSessionId) {
+    let session = await retrieveStripeCheckoutSession(env, payment.checkoutSessionId);
+    if (session.status === "open") session = await expireStripeCheckoutSession(env, session.id);
+    if (!["complete", "expired"].includes(session.status)) {
+      throw new Error("The cancelled ride’s Checkout session could not be safely closed.");
+    }
+    paymentIntentId ||= stripeEventId(session.payment_intent);
+    sessionPaymentStatus = session.payment_status;
   }
-  if (!result.release_required) {
-    if (result.payments.length !== 0) fail(502, "payment_invalid_response", "The payment service returned an inconsistent release request.");
+  if (!paymentIntentId) {
+    if (sessionPaymentStatus === "paid") return { needsReview: true };
+    return { needsReview: false };
+  }
+  const intent = await retrieveStripePaymentIntent(env, paymentIntentId);
+  if (intent.status === "succeeded") return { needsReview: true };
+  if (["requires_capture", "requires_payment_method", "requires_confirmation", "requires_action"].includes(intent.status)) {
+    const cancelled = await cancelStripePaymentIntent(env, paymentIntentId);
+    if (!isPlainObject(cancelled) || cancelled.status !== "canceled") {
+      throw new Error("Stripe did not confirm release of the card hold.");
+    }
+    return { needsReview: false };
+  }
+  if (intent.status === "canceled") return { needsReview: false };
+  throw new Error("The card authorization is still processing.");
+}
+
+async function processPendingCardReleases(env, bookingIds = null) {
+  if (!currentConfig(env) || typeof env.SUPABASE_SECRET_KEY !== "string" ||
+    !env.SUPABASE_SECRET_KEY.startsWith("sb_secret_") || typeof env.STRIPE_SECRET_KEY !== "string" ||
+    !env.STRIPE_SECRET_KEY.startsWith("sk_test_")) return;
+  let claimed;
+  try {
+    claimed = await supabaseRequest(env, "/rest/v1/rpc/claim_pending_booking_payment_releases", {
+      method: "POST",
+      secretKey: requireSupabaseSecretKey(env),
+      body: { p_booking_ids: bookingIds, p_limit: 1 },
+    });
+  } catch {
     return;
   }
-  if (result.payments.length === 0 || result.payments.some((payment) =>
-    !isPlainObject(payment) ||
-    !validUuid(payment.payment_attempt_id) ||
-    (payment.checkout_session_id !== null && (typeof payment.checkout_session_id !== "string" || !/^cs_test_[A-Za-z0-9]+$/.test(payment.checkout_session_id))) ||
-    (payment.payment_intent_id !== null && (typeof payment.payment_intent_id !== "string" || !/^pi_[A-Za-z0-9]+$/.test(payment.payment_intent_id))) ||
-    (payment.checkout_session_id === null && payment.payment_intent_id === null)
-  )) {
-    fail(502, "payment_invalid_response", "The payment service returned invalid release details.");
-  }
-  for (const payment of result.payments) {
-    let paymentIntentId = payment.payment_intent_id;
-    if (payment.checkout_session_id) {
-      let session;
-      try {
-        session = await retrieveStripeCheckoutSession(env, payment.checkout_session_id);
-        if (session.status === "open") {
-          session = await expireStripeCheckoutSession(env, session.id);
-        } else if (!["complete", "expired"].includes(session.status)) {
-          fail(502, "stripe_invalid_response", "The cancelled ride’s Checkout session returned an invalid state.");
-        }
-      } catch (error) {
-        if (error instanceof HttpError) throw error;
-        fail(502, "stripe_unavailable", "The cancelled ride’s Checkout session could not be closed yet.");
-      }
-      if (!paymentIntentId) paymentIntentId = stripeEventId(session.payment_intent);
+  if (!isPlainObject(claimed) || !Array.isArray(claimed.releases) || claimed.releases.length > 25) return;
+  for (const release of claimed.releases) {
+    if (
+      !isPlainObject(release) || !validUuid(release.id) || !validUuid(release.bookingId) ||
+      !validUuid(release.claimToken) || !Array.isArray(release.payments) || release.payments.length > 20 ||
+      release.payments.some((payment) => !isPlainObject(payment) || !validUuid(payment.paymentAttemptId) ||
+        (payment.checkoutSessionId !== null && (typeof payment.checkoutSessionId !== "string" || !/^cs_test_[A-Za-z0-9]+$/.test(payment.checkoutSessionId))) ||
+        (payment.paymentIntentId !== null && (typeof payment.paymentIntentId !== "string" || !/^pi_[A-Za-z0-9]+$/.test(payment.paymentIntentId))) ||
+        (!payment.checkoutSessionId && !payment.paymentIntentId))
+    ) {
+      continue;
     }
-    if (paymentIntentId) {
+    let needsReview = false;
+    let failed = false;
+    for (const payment of release.payments) {
       try {
-        await cancelStripeAuthorizationIfOpen(env, paymentIntentId);
+        const result = await closeQueuedPayment(env, payment);
+        needsReview ||= result.needsReview;
       } catch {
-        fail(502, "stripe_unavailable", "The cancelled ride’s card hold could not be released yet.");
+        failed = true;
+        break;
       }
     }
+    const rpc = failed
+      ? "retry_booking_payment_release"
+      : needsReview ? "review_booking_payment_release" : "complete_booking_payment_release";
+    try {
+      await supabaseRequest(env, `/rest/v1/rpc/${rpc}`, {
+        method: "POST",
+        secretKey: requireSupabaseSecretKey(env),
+        body: { p_release_id: release.id, p_claim_token: release.claimToken },
+      });
+    } catch {
+      // The database lease expires and the same release is claimed again later.
+    }
   }
+}
+
+async function releaseCancelledBookingPayment(env, bookingId) {
+  await processPendingCardReleases(env, [bookingId]);
 }
 
 async function prepareBookingCheckout(env, user, bookingId) {
@@ -1640,7 +2342,7 @@ async function readStripeWebhookBody(request) {
 }
 
 async function createBookingCheckoutSession(request, env, user, bookingId) {
-  await requirePassenger(user, env);
+  await requireCustomer(user, env);
   if (!validUuid(bookingId)) fail(400, "invalid_booking_id", "The ride request ID is invalid.");
   const body = await readJson(request);
   if (Object.keys(body).length !== 0) {
@@ -1931,13 +2633,17 @@ async function handleApiRequest(request, env) {
       supabaseUrl: config.supabaseUrl,
       supabasePublishableKey: config.supabasePublishableKey,
       bookingRequestsEnabled: bookingRequestsEnabled(env),
+      rideLifecycleEnabled: featureEnabled(env, "RIDE_LIFECYCLE_ENABLED"),
+      driverTrackingEnabled: featureEnabled(env, "DRIVER_TRACKING_ENABLED"),
+      driverEarningsEnabled: featureEnabled(env, "DRIVER_EARNINGS_ENABLED"),
+      supportTicketsEnabled: featureEnabled(env, "SUPPORT_TICKETS_ENABLED"),
       stripePaymentsEnabled: stripePaymentsAreEnabled(env),
     });
   }
 
   if (path === "/api/rates" && request.method === "GET") {
     ensureSameOrigin(request);
-    return jsonResponse(ratePayload(env));
+    return jsonResponse(ratePayload(await getPricingSchedule(env)));
   }
 
   const tileMatch = /^\/api\/map\/(\d{1,2})\/(\d{1,10})\/(\d{1,10})\.png$/.exec(path);
@@ -1952,12 +2658,43 @@ async function handleApiRequest(request, env) {
 
   if (path === "/api/me" && request.method === "GET") {
     const user = await requireUser(request, env);
-    return jsonResponse({ profile: formatProfile(user, await getProfile(user, env)) });
+    const profile = await getProfile(user, env);
+    return jsonResponse({ profile: formatProfile(user, profile, await getPricingAdmin(user, env)) });
   }
 
   if (path === "/api/me" && request.method === "PATCH") {
     const user = await requireUser(request, env);
     return jsonResponse({ profile: await patchProfile(request, env, user) });
+  }
+
+  if (path === "/api/customer/drivers" && request.method === "GET") {
+    const user = await requireUser(request, env);
+    return jsonResponse(await listCustomerDrivers(request, env, user));
+  }
+
+  if (path === "/api/customer/favorites" && request.method === "GET") {
+    const user = await requireUser(request, env);
+    return jsonResponse(await getCustomerFavorites(env, user));
+  }
+
+  if (path === "/api/customer/favorites" && request.method === "PUT") {
+    const user = await requireUser(request, env);
+    return jsonResponse(await setCustomerFavorites(request, env, user));
+  }
+
+  if (path === "/api/driver/directory-profile" && request.method === "GET") {
+    const user = await requireUser(request, env);
+    return jsonResponse(await getDirectoryProfile(env, user));
+  }
+
+  if (path === "/api/driver/directory-profile" && request.method === "PATCH") {
+    const user = await requireUser(request, env);
+    return jsonResponse(await updateDirectoryProfile(request, env, user));
+  }
+
+  if (path === "/api/admin/rates" && request.method === "PATCH") {
+    const user = await requireUser(request, env);
+    return jsonResponse(await updatePricingRates(request, env, user));
   }
 
   if (path === "/api/address" && request.method === "GET") {
@@ -1996,6 +2733,90 @@ async function handleApiRequest(request, env) {
     requireBookingRequestsEnabled(env);
     const user = await requireUser(request, env);
     return jsonResponse(await createBooking(request, env, user), 201);
+  }
+
+  if (path === "/api/support" && request.method === "GET") {
+    requireFeatureEnabled(env, "SUPPORT_TICKETS_ENABLED", "support_not_enabled", "Support requests are not available yet.");
+    const user = await requireUser(request, env);
+    return jsonResponse(await listSupportTickets(env, user));
+  }
+
+  if (path === "/api/support" && request.method === "POST") {
+    requireFeatureEnabled(env, "SUPPORT_TICKETS_ENABLED", "support_not_enabled", "Support requests are not available yet.");
+    const user = await requireUser(request, env);
+    return jsonResponse(await createSupportTicket(request, env, user), 201);
+  }
+
+  if (path === "/api/driver/earnings" && request.method === "GET") {
+    requireFeatureEnabled(env, "DRIVER_EARNINGS_ENABLED", "earnings_not_enabled", "Driver earnings summaries are not available yet.");
+    const user = await requireUser(request, env);
+    return jsonResponse(await getDriverEarnings(env, user));
+  }
+
+  const lifecycleMatch = /^\/api\/bookings\/([^/]+)\/lifecycle$/.exec(path);
+  if (lifecycleMatch && request.method === "POST") {
+    requireFeatureEnabled(env, "RIDE_LIFECYCLE_ENABLED", "ride_lifecycle_not_enabled", "Ride status updates are not available yet.");
+    const user = await requireUser(request, env);
+    let bookingId;
+    try {
+      bookingId = decodeURIComponent(lifecycleMatch[1]);
+    } catch {
+      fail(400, "invalid_booking_id", "The ride request ID is invalid.");
+    }
+    return jsonResponse(await updateBookingLifecycle(request, env, user, bookingId));
+  }
+
+  const locationMatch = /^\/api\/bookings\/([^/]+)\/location$/.exec(path);
+  if (locationMatch && request.method === "PUT") {
+    requireFeatureEnabled(env, "DRIVER_TRACKING_ENABLED", "driver_tracking_not_enabled", "Driver location sharing is not available yet.");
+    const user = await requireUser(request, env);
+    let bookingId;
+    try {
+      bookingId = decodeURIComponent(locationMatch[1]);
+    } catch {
+      fail(400, "invalid_booking_id", "The ride request ID is invalid.");
+    }
+    return jsonResponse(await updateDriverLocation(request, env, user, bookingId));
+  }
+
+  if (locationMatch && request.method === "DELETE") {
+    requireFeatureEnabled(env, "DRIVER_TRACKING_ENABLED", "driver_tracking_not_enabled", "Driver location sharing is not available yet.");
+    const user = await requireUser(request, env);
+    let bookingId;
+    try {
+      bookingId = decodeURIComponent(locationMatch[1]);
+    } catch {
+      fail(400, "invalid_booking_id", "The ride request ID is invalid.");
+    }
+    return jsonResponse(await clearDriverLocation(user, env, bookingId));
+  }
+
+  const trackingMatch = /^\/api\/bookings\/([^/]+)\/tracking$/.exec(path);
+  if (trackingMatch && request.method === "GET") {
+    requireFeatureEnabled(env, "DRIVER_TRACKING_ENABLED", "driver_tracking_not_enabled", "Ride tracking is not available yet.");
+    const user = await requireUser(request, env);
+    let bookingId;
+    try {
+      bookingId = decodeURIComponent(trackingMatch[1]);
+    } catch {
+      fail(400, "invalid_booking_id", "The ride request ID is invalid.");
+    }
+    return jsonResponse(await getBookingTracking(env, user, bookingId));
+  }
+
+  const rideSupportMatch = /^\/api\/bookings\/([^/]+)\/support$/.exec(path);
+  if (rideSupportMatch && ["GET", "POST"].includes(request.method)) {
+    requireFeatureEnabled(env, "SUPPORT_TICKETS_ENABLED", "support_not_enabled", "Support requests are not available yet.");
+    const user = await requireUser(request, env);
+    let bookingId;
+    try {
+      bookingId = decodeURIComponent(rideSupportMatch[1]);
+    } catch {
+      fail(400, "invalid_booking_id", "The ride request ID is invalid.");
+    }
+    return request.method === "GET"
+      ? jsonResponse(await listSupportTickets(env, user, bookingId))
+      : jsonResponse(await createSupportTicket(request, env, user, bookingId), 201);
   }
 
   const checkoutMatch = /^\/api\/bookings\/([^/]+)\/checkout-session$/.exec(path);
