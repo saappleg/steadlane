@@ -1906,7 +1906,9 @@ test("recurring booking atomically saves payment and per-occurrence dispatch", a
     }
     if (url.origin === SUPABASE_URL && url.pathname === "/rest/v1/rpc/get_booking_dispatch_metadata") {
       assert.deepEqual(JSON.parse(init.body), { p_booking_ids: [bookingId] });
-      return jsonResponse({ metadata: [{ bookingId, requestedDriverName: "Taylor", driverName: null, dispatchEvents: [] }] });
+      return jsonResponse({ metadata: [{
+        bookingId, isOwnRequest: true, requestedDriverName: "Taylor", driverName: null, dispatchEvents: [],
+      }] });
     }
     assert.fail(`Unexpected mocked request: ${method} ${url.href}`);
   }, { handleDispatchMetadata: true });
@@ -2101,7 +2103,7 @@ test("booking creation atomically saves payment method and requested-driver disp
     }
     if (url.origin === SUPABASE_URL && url.pathname === "/rest/v1/rpc/get_booking_dispatch_metadata") {
       return jsonResponse({ metadata: [{
-        bookingId, requestedDriverName: "Taylor", driverName: null, dispatchEvents: [],
+        bookingId, isOwnRequest: true, requestedDriverName: "Taylor", driverName: null, dispatchEvents: [],
       }] });
     }
     assert.fail(`Unexpected mocked request: ${method} ${url.href}`);
@@ -2394,7 +2396,6 @@ test("passenger ride history returns saved payment status without reading privat
 test("driver ride history marks its own customer requests without exposing profile ids", async (t) => {
   const ownBookingId = "22222222-2222-4222-8222-222222222222";
   const queueBookingId = "33333333-3333-4333-8333-333333333333";
-  const otherPassengerId = "44444444-4444-4444-8444-444444444444";
   installFetchMock(t, async (input) => {
     const url = new URL(input);
     if (url.href === `${SUPABASE_URL}/auth/v1/user`) {
@@ -2404,17 +2405,29 @@ test("driver ride history marks its own customer requests without exposing profi
       return jsonResponse([{ id: USER_ID, role: "driver" }]);
     }
     if (url.origin === SUPABASE_URL && url.pathname === "/rest/v1/bookings") {
-      assert.ok(url.searchParams.get("select").split(",").includes("passenger_id"));
+      assert.equal(url.searchParams.get("select").split(",").includes("passenger_id"), false);
       return jsonResponse([
-        { id: ownBookingId, passenger_id: USER_ID, status: "pending" },
-        { id: queueBookingId, passenger_id: otherPassengerId, status: "pending" },
+        { id: ownBookingId, status: "pending" },
+        { id: queueBookingId, status: "pending" },
       ]);
+    }
+    if (url.origin === SUPABASE_URL && url.pathname === "/rest/v1/rpc/get_booking_dispatch_metadata") {
+      return jsonResponse({ metadata: [
+        {
+          bookingId: ownBookingId, isOwnRequest: true,
+          requestedDriverName: null, driverName: null, dispatchEvents: [],
+        },
+        {
+          bookingId: queueBookingId, isOwnRequest: false,
+          requestedDriverName: null, driverName: null, dispatchEvents: [],
+        },
+      ] });
     }
     if (url.origin === SUPABASE_URL && url.pathname === "/rest/v1/booking_contacts") {
       return jsonResponse([]);
     }
     assert.fail(`Unexpected mocked request: ${url.href}`);
-  });
+  }, { handleDispatchMetadata: true });
 
   const response = await worker.fetch(
     apiRequest("/api/bookings?limit=50", { headers: { authorization: `Bearer ${USER_TOKEN}` } }),
@@ -3661,6 +3674,33 @@ test("live ride migration declares database gates, overlap, location clearing, a
   assert.match(sql, /new\.status in \('completed', 'cancelled'\)[\s\S]+?delete from public\.booking_live_locations/);
   assert.match(sql, /create policy booking_live_locations_select_participants[\s\S]+?booking\.passenger_id[\s\S]+?booking\.assigned_driver_id/);
   assert.match(sql, /create policy booking_activity_select_participants[\s\S]+?booking\.passenger_id[\s\S]+?booking\.assigned_driver_id/);
+  const bookingSelectGrant = sql.match(/grant select\s*\(([\s\S]*?)\) on table public\.bookings to authenticated/);
+  assert.ok(bookingSelectGrant, "authenticated booking reads are column-scoped");
+  assert.match(sql, /revoke select on table public\.bookings from authenticated/);
+  assert.doesNotMatch(bookingSelectGrant[1], /\bpassenger_id\b/);
+  assert.match(bookingSelectGrant[1], /\bdispatch_status\b/);
+  const contactsSelectGrant = sql.match(/grant select\s*\(([^)]*)\)\s+on table public\.booking_contacts to authenticated/);
+  assert.ok(contactsSelectGrant, "authenticated contact reads are column-scoped");
+  assert.match(sql, /revoke select on table public\.booking_contacts from authenticated/);
+  assert.doesNotMatch(contactsSelectGrant[1], /\bpassenger_id\b/);
+  const activitySelectGrant = sql.match(/grant select\s*\(([^)]*)\)\s+on table public\.booking_activity to authenticated/);
+  assert.ok(activitySelectGrant, "authenticated activity reads are column-scoped");
+  assert.match(sql, /revoke select on table public\.booking_activity from authenticated/);
+  assert.doesNotMatch(activitySelectGrant[1], /\bactor_id\b/);
+  assert.match(workerSource, /const BOOKING_COLUMNS = \[([\s\S]*?)\]\.join/);
+  const bookingColumnList = workerSource.match(/const BOOKING_COLUMNS = \[([\s\S]*?)\]\.join/)?.[1];
+  assert.ok(bookingColumnList);
+  assert.doesNotMatch(bookingColumnList, /passenger_id/);
+  assert.match(sql, /'isOwnRequest', booking\.passenger_id = v_user_id/);
+  assert.match(sql, /or public\.is_current_booking_dispatch_candidate\(booking\.id\)/);
+  for (const functionName of ["public.update_booking_lifecycle", "public.mark_booking_payment_received"]) {
+    const functionStart = sql.lastIndexOf(`create or replace function ${functionName}`);
+    const functionEnd = sql.indexOf("$function$;", functionStart);
+    const definition = sql.slice(functionStart, functionEnd);
+    assert.notEqual(functionStart, -1, `${functionName} is present`);
+    assert.notEqual(functionEnd, -1, `${functionName} has a complete definition`);
+    assert.equal([...definition.matchAll(/to_jsonb\(v_booking\) - 'passenger_id'/g)].length, 2);
+  }
   assert.match(sql, /create policy booking_support_tickets_select_reporter[\s\S]+?auth\.uid\(\)\) = user_id/);
   assert.match(sql, /where support_ticket\.user_id = v_user_id/);
   assert.match(sql, /create or replace function public\.get_driver_earnings\(\)[\s\S]+?v_role <> 'driver'[\s\S]+?booking\.assigned_driver_id = v_user_id[\s\S]+?booking\.status = 'completed'/);
@@ -3747,13 +3787,32 @@ test("admin account migration keeps role changes behind confirmed owner-checked 
   assert.match(listDefinition, /p_limit < 1 or p_limit > 26/);
   assert.match(updateDefinition, /p_role not in \('passenger', 'driver'\)/);
   assert.match(updateDefinition, /v_email_confirmed_at is null/);
+  assert.match(updateDefinition, /for update of profile/);
   assert.match(updateDefinition, /booking\.assigned_driver_id = p_account_id/);
   assert.match(updateDefinition, /booking\.status in \('assigned', 'driver_en_route', 'arrived', 'in_progress'\)/);
-  assert.match(updateDefinition, /message = 'Driver has an active ride'/);
+  assert.match(updateDefinition, /candidate\.state = 'offered'[\s\S]+?booking\.status = 'pending'/);
+  assert.match(updateDefinition, /message = 'Driver has an active ride or pending offer'/);
   assert.match(updateDefinition, /update public\.profiles as profile\s+set role = p_role/);
   assert.match(sql, /revoke all on function public\.admin_list_accounts\(text, timestamptz, uuid, integer\)\s+from public, anon, authenticated, service_role/);
   assert.match(sql, /grant execute on function public\.admin_list_accounts\(text, timestamptz, uuid, integer\)\s+to authenticated/);
   assert.match(sql, /revoke all on function public\.admin_set_account_role\(uuid, text\)\s+from public, anon, authenticated, service_role/);
   assert.match(sql, /grant execute on function public\.admin_set_account_role\(uuid, text\)\s+to authenticated/);
   assert.doesNotMatch(sql, /grant update[^;]*public\.profiles/);
+});
+
+test("dispatch and driver responses serialize with account role changes", async () => {
+  const sql = await readFile(new URL("../supabase/migrations/20261207084744_steadlane_live_rides.sql", import.meta.url), "utf8");
+  const dispatch = sql.match(/create or replace function private\.advance_booking_dispatch[\s\S]*?\$function\$;/)?.[0];
+  const response = sql.match(/create or replace function public\.respond_to_booking[\s\S]*?\$function\$;/)?.[0];
+
+  assert.ok(dispatch, "the dispatch advancement function is present");
+  assert.ok(response, "the driver response function is present");
+  assert.match(dispatch, /select driver\.role into v_driver_role[\s\S]+?for share/);
+  assert.match(response, /from public\.bookings as booking[\s\S]+?for update/);
+  assert.match(response, /from public\.profiles as profile[\s\S]+?for share/);
+  assert.ok(
+    response.indexOf("for update") < response.indexOf("for share"),
+    "driver responses lock the booking before the driver profile, matching dispatch order",
+  );
+  assert.match(response, /to_jsonb\(v_booking\) - 'passenger_id'/);
 });

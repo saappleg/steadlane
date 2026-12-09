@@ -155,14 +155,24 @@ begin
   end if;
   if p_role = 'passenger'
     and v_current_role = 'driver'
-    and exists (
-      select 1
-      from public.bookings as booking
-      where booking.assigned_driver_id = p_account_id
-        and booking.status in ('assigned', 'driver_en_route', 'arrived', 'in_progress')
+    and (
+      exists (
+        select 1
+        from public.bookings as booking
+        where booking.assigned_driver_id = p_account_id
+          and booking.status in ('assigned', 'driver_en_route', 'arrived', 'in_progress')
+      )
+      or exists (
+        select 1
+        from private.booking_dispatch_candidates as candidate
+        join public.bookings as booking on booking.id = candidate.booking_id
+        where candidate.driver_id = p_account_id
+          and candidate.state = 'offered'
+          and booking.status = 'pending'
+      )
     )
   then
-    raise exception using errcode = 'P0001', message = 'Driver has an active ride';
+    raise exception using errcode = 'P0001', message = 'Driver has an active ride or pending offer';
   end if;
 
   update public.profiles as profile

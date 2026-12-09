@@ -459,7 +459,7 @@ begin
   end if;
 
   if p_status = v_booking.status then
-    return pg_catalog.to_jsonb(v_booking);
+    return pg_catalog.to_jsonb(v_booking) - 'passenger_id';
   end if;
 
   v_allowed := (v_booking.status = 'assigned' and p_status = 'driver_en_route')
@@ -474,7 +474,7 @@ begin
   set status = p_status
   where booking.id = p_booking_id
   returning * into v_booking;
-  return pg_catalog.to_jsonb(v_booking);
+  return pg_catalog.to_jsonb(v_booking) - 'passenger_id';
 end;
 $function$;
 
@@ -980,7 +980,7 @@ begin
     raise exception using errcode = 'P0001', message = 'Ride is not paid on arrival';
   end if;
   if v_booking.payment_status = 'received' then
-    return pg_catalog.to_jsonb(v_booking);
+    return pg_catalog.to_jsonb(v_booking) - 'passenger_id';
   end if;
   if v_booking.payment_status <> 'due_on_arrival' then
     raise exception using errcode = 'P0001', message = 'Arrival payment is not due';
@@ -992,7 +992,7 @@ begin
       payment_received_by = v_user_id
   where id = p_booking_id
   returning * into v_booking;
-  return pg_catalog.to_jsonb(v_booking);
+  return pg_catalog.to_jsonb(v_booking) - 'passenger_id';
 end;
 $function$;
 
@@ -2122,6 +2122,49 @@ alter table public.bookings
   add column cancellation_reason text
     check (cancellation_reason is null or pg_catalog.length(cancellation_reason) <= 240);
 
+revoke select on table public.bookings from authenticated;
+grant select (
+  id,
+  assigned_driver_id,
+  pickup_label,
+  destination_label,
+  stops,
+  stop_count,
+  pickup_at,
+  passenger_count,
+  distance_miles,
+  duration_minutes,
+  route_geometry,
+  fare_stop_cents,
+  fare_known_subtotal_cents,
+  fare_total_cents,
+  currency,
+  status,
+  recurring_series_id,
+  created_at,
+  assigned_at,
+  cancelled_at,
+  payment_method,
+  payment_status,
+  payment_authorized_at,
+  payment_received_at,
+  payment_received_by,
+  driver_en_route_at,
+  arrived_at,
+  in_progress_at,
+  completed_at,
+  dispatch_status,
+  cancellation_reason
+) on table public.bookings to authenticated;
+
+revoke select on table public.booking_contacts from authenticated;
+grant select (booking_id, passenger_name, passenger_phone)
+  on table public.booking_contacts to authenticated;
+
+revoke select on table public.booking_activity from authenticated;
+grant select (id, booking_id, event_type, status, created_at, detail)
+  on table public.booking_activity to authenticated;
+
 create table private.booking_dispatch_candidates (
   booking_id uuid not null references public.bookings (id) on delete cascade,
   driver_id uuid not null references public.profiles (id) on delete cascade,
@@ -2184,6 +2227,7 @@ declare
   v_booking public.bookings%rowtype;
   v_candidate private.booking_dispatch_candidates%rowtype;
   v_has_fallback boolean;
+  v_driver_role text;
 begin
   select booking.* into v_booking
   from public.bookings as booking
@@ -2208,13 +2252,16 @@ begin
     for update;
     if not found then exit; end if;
 
-    if exists (
-      select 1 from public.profiles as driver
-      where driver.id = v_candidate.driver_id
-        and driver.role = 'driver'
-        and driver.driver_directory_visible
-        and driver.driver_directory_display_name is not null
-    ) and private.driver_available_for_booking(p_booking_id, v_candidate.driver_id) then
+    select driver.role into v_driver_role
+    from public.profiles as driver
+    where driver.id = v_candidate.driver_id
+      and driver.driver_directory_visible
+      and driver.driver_directory_display_name is not null
+    for share;
+    if found
+      and v_driver_role = 'driver'
+      and private.driver_available_for_booking(p_booking_id, v_candidate.driver_id)
+    then
       select exists (
         select 1 from private.booking_dispatch_candidates as prior
         where prior.booking_id = p_booking_id
@@ -2434,6 +2481,7 @@ begin
   end if;
   select coalesce(pg_catalog.jsonb_agg(pg_catalog.jsonb_build_object(
     'bookingId', booking.id,
+    'isOwnRequest', booking.passenger_id = v_user_id,
     'requestedDriverName', requested.driver_directory_display_name,
     'driverName', assigned.driver_directory_display_name,
     'dispatchEvents', case when booking.passenger_id = v_user_id then coalesce((
@@ -2461,7 +2509,11 @@ begin
     on assigned.id = booking.assigned_driver_id
    and assigned.role = 'driver' and assigned.driver_directory_visible
   where booking.id = any(p_booking_ids)
-    and (booking.passenger_id = v_user_id or booking.assigned_driver_id = v_user_id);
+    and (
+      booking.passenger_id = v_user_id
+      or booking.assigned_driver_id = v_user_id
+      or public.is_current_booking_dispatch_candidate(booking.id)
+    );
   return pg_catalog.jsonb_build_object('metadata', v_metadata);
 end;
 $function$;
@@ -2488,14 +2540,16 @@ begin
   if p_booking_id is null or p_decision is null or p_decision not in ('accept', 'decline') then
     raise exception using errcode = '22023', message = 'Decision must be accept or decline';
   end if;
-  select profile.role into v_role from public.profiles as profile where profile.id = v_user_id;
-  if not found or v_role <> 'driver' then
-    raise exception using errcode = 'P0001', message = 'Driver role required';
-  end if;
-
   select booking.* into v_booking from public.bookings as booking where booking.id = p_booking_id for update;
   if not found then
     raise exception using errcode = '42501', message = 'Booking not found';
+  end if;
+  select profile.role into v_role
+  from public.profiles as profile
+  where profile.id = v_user_id
+  for share;
+  if not found or v_role <> 'driver' then
+    raise exception using errcode = 'P0001', message = 'Driver role required';
   end if;
   select response.decision into v_existing_decision
   from public.driver_responses as response
@@ -2504,7 +2558,7 @@ begin
     if v_existing_decision <> p_decision then
       raise exception using errcode = 'P0001', message = 'Driver decision already recorded';
     end if;
-    return pg_catalog.to_jsonb(v_booking);
+    return pg_catalog.to_jsonb(v_booking) - 'passenger_id';
   end if;
   if v_booking.status <> 'pending'
     or not exists (
@@ -2578,7 +2632,7 @@ begin
       end
     );
   end if;
-  return pg_catalog.to_jsonb(v_booking);
+  return pg_catalog.to_jsonb(v_booking) - 'passenger_id';
 end;
 $function$;
 revoke all on function public.respond_to_booking(uuid, text) from public, anon, authenticated, service_role;

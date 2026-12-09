@@ -57,7 +57,6 @@ const SERVICE_STATE_NAMES = new Map([
 ]);
 const BOOKING_COLUMNS = [
   "id",
-  "passenger_id",
   "pickup_label",
   "destination_label",
   "pickup_at",
@@ -1816,6 +1815,7 @@ async function attachDispatchMetadata(env, user, rows) {
   for (const item of result.metadata) {
     if (
       !isPlainObject(item) || !validUuid(item.bookingId) ||
+      typeof item.isOwnRequest !== "boolean" ||
       !(item.requestedDriverName === null || (typeof item.requestedDriverName === "string" && item.requestedDriverName.length <= 120)) ||
       !(item.driverName === null || (typeof item.driverName === "string" && item.driverName.length <= 120)) ||
       !Array.isArray(item.dispatchEvents) || item.dispatchEvents.length > 20
@@ -1833,6 +1833,7 @@ async function attachDispatchMetadata(env, user, rows) {
       return event.message;
     });
     metadataById.set(item.bookingId, {
+      isOwnRequest: item.isOwnRequest,
       requestedDriverName: item.requestedDriverName,
       driverName: item.driverName,
       dispatchMessage: messages[0] || null,
@@ -1844,7 +1845,7 @@ async function attachDispatchMetadata(env, user, rows) {
     const dispatchStatus = row.dispatch_status ?? row.dispatchStatus;
     return {
       ...safeRow,
-      isOwnRequest: row.isOwnRequest === true || passengerId === user.id,
+      isOwnRequest: metadata?.isOwnRequest === true || passengerId === user.id,
       dispatchStatus: ["waiting", "fallback", "cancelled_no_drivers"].includes(dispatchStatus) ? dispatchStatus : null,
       cancellationReason: typeof (row.cancellation_reason ?? row.cancellationReason) === "string"
         ? row.cancellation_reason ?? row.cancellationReason
@@ -1904,12 +1905,7 @@ async function listBookings(request, env, user) {
   const rows = await supabaseRequest(env, `/rest/v1/bookings?${query}`, { accessToken: user.token });
   if (!Array.isArray(rows)) fail(502, "booking_invalid_response", "The booking service returned an invalid response.");
   const bookings = await attachDispatchMetadata(env, user, await attachContacts(env, user, rows));
-  return {
-    bookings: bookings.map((booking) => ({
-      ...booking,
-      isOwnRequest: booking.isOwnRequest === true || booking.passenger_id === user.id,
-    })),
-  };
+  return { bookings };
 }
 
 async function respondToBooking(request, env, user) {
