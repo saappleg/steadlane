@@ -24,6 +24,7 @@ function makeEnv(overrides = {}) {
     ADDRESS_RATE_LIMITER: { limit: async () => ({ success: true }) },
     ROUTE_RATE_LIMITER: { limit: async () => ({ success: true }) },
     MAP_TILE_RATE_LIMITER: { limit: async () => ({ success: true }) },
+    SUPPORT_RATE_LIMITER: { limit: async () => ({ success: true }) },
     ASSETS: {
       fetch() {
         throw new Error("Unexpected static asset request in Worker API test.");
@@ -171,6 +172,122 @@ test("HTTPS Worker responses include HSTS while local HTTP remains usable", asyn
   );
   assert.equal(localResponse.status, 200);
   assert.equal(localResponse.headers.get("strict-transport-security"), null);
+});
+
+test("robots and sitemap expose only the canonical public root with response security headers", async () => {
+  let assetCalls = 0;
+  const env = makeEnv({ ASSETS: { fetch: async () => { assetCalls += 1; return new Response("unexpected"); } } });
+  const robotsResponse = await worker.fetch(apiRequest("/robots.txt"), env);
+  const robotsBody = await robotsResponse.text();
+
+  assert.equal(robotsResponse.status, 200);
+  assert.equal(robotsResponse.headers.get("content-type"), "text/plain; charset=utf-8");
+  assert.equal(robotsResponse.headers.get("strict-transport-security"), "max-age=31536000");
+  assert.equal(robotsResponse.headers.get("x-content-type-options"), "nosniff");
+  assert.match(robotsBody, /^User-agent: \*\nDisallow: \/api\/\nSitemap: https:\/\/steadlane\.sapplegater\.workers\.dev\/sitemap\.xml\n$/);
+
+  const sitemapResponse = await worker.fetch(apiRequest("/sitemap.xml"), env);
+  const sitemapBody = await sitemapResponse.text();
+  const indexedLocations = [...sitemapBody.matchAll(/<loc>([^<]+)<\/loc>/g)].map(([, location]) => location);
+
+  assert.equal(sitemapResponse.status, 200);
+  assert.equal(sitemapResponse.headers.get("content-type"), "application/xml; charset=utf-8");
+  assert.equal(sitemapResponse.headers.get("strict-transport-security"), "max-age=31536000");
+  assert.equal(sitemapResponse.headers.get("x-content-type-options"), "nosniff");
+  assert.deepEqual(indexedLocations, ["https://steadlane.sapplegater.workers.dev/"]);
+  assert.equal(assetCalls, 0);
+});
+
+test("missing static paths return the branded asset with status 404 and common security headers", async () => {
+  const assetCalls = [];
+  const brandedBody = "<!doctype html><html><title>Steadlane</title><body>Page not found</body></html>";
+  const env = makeEnv({
+    ASSETS: {
+      fetch: async (request) => {
+        const path = new URL(request.url).pathname;
+        assetCalls.push(path);
+        if (path === "/404.html") {
+          return new Response(brandedBody, {
+            status: 200,
+            headers: { "content-type": "text/html; charset=utf-8" },
+          });
+        }
+        return new Response("asset not found", { status: 404 });
+      },
+    },
+  });
+  const response = await worker.fetch(apiRequest("/missing-asset.js"), env);
+
+  assert.equal(response.status, 404);
+  assert.equal(response.statusText, "Not Found");
+  assert.equal(response.headers.get("content-type"), "text/html; charset=utf-8");
+  assert.equal(response.headers.get("cache-control"), "no-store");
+  assert.equal(response.headers.get("strict-transport-security"), "max-age=31536000");
+  assert.equal(response.headers.get("x-content-type-options"), "nosniff");
+  assert.equal(await response.text(), brandedBody);
+  assert.deepEqual(assetCalls, ["/missing-asset.js", "/404.html"]);
+});
+
+test("support limiter is configured separately for production and preview", async () => {
+  const wrangler = JSON.parse(await readFile(new URL("../wrangler.jsonc", import.meta.url), "utf8"));
+  const productionLimiter = wrangler.ratelimits.find(({ name }) => name === "SUPPORT_RATE_LIMITER");
+  const previewLimiter = wrangler.previews.ratelimits.find(({ name }) => name === "SUPPORT_RATE_LIMITER");
+
+  assert.deepEqual(productionLimiter?.simple, { limit: 5, period: 60 });
+  assert.deepEqual(previewLimiter?.simple, { limit: 5, period: 60 });
+  assert.notEqual(productionLimiter?.namespace_id, previewLimiter?.namespace_id);
+});
+
+test("support creation routes enforce a per-IP limit before authentication or database calls", async (t) => {
+  let upstreamCalls = 0;
+  const keys = [];
+  installFetchMock(t, async () => {
+    upstreamCalls += 1;
+    throw new Error("Rate-limited support requests must not reach Supabase.");
+  });
+  const responseLimiter = {
+    limit: async ({ key }) => {
+      keys.push(key);
+      return { success: false };
+    },
+  };
+  const env = makeEnv({
+    SUPPORT_TICKETS_ENABLED: "true",
+    SUPPORT_RATE_LIMITER: responseLimiter,
+  });
+  const requestOptions = {
+    method: "POST",
+    headers: { authorization: `Bearer ${USER_TOKEN}`, "cf-connecting-ip": "203.0.113.8" },
+    body: { category: "account", message: "Please help" },
+  };
+  const responses = [
+    await worker.fetch(apiRequest("/api/support", requestOptions), env),
+    await worker.fetch(apiRequest("/api/bookings/22222222-2222-4222-8222-222222222222/support", requestOptions), env),
+  ];
+
+  for (const response of responses) {
+    assert.equal(response.status, 429);
+    assert.equal((await response.json()).error.code, "rate_limit_exceeded");
+  }
+  assert.deepEqual(keys, ["ip:203.0.113.8", "ip:203.0.113.8"]);
+  assert.equal(upstreamCalls, 0);
+});
+
+test("support creation fails closed when its limiter binding is unavailable", async (t) => {
+  let upstreamCalls = 0;
+  installFetchMock(t, async () => {
+    upstreamCalls += 1;
+    throw new Error("Support must not be accepted without its rate limiter.");
+  });
+  const response = await worker.fetch(apiRequest("/api/support", {
+    method: "POST",
+    headers: { authorization: `Bearer ${USER_TOKEN}` },
+    body: { category: "account", message: "Please help" },
+  }), makeEnv({ SUPPORT_TICKETS_ENABLED: "true", SUPPORT_RATE_LIMITER: undefined }));
+
+  assert.equal(response.status, 503);
+  assert.equal((await response.json()).error.code, "rate_limit_unavailable");
+  assert.equal(upstreamCalls, 0);
 });
 
 test("GET /api/rates reports the known schedule and leaves stop pricing unset", async (t) => {

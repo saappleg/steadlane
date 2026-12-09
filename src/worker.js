@@ -21,6 +21,20 @@ const MAX_DISTANCE_MILES = 2_500;
 const MAX_DURATION_MINUTES = 1_440;
 const QUOTE_LIFETIME_MS = 10 * 60 * 1000;
 const PRICING_VERSION = "sample-v1";
+const CANONICAL_PUBLIC_ROOT = "https://steadlane.sapplegater.workers.dev/";
+const ROBOTS_CONTENT = [
+  "User-agent: *",
+  "Disallow: /api/",
+  `Sitemap: ${CANONICAL_PUBLIC_ROOT}sitemap.xml`,
+  "",
+].join("\n");
+const SITEMAP_CONTENT = [
+  '<?xml version="1.0" encoding="UTF-8"?>',
+  '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">',
+  `  <url><loc>${CANONICAL_PUBLIC_ROOT}</loc></url>`,
+  "</urlset>",
+  "",
+].join("\n");
 const WEEKLY_SCHEDULE_TIME_ZONE = "America/New_York";
 const PAYMENT_METHODS = new Set(["card", "cash", "cash_app", "venmo", "zelle", "tap_to_pay", "other"]);
 const RIDE_LIFECYCLE_STATUSES = new Set(["driver_en_route", "arrived", "in_progress", "completed"]);
@@ -97,9 +111,67 @@ function jsonResponse(payload, status = 200, extraHeaders = {}) {
 function addStrictTransportSecurity(response) {
   const headers = new Headers(response.headers);
   headers.set("strict-transport-security", "max-age=31536000");
+  headers.set("x-content-type-options", "nosniff");
   return new Response(response.body, {
     status: response.status,
     statusText: response.statusText,
+    headers,
+  });
+}
+
+function publicStaticResponse(request) {
+  const path = new URL(request.url).pathname;
+  const entry = path === "/robots.txt"
+    ? { body: ROBOTS_CONTENT, contentType: "text/plain; charset=utf-8" }
+    : path === "/sitemap.xml"
+      ? { body: SITEMAP_CONTENT, contentType: "application/xml; charset=utf-8" }
+      : null;
+  if (!entry) return null;
+  if (!new Set(["GET", "HEAD"]).has(request.method.toUpperCase())) {
+    return new Response(null, {
+      status: 405,
+      headers: {
+        allow: "GET, HEAD",
+        "cache-control": "no-store",
+        "x-content-type-options": "nosniff",
+      },
+    });
+  }
+  return new Response(request.method.toUpperCase() === "HEAD" ? null : entry.body, {
+    status: 200,
+    headers: {
+      "content-type": entry.contentType,
+      "cache-control": "public, max-age=3600",
+      "x-content-type-options": "nosniff",
+    },
+  });
+}
+
+async function fetchAssetWithBrandedNotFound(request, env) {
+  const response = await env.ASSETS.fetch(request);
+  if (response.status !== 404 || !["GET", "HEAD"].includes(request.method.toUpperCase())) {
+    return response;
+  }
+
+  let notFoundAsset;
+  try {
+    notFoundAsset = await env.ASSETS.fetch(new Request(new URL("/404.html", request.url)));
+  } catch {
+    return response;
+  }
+  if (
+    notFoundAsset.status !== 200 ||
+    !notFoundAsset.headers.get("content-type")?.toLowerCase().startsWith("text/html")
+  ) {
+    return response;
+  }
+
+  const headers = new Headers(notFoundAsset.headers);
+  headers.set("cache-control", "no-store");
+  headers.set("x-content-type-options", "nosniff");
+  return new Response(request.method.toUpperCase() === "HEAD" ? null : notFoundAsset.body, {
+    status: 404,
+    statusText: "Not Found",
     headers,
   });
 }
@@ -304,17 +376,17 @@ function ratePayload(schedule) {
   };
 }
 
-async function enforceRateLimit(request, env, bindingName) {
+async function enforceRateLimit(request, env, bindingName, unavailableMessage = "The public estimate service is not available yet.") {
   const limiter = env[bindingName];
   if (!limiter || typeof limiter.limit !== "function") {
-    fail(503, "rate_limit_unavailable", "The public estimate service is not available yet.");
+    fail(503, "rate_limit_unavailable", unavailableMessage);
   }
   const ipAddress = request.headers.get("cf-connecting-ip")?.trim() || "unknown";
   let result;
   try {
     result = await limiter.limit({ key: `ip:${ipAddress}` });
   } catch {
-    fail(503, "rate_limit_unavailable", "The public estimate service is not available yet.");
+    fail(503, "rate_limit_unavailable", unavailableMessage);
   }
   if (result?.success !== true) {
     fail(429, "rate_limit_exceeded", "Too many requests. Wait a minute and try again.");
@@ -2925,6 +2997,7 @@ async function handleApiRequest(request, env) {
 
   if (path === "/api/support" && request.method === "POST") {
     requireFeatureEnabled(env, "SUPPORT_TICKETS_ENABLED", "support_not_enabled", "Support requests are not available yet.");
+    await enforceRateLimit(request, env, "SUPPORT_RATE_LIMITER", "Support requests are not available yet.");
     const user = await requireUser(request, env);
     return jsonResponse(await createSupportTicket(request, env, user), 201);
   }
@@ -2989,6 +3062,9 @@ async function handleApiRequest(request, env) {
   const rideSupportMatch = /^\/api\/bookings\/([^/]+)\/support$/.exec(path);
   if (rideSupportMatch && ["GET", "POST"].includes(request.method)) {
     requireFeatureEnabled(env, "SUPPORT_TICKETS_ENABLED", "support_not_enabled", "Support requests are not available yet.");
+    if (request.method === "POST") {
+      await enforceRateLimit(request, env, "SUPPORT_RATE_LIMITER", "Support requests are not available yet.");
+    }
     const user = await requireUser(request, env);
     let bookingId;
     try {
@@ -3073,13 +3149,14 @@ export default {
         headers: {
           "cache-control": "no-store",
           location: url.toString(),
+          "x-content-type-options": "nosniff",
         },
       });
     }
 
     let response;
     if (url.pathname !== "/api" && !url.pathname.startsWith("/api/")) {
-      response = await env.ASSETS.fetch(request);
+      response = publicStaticResponse(request) || await fetchAssetWithBrandedNotFound(request, env);
     } else {
       try {
         response = await handleApiRequest(request, env);
@@ -3091,6 +3168,13 @@ export default {
         }
       }
     }
-    return url.protocol === "https:" ? addStrictTransportSecurity(response) : response;
+    if (url.protocol === "https:") return addStrictTransportSecurity(response);
+    const headers = new Headers(response.headers);
+    headers.set("x-content-type-options", "nosniff");
+    return new Response(response.body, {
+      status: response.status,
+      statusText: response.statusText,
+      headers,
+    });
   },
 };

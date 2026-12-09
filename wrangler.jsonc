@@ -28,6 +28,11 @@
       "name": "MAP_TILE_RATE_LIMITER",
       "namespace_id": "84001903",
       "simple": { "limit": 120, "period": 60 }
+    },
+    {
+      "name": "SUPPORT_RATE_LIMITER",
+      "namespace_id": "84001904",
+      "simple": { "limit": 5, "period": 60 }
     }
   ],
   "previews": {
@@ -56,6 +61,11 @@
         "name": "MAP_TILE_RATE_LIMITER",
         "namespace_id": "84002903",
         "simple": { "limit": 120, "period": 60 }
+      },
+      {
+        "name": "SUPPORT_RATE_LIMITER",
+        "namespace_id": "84002904",
+        "simple": { "limit": 5, "period": 60 }
       }
     ]
   },

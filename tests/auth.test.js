@@ -128,6 +128,30 @@ test("sign-up rejects a phone number with no digits before contacting Auth", asy
   assert.equal(harness.calls.length, 0);
 });
 
+test("sign-up rejects a phone number shorter than seven characters before contacting Auth", async (t) => {
+  const harness = browserHarness(t, () => jsonResponse({ user: { id: "passenger-1" } }));
+  const result = await createClient().auth.signUp({
+    email: "passenger@example.com",
+    password: "correct-horse-battery",
+    options: { data: { full_name: "Passenger One", phone: "123456" } },
+  });
+
+  assert.match(result.error.message, /phone number with 7 to 25 characters/);
+  assert.equal(harness.calls.length, 0);
+});
+
+test("sign-up rejects phone numbers with unsupported characters before contacting Auth", async (t) => {
+  const harness = browserHarness(t, () => jsonResponse({ user: { id: "passenger-1" } }));
+  const result = await createClient().auth.signUp({
+    email: "passenger@example.com",
+    password: "correct-horse-battery",
+    options: { data: { full_name: "Passenger One", phone: "123-ABC-7890" } },
+  });
+
+  assert.match(result.error.message, /phone number with 7 to 25 characters/);
+  assert.equal(harness.calls.length, 0);
+});
+
 test("sign-in stores a session and exposes its access token", async (t) => {
   const session = {
     access_token: "header.payload.signature",

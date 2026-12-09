@@ -4,11 +4,27 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="theme-color" content="#123d38">
-    <meta name="description" content="Plan and request a private ride with a clear route and fare.">
+    <meta name="description" content="Plan a ride with a clear route and fare estimate.">
     <meta name="apple-mobile-web-app-capable" content="yes">
     <meta name="apple-mobile-web-app-title" content="Steadlane">
     <meta name="mobile-web-app-capable" content="yes">
     <title>Steadlane | Plan a ride</title>
+    <link rel="canonical" href="https://steadlane.sapplegater.workers.dev/">
+    <meta property="og:type" content="website">
+    <meta property="og:site_name" content="Steadlane">
+    <meta property="og:url" content="https://steadlane.sapplegater.workers.dev/">
+    <meta property="og:title" content="Steadlane | Plan a ride">
+    <meta property="og:description" content="Plan a ride with a clear route and fare estimate.">
+    <meta property="og:image" content="https://steadlane.sapplegater.workers.dev/assets/steadlane-social-preview.png">
+    <meta property="og:image:alt" content="Steadlane — plan a ride">
+    <meta property="og:image:width" content="1200">
+    <meta property="og:image:height" content="630">
+    <meta property="og:image:type" content="image/png">
+    <meta name="twitter:card" content="summary_large_image">
+    <meta name="twitter:title" content="Steadlane | Plan a ride">
+    <meta name="twitter:description" content="Plan a ride with a clear route and fare estimate.">
+    <meta name="twitter:image" content="https://steadlane.sapplegater.workers.dev/assets/steadlane-social-preview.png">
+    <meta name="twitter:image:alt" content="Steadlane — plan a ride">
     <link rel="manifest" href="./manifest.webmanifest">
     <link rel="icon" type="image/svg+xml" href="./assets/steadlane-icon.svg">
     <link rel="apple-touch-icon" href="./assets/steadlane-icon.svg">
@@ -214,7 +230,7 @@
                 </div>
                 <div class="form-field">
                   <label for="signup-phone">Mobile number</label>
-                  <input id="signup-phone" name="phone" type="tel" autocomplete="tel" inputmode="tel" maxlength="25" aria-describedby="signup-phone-help" required>
+                  <input id="signup-phone" name="phone" type="tel" autocomplete="tel" inputmode="tel" minlength="7" maxlength="25" pattern="(?=.*[0-9])[+0-9() .-]{7,25}" aria-describedby="signup-phone-help" required>
                   <p id="signup-phone-help" class="input-hint">Use 7 to 25 characters with digits and common phone punctuation.</p>
                 </div>
                 <div class="form-field">
