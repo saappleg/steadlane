@@ -243,24 +243,31 @@ This update supersedes the Dec 6 readiness record only where it reports newer li
 
 ## Readiness update — 2026-12-08
 
-This local-code update supersedes earlier readiness notes where they describe account-role management, CVG shorthand search, PWA cache versions, or the latest verification. It does not apply database changes, deploy the Worker, change production accounts, or enable booking, lifecycle, or payment switches.
+This update records the launch-hardening release pushed to `codex/steadlane-macbook-sync` and deployed to the existing Production Worker at commit `920254d`. No database migration, account change, rate change, or feature-gate activation was made.
 
-### Verified in the local checkout
+### Verified source and validation
 
-- `npm test -- --test-reporter=dot` passed all 114 tests. `node --check` passed for the app, Worker, booking API, service worker, and both JavaScript test files. `git -c core.whitespace=cr-at-eol diff --check` passed.
-- `./gradlew :app:assembleDebug` passed. No Android emulator or device was attached for runtime checks.
-- Wrangler 4.171.0 passed `deploy --dry-run` against the checked-in default config. This was a build check only; that config contains placeholder Supabase values and the Worker was not deployed.
-- The local Worker is running from this checkout using `npx --yes wrangler@4.171.0 dev --local --port 8787 --ip 127.0.0.1`. The app shell, manifest, service worker, versioned app/CSS/API assets, `/api/config`, `/api/rates`, and `/api/address` returned HTTP 200. Local `q=CVG` returns Cincinnati/Northern Kentucky International Airport first. Unauthenticated owner-account access returns 401; ride requests return 503 while booking is disabled.
-- Web/PWA and Android owner screens now offer Passenger only or Driver + passenger. Driver access still includes customer mode. Role changes are blocked for unconfirmed email addresses and for drivers with active assigned rides. The database functions repeat the owner check; ordinary users cannot update `profiles.role` directly.
-- The PWA cache is shell v6 and the changed app, stylesheet, and booking API use version 12 URLs.
+- `npm test` passed all 123 tests. `node --check` passed for the Worker and changed test files; `git diff --check` passed.
+- Wrangler 4.171.0 passed `deploy --dry-run` against both the Production and Preview configurations. `package.json` has no `npm run build` script; Wrangler's dry run compiled the Worker and asset bundle.
+- Local Worker smoke checks confirmed the app shell, `/api/config`, `/robots.txt`, `/sitemap.xml`, branded 404, and the 1200×630 social image. All six feature switches were false. The CVG alias returns Cincinnati/Northern Kentucky International Airport first.
+- At 390 px, the passenger planner and branded 404 had no horizontal overflow. A local Lighthouse run reported 100 Performance and Best Practices with no console errors.
+- The existing Android release `v0.1.0-beta.2` remains aligned with the Android source; no Android files changed in this batch. Android runtime on a physical device remains untested.
 
-### Production observations and open gates
+### Production deployment verified
 
-- The public Production `/api/config` reports booking, ride lifecycle, and Stripe payments disabled. No secret values or customer data were read.
-- Production HTTP requests returned 200 without an HTTPS redirect; HSTS is absent. CSP, Permissions Policy, Referrer Policy, nosniff, and frame denial were present on the tested responses.
-- Production `robots.txt` currently contains Cloudflare content-signal guidance; `sitemap.xml` returns 404. Unknown paths return an empty 404 rather than a branded page. Production has a title, description, and favicon, but no social preview metadata/image.
-- Production search for the short query `CVG` still returns nearby places without the airport. The local source fix has not been deployed. A full official airport-name query does return the airport.
-- Privacy policy and terms pages are missing. A cookie banner is absent; the source uses session storage for authentication and has no analytics integration, but production browser storage behavior still needs checking before deciding whether a consent prompt is required.
-- The account-role migration `supabase/migrations/20261208000100_steadlane_admin_account_roles.sql` depends on `20261207084744_steadlane_live_rides.sql`. Neither migration was applied or executed against Postgres, and hosted migration state is unverified. The owner account's `pricing_admin` permission also needs to be provisioned before the account controls appear.
-- The signed-in owner screen and real Supabase role changes were not exercised. No role data changed. Production name search, post-redesign Gmail/Outlook delivery alignment, Stripe test transactions, backup restoration, monitoring alerts, 200% zoom, screen-reader use, and Android runtime behavior remain unverified.
-- The GitHub prerelease [`v0.1.0-beta.2`](https://github.com/saappleg/steadlane/releases/tag/v0.1.0-beta.2) contains the signed Android APK and SHA-256 sidecar for commit `05eaaba`. Its version code is 2 and its signing certificate matches beta.1. The repository still has no automated Android release workflow; this APK was built and published from the MacBook checkout.
+- The Worker was deployed with Wrangler `--keep-vars`, preserving existing dashboard variables and secrets. The top-level public Supabase configuration now matches the verified Production configuration. No secret values were read or printed.
+- HTTPS root returned 200; HTTP returned 308 to HTTPS. HSTS, CSP, Referrer Policy, Permissions Policy, `X-Frame-Options: DENY`, and `X-Content-Type-Options: nosniff` are present on the checked response.
+- `/robots.txt` and `/sitemap.xml` return 200; the sitemap lists only the public root. Unknown paths return a branded 404. Open Graph and Twitter metadata point to the PNG share image, which returns 200. The SVG favicon returns 200.
+- Production `GET /api/address?q=CVG` returned Cincinnati/Northern Kentucky International Airport first. `/src/worker.js`, `/wrangler.jsonc`, and `/.dev.vars` returned 404.
+- An anonymous root response set no cookies. The app has no analytics integration and uses session storage for authentication; no cookie banner was added. Reassess consent if nonessential analytics or tracking is introduced.
+- Live Lighthouse on the Production URL reported Performance 98, Accessibility 100, Best Practices 100, and SEO 100; FCP/LCP 1.86 s, TBT 16 ms, CLS 0, transfer size 91,579 bytes, and no console errors. These values are one run and can vary with network and cache state.
+
+### Remaining launch gates
+
+- Production `/api/config` reports booking requests, ride lifecycle, tracking, earnings, support tickets, and Stripe payments disabled. Keep them disabled until the gates below pass.
+- Privacy policy and Terms are still missing. Their operator identity/contact, jurisdiction, data retention/deletion, service scope, final pricing, cancellation/refund rules, and driver eligibility wording require owner decisions. No policy text or final rate was invented.
+- Supabase migrations `20261207084744_steadlane_live_rides.sql` and `20261208000100_steadlane_admin_account_roles.sql` remain unapplied. The hosted schema must be reviewed and these database-side gates/security checks verified before enabling customer bookings, driver lifecycle, or role controls. No production account has been granted `pricing_admin`.
+- Cloudflare has `GEOAPIFY_API_KEY` and `SUPABASE_SECRET_KEY` by name. `STRIPE_SECRET_KEY` and `STRIPE_WEBHOOK_SECRET` are absent, so test payments and webhooks have not been exercised. Rates remain provisional and customer/payment policies are not approved.
+- Resend/Supabase Auth invitation delivery was previously observed, but post-redesign Gmail and Outlook delivery plus SPF/DKIM/DMARC alignment remain unverified. The owner must provide or use test inboxes for those end-to-end checks.
+- Monitoring alerts, backup restoration, authenticated Production booking flows, owner account role changes, 200% zoom, screen-reader use, and Android runtime behavior remain unverified.
+- GitHub’s MacBook branch is synchronized at this commit. `main` and its main-only deployment workflow remain separate and stale; no merge or force-push was performed. Future automated deployment from this branch still needs a reviewed workflow and GitHub deployment credentials.
