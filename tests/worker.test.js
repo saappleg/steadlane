@@ -230,6 +230,7 @@ test("missing static paths return the branded asset with status 404 and common s
 
 test("support limiter is configured separately for production and preview", async () => {
   const wrangler = JSON.parse(await readFile(new URL("../wrangler.jsonc", import.meta.url), "utf8"));
+  assert.equal(wrangler.assets.run_worker_first, true);
   const productionLimiter = wrangler.ratelimits.find(({ name }) => name === "SUPPORT_RATE_LIMITER");
   const previewLimiter = wrangler.previews.ratelimits.find(({ name }) => name === "SUPPORT_RATE_LIMITER");
 
