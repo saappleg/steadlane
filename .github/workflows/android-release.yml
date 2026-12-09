@@ -118,7 +118,7 @@ jobs:
           cat > "$RUNNER_TEMP/release-notes.md" <<EOF
           Steadlane Android ${version_name} beta.
 
-          This release uses a new Android signing identity. Remove version 0.1.0-beta.2 before installing this release. The debug APK is signed with the debug key and is for testing; it cannot update the signed release APK.
+          Signed releases from 0.1.0-beta.3 onward use the current signing identity and can be updated in place. Versions 0.1.0-beta.2 and earlier use a different identity; uninstall them before installing this release. The debug APK uses the debug signing key for testing and cannot update the signed release APK.
           EOF
           gh release create "$GITHUB_REF_NAME" \
             "$release_apk#Steadlane Android ${version_name} signed release APK" \
