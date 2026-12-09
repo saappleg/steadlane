@@ -205,7 +205,7 @@ internal fun DriverQueueScreen(graph: AppGraph, onOpenRide: (String) -> Unit) {
     }
 
     ScreenContent(modifier = Modifier.verticalScroll(rememberScrollState())) {
-        ScreenHeading("Driver", "Ride queue", "Review your rides and new requests.")
+        ScreenHeading("Driver", "Ride requests", "Review offers, pickup distance, and your next rides.")
         TextButton(onClick = ::refresh, enabled = !refreshInProgress, modifier = Modifier.height(48.dp)) {
             Text(if (refreshInProgress) "Refreshing queue…" else "Refresh queue")
         }
@@ -283,7 +283,7 @@ internal fun DriverQueueScreen(graph: AppGraph, onOpenRide: (String) -> Unit) {
                 detail = "Queue decisions stay disabled until the booking launch gate is approved.",
             )
         }
-        rows.forEachIndexed { index, booking ->
+        rows.forEach { booking ->
             DriverQueueRow(
                 graph = graph,
                 booking = booking,
@@ -307,7 +307,6 @@ internal fun DriverQueueScreen(graph: AppGraph, onOpenRide: (String) -> Unit) {
                 },
                 onOpen = { onOpenRide(booking.id) },
             )
-            if (index != rows.lastIndex) Divider(color = MaterialTheme.colorScheme.outlineVariant)
         }
     }
 
@@ -354,9 +353,28 @@ private fun DriverQueueRow(
 ) {
     val pending = booking.status == "pending" || booking.status == "requested"
     val cardAcceptanceClosed = booking.paymentMethod == "card" && !graph.config.stripePaymentsEnabled
-    Column(verticalArrangement = Arrangement.spacedBy(5.dp), modifier = Modifier.fillMaxWidth()) {
-        Text(booking.destinationLabel, style = MaterialTheme.typography.titleLarge)
-        Text("Pickup: ${booking.pickupLabel}", style = MaterialTheme.typography.bodyMedium)
+    SolidPanel {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.Top,
+        ) {
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Text("TO", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(booking.destinationLabel, style = MaterialTheme.typography.titleLarge)
+            }
+            booking.fareTotalCents?.let { fare ->
+                Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Text("Gross fare", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(
+                        formatMoneyCents(fare, booking.currency),
+                        style = MaterialTheme.typography.titleLarge,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                }
+            }
+        }
+        Text("Pickup · ${booking.pickupLabel}", style = MaterialTheme.typography.bodyLarge)
         booking.requestedDriverName?.let { Text("Requested driver · $it", style = MaterialTheme.typography.bodyMedium) }
         booking.driverName?.let { Text("Driver · $it", style = MaterialTheme.typography.bodyMedium) }
         when (booking.dispatchStatus) {
@@ -365,7 +383,7 @@ private fun DriverQueueRow(
         }
         booking.dispatchMessage?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant) }
         directDistanceMeters?.let {
-            Text("${formatDistance(it.toDouble())} · straight-line to route start", style = MaterialTheme.typography.bodyMedium)
+            Text("${formatDistance(it.toDouble())} to pickup · straight-line", style = MaterialTheme.typography.titleMedium)
         }
         if (directDistanceMeters == null && booking.routeGeometry == null) {
             Text("Pickup distance is unavailable for this request.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -373,10 +391,13 @@ private fun DriverQueueRow(
         if (directDistanceMeters == null && hasLocationFix && booking.routeGeometry != null) {
             Text("The location fix is too old. Refresh it to see distance.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        Text(formatRideTime(booking.pickupAt), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        Text(statusLabel(booking.status), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
-        if (booking.fareTotalCents != null) {
-            Text("Gross fare shown: ${formatMoneyCents(booking.fareTotalCents, booking.currency)}", style = MaterialTheme.typography.bodyMedium)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(formatRideTime(booking.pickupAt), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(statusLabel(booking.status), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
         }
         Text(paymentStatusLabel(booking.paymentStatus), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         if (cardAcceptanceClosed) {
@@ -391,15 +412,15 @@ private fun DriverQueueRow(
                 Button(
                     onClick = { onAction("accept") },
                     enabled = graph.config.bookingRequestsEnabled && !working && !cardAcceptanceClosed,
-                    modifier = Modifier.weight(1f).height(48.dp),
+                    modifier = Modifier.weight(1f).height(52.dp),
                 ) { Text(if (working) "Saving…" else "Accept") }
                 OutlinedButton(
                     onClick = { onAction("decline") },
                     enabled = graph.config.bookingRequestsEnabled && !working,
-                    modifier = Modifier.weight(1f).height(48.dp),
+                    modifier = Modifier.weight(1f).height(52.dp),
                 ) { Text("Decline") }
             } else {
-                OutlinedButton(onClick = onOpen, modifier = Modifier.height(48.dp)) { Text("Ride details") }
+                OutlinedButton(onClick = onOpen, modifier = Modifier.height(52.dp)) { Text("Ride details") }
             }
         }
     }

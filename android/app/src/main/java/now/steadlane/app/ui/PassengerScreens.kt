@@ -103,59 +103,68 @@ internal fun PassengerPlanScreen(graph: AppGraph, onOpenRide: (String) -> Unit) 
 
     ScreenContent(modifier = Modifier.verticalScroll(rememberScrollState())) {
         ScreenHeading(
-            eyebrow = "Passenger",
-            title = "Plan a ride",
-            detail = "Search by address or place name. Choose a suggestion for both ends of the route.",
+            eyebrow = "Ride",
+            title = "Where to?",
+            detail = "Choose your pickup and destination to see the route and estimated fare.",
         )
 
-        AddressLookup(
-            label = "Pickup",
-            onSearch = graph.api::searchAddresses,
-            onSelectionChanged = { selected -> pickup = selected; quote = null },
-        )
-        AddressLookup(
-            label = "Destination",
-            onSearch = graph.api::searchAddresses,
-            onSelectionChanged = { selected -> destination = selected; quote = null },
-        )
-
-        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text("Pickup time", style = MaterialTheme.typography.titleMedium)
-            Text(
-                DateTimeFormatter.ofPattern("EEE, MMM d · h:mm a", Locale.getDefault())
-                    .withZone(ZoneId.systemDefault()).format(pickupAt),
-                style = MaterialTheme.typography.bodyLarge,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+        SolidPanel {
+            Text("Trip details", style = MaterialTheme.typography.titleLarge)
+            AddressLookup(
+                label = "Pickup",
+                onSearch = graph.api::searchAddresses,
+                onSelectionChanged = { selected -> pickup = selected; quote = null },
             )
-            OutlinedButton(onClick = ::choosePickupDate, modifier = Modifier.height(48.dp)) {
-                Text("Change date and time")
-            }
-        }
+            AddressLookup(
+                label = "Destination",
+                onSearch = graph.api::searchAddresses,
+                onSelectionChanged = { selected -> destination = selected; quote = null },
+            )
 
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("Passengers", style = MaterialTheme.typography.titleMedium)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(
-                    onClick = { pickupCount = (pickupCount - 1).coerceAtLeast(1); quote = null },
-                    enabled = pickupCount > 1,
-                    modifier = Modifier.height(48.dp).semantics { contentDescription = "Decrease passenger count" },
-                ) { Text("−") }
-                Text(
-                    "$pickupCount of 6",
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 14.dp),
-                    style = MaterialTheme.typography.bodyLarge,
-                )
-                OutlinedButton(
-                    onClick = { pickupCount = (pickupCount + 1).coerceAtMost(6); quote = null },
-                    enabled = pickupCount < 6,
-                    modifier = Modifier.height(48.dp).semantics { contentDescription = "Increase passenger count" },
-                ) { Text("+") }
+            Divider(color = MaterialTheme.colorScheme.outlineVariant)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Text("Pickup time", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(
+                        DateTimeFormatter.ofPattern("EEE, MMM d · h:mm a", Locale.getDefault())
+                            .withZone(ZoneId.systemDefault()).format(pickupAt),
+                        style = MaterialTheme.typography.bodyLarge,
+                    )
+                }
+                OutlinedButton(onClick = ::choosePickupDate, modifier = Modifier.height(48.dp)) {
+                    Text("Change")
+                }
             }
-        }
 
-        error?.let { ErrorMessage(it) }
-        Button(
-            onClick = {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Text("Passengers", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("$pickupCount of 6", style = MaterialTheme.typography.titleMedium)
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedButton(
+                        onClick = { pickupCount = (pickupCount - 1).coerceAtLeast(1); quote = null },
+                        enabled = pickupCount > 1,
+                        modifier = Modifier.height(48.dp).semantics { contentDescription = "Decrease passenger count" },
+                    ) { Text("−") }
+                    OutlinedButton(
+                        onClick = { pickupCount = (pickupCount + 1).coerceAtMost(6); quote = null },
+                        enabled = pickupCount < 6,
+                        modifier = Modifier.height(48.dp).semantics { contentDescription = "Increase passenger count" },
+                    ) { Text("+") }
+                }
+            }
+
+            Button(
+                onClick = {
                 val chosenPickup = pickup
                 val chosenDestination = destination
                 if (chosenPickup == null || chosenDestination == null) {
@@ -183,13 +192,15 @@ internal fun PassengerPlanScreen(graph: AppGraph, onOpenRide: (String) -> Unit) 
                         }
                     }
                 }
-            },
-            enabled = !loading,
-            modifier = Modifier.fillMaxWidth().height(52.dp),
-        ) {
-            Text(if (loading) "Calculating route…" else "Get route and fare estimate")
+                },
+                enabled = !loading,
+                modifier = Modifier.fillMaxWidth().height(52.dp),
+            ) {
+                Text(if (loading) "Calculating route…" else "See route and fare")
+            }
         }
 
+        error?.let { ErrorMessage(it) }
         if (loading) LoadingMessage("Getting driving distance and fare…")
         quote?.let { result -> EstimateResult(graph, result, pickupAt, onOpenRide) }
     }
@@ -203,13 +214,13 @@ private fun EstimateResult(
     onOpenRide: (String) -> Unit,
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        Text("Route estimate", style = MaterialTheme.typography.headlineMedium)
+        Text("Your route", style = MaterialTheme.typography.headlineMedium)
         RouteMapPanel(
             graph = graph,
             geometry = quote.geometry,
             stops = quote.stops,
             mapDescription = "Map for the selected driving route, ${"%.1f".format(Locale.US, quote.distanceMiles)} miles.",
-            heightDp = 248,
+            heightDp = 292,
         )
         Row(horizontalArrangement = Arrangement.spacedBy(24.dp)) {
             MetricBlock("Distance", "${"%.1f".format(Locale.US, quote.distanceMiles)} mi")

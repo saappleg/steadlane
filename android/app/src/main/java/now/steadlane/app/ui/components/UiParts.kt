@@ -19,6 +19,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 
 @Composable
 internal fun ScreenContent(
@@ -28,18 +29,18 @@ internal fun ScreenContent(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 20.dp, vertical = 16.dp),
-        verticalArrangement = Arrangement.spacedBy(18.dp),
+            .padding(horizontal = 20.dp, vertical = 18.dp),
+        verticalArrangement = Arrangement.spacedBy(20.dp),
         content = content,
     )
 }
 
 @Composable
 internal fun ScreenHeading(eyebrow: String, title: String, detail: String? = null) {
-    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
         Text(
             eyebrow.uppercase(),
-            style = MaterialTheme.typography.labelLarge,
+            style = MaterialTheme.typography.labelLarge.copy(letterSpacing = 1.sp),
             color = MaterialTheme.colorScheme.primary,
         )
         Text(title, style = MaterialTheme.typography.headlineLarge, color = MaterialTheme.colorScheme.onBackground)
@@ -59,10 +60,10 @@ internal fun SolidPanel(
         color = MaterialTheme.colorScheme.surface,
         contentColor = MaterialTheme.colorScheme.onSurface,
         shape = MaterialTheme.shapes.medium,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.72f)),
-        shadowElevation = 0.dp,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
+        shadowElevation = 1.dp,
     ) {
-        Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp), content = content)
+        Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(14.dp), content = content)
     }
 }
 
@@ -80,7 +81,7 @@ internal fun LoadingMessage(message: String = "Loading…", modifier: Modifier =
 
 @Composable
 internal fun EmptyMessage(title: String, detail: String, modifier: Modifier = Modifier) {
-    Column(modifier = modifier.fillMaxWidth().padding(vertical = 20.dp)) {
+    Column(modifier = modifier.fillMaxWidth().padding(vertical = 24.dp)) {
         Text(title, style = MaterialTheme.typography.titleLarge)
         Spacer(Modifier.height(5.dp))
         Text(detail, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -115,11 +116,11 @@ internal fun ActionRow(
     enabled: Boolean = true,
 ) {
     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        Button(onClick = onPrimary, enabled = enabled, modifier = Modifier.weight(1f).height(48.dp)) {
+        Button(onClick = onPrimary, enabled = enabled, modifier = Modifier.weight(1f).height(52.dp)) {
             Text(primaryLabel)
         }
         if (secondaryLabel != null && onSecondary != null) {
-            OutlinedButton(onClick = onSecondary, enabled = enabled, modifier = Modifier.weight(1f).height(48.dp)) {
+            OutlinedButton(onClick = onSecondary, enabled = enabled, modifier = Modifier.weight(1f).height(52.dp)) {
                 Text(secondaryLabel)
             }
         }

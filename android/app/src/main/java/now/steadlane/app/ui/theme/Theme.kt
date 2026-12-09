@@ -19,15 +19,15 @@ import androidx.core.view.WindowCompat
 
 private val SteadlaneGreen = androidx.compose.ui.graphics.Color(0xFF123D38)
 private val DeepGreen = androidx.compose.ui.graphics.Color(0xFF173B34)
-private val GreenGray = androidx.compose.ui.graphics.Color(0xFF435A53)
-private val GreenMist = androidx.compose.ui.graphics.Color(0xFFD5E7E0)
-private val Fog = androidx.compose.ui.graphics.Color(0xFFEDF2EF)
+private val GreenGray = androidx.compose.ui.graphics.Color(0xFF465A51)
+private val GreenMist = androidx.compose.ui.graphics.Color(0xFFE1EAE4)
+private val Fog = androidx.compose.ui.graphics.Color(0xFFF0F2F0)
 private val White = androidx.compose.ui.graphics.Color(0xFFFFFFFF)
-private val CanvasLight = androidx.compose.ui.graphics.Color(0xFFF3F6F4)
+private val CanvasLight = androidx.compose.ui.graphics.Color(0xFFF6F7F5)
 private val SurfaceLight = androidx.compose.ui.graphics.Color(0xFFFFFFFF)
-private val InkLight = androidx.compose.ui.graphics.Color(0xFF1B302A)
-private val MutedLight = androidx.compose.ui.graphics.Color(0xFF526760)
-private val OutlineLight = androidx.compose.ui.graphics.Color(0xFF7D8F87)
+private val InkLight = androidx.compose.ui.graphics.Color(0xFF151B18)
+private val MutedLight = androidx.compose.ui.graphics.Color(0xFF4F5E56)
+private val OutlineLight = androidx.compose.ui.graphics.Color(0xFF738079)
 private val ErrorLight = androidx.compose.ui.graphics.Color(0xFF9C2B25)
 private val ErrorContainerLight = androidx.compose.ui.graphics.Color(0xFFF9DEDC)
 private val ErrorInkLight = androidx.compose.ui.graphics.Color(0xFF410E0B)
@@ -37,12 +37,12 @@ private val GreenSoft = androidx.compose.ui.graphics.Color(0xFFA7CFC2)
 private val GreenDarkContainer = androidx.compose.ui.graphics.Color(0xFF274B42)
 private val GreenOnContainer = androidx.compose.ui.graphics.Color(0xFFD5E8DF)
 private val GreenMuted = androidx.compose.ui.graphics.Color(0xFFB2C7BE)
-private val CanvasDark = androidx.compose.ui.graphics.Color(0xFF111B17)
-private val SurfaceDark = androidx.compose.ui.graphics.Color(0xFF192621)
-private val SurfaceDarkRaised = androidx.compose.ui.graphics.Color(0xFF23332C)
-private val InkDark = androidx.compose.ui.graphics.Color(0xFFE2ECE5)
-private val MutedDark = androidx.compose.ui.graphics.Color(0xFFB6C8BE)
-private val OutlineDark = androidx.compose.ui.graphics.Color(0xFF899B91)
+private val CanvasDark = androidx.compose.ui.graphics.Color(0xFF111512)
+private val SurfaceDark = androidx.compose.ui.graphics.Color(0xFF1A201C)
+private val SurfaceDarkRaised = androidx.compose.ui.graphics.Color(0xFF272E29)
+private val InkDark = androidx.compose.ui.graphics.Color(0xFFE8ECE8)
+private val MutedDark = androidx.compose.ui.graphics.Color(0xFFBBC5BE)
+private val OutlineDark = androidx.compose.ui.graphics.Color(0xFF89948D)
 private val ErrorDark = androidx.compose.ui.graphics.Color(0xFFFFB9B1)
 private val ErrorInkDark = androidx.compose.ui.graphics.Color(0xFF690005)
 private val ErrorDarkContainer = androidx.compose.ui.graphics.Color(0xFF93000A)
@@ -99,25 +99,25 @@ private val DarkColors = darkColorScheme(
 
 private val SteadlaneTypography = Typography(
     displaySmall = TextStyle(
-        fontSize = 34.sp,
-        lineHeight = 40.sp,
+        fontSize = 36.sp,
+        lineHeight = 42.sp,
+        fontWeight = FontWeight.Bold,
+        letterSpacing = (-0.8).sp,
+    ),
+    headlineLarge = TextStyle(
+        fontSize = 32.sp,
+        lineHeight = 38.sp,
         fontWeight = FontWeight.SemiBold,
         letterSpacing = (-0.6).sp,
     ),
-    headlineLarge = TextStyle(
-        fontSize = 30.sp,
-        lineHeight = 36.sp,
-        fontWeight = FontWeight.SemiBold,
-        letterSpacing = (-0.4).sp,
-    ),
     headlineMedium = TextStyle(
-        fontSize = 25.sp,
-        lineHeight = 31.sp,
+        fontSize = 26.sp,
+        lineHeight = 32.sp,
         fontWeight = FontWeight.SemiBold,
         letterSpacing = (-0.25).sp,
     ),
-    titleLarge = TextStyle(fontSize = 20.sp, lineHeight = 27.sp, fontWeight = FontWeight.SemiBold),
-    titleMedium = TextStyle(fontSize = 16.sp, lineHeight = 23.sp, fontWeight = FontWeight.Medium),
+    titleLarge = TextStyle(fontSize = 21.sp, lineHeight = 28.sp, fontWeight = FontWeight.SemiBold),
+    titleMedium = TextStyle(fontSize = 17.sp, lineHeight = 24.sp, fontWeight = FontWeight.Medium),
     bodyLarge = TextStyle(fontSize = 16.sp, lineHeight = 24.sp, fontWeight = FontWeight.Normal),
     bodyMedium = TextStyle(fontSize = 14.sp, lineHeight = 21.sp, fontWeight = FontWeight.Normal),
     labelLarge = TextStyle(fontSize = 14.sp, lineHeight = 20.sp, fontWeight = FontWeight.SemiBold),
@@ -125,11 +125,11 @@ private val SteadlaneTypography = Typography(
 )
 
 private val SteadlaneShapes = Shapes(
-    extraSmall = androidx.compose.foundation.shape.RoundedCornerShape(8.dp),
-    small = androidx.compose.foundation.shape.RoundedCornerShape(12.dp),
-    medium = androidx.compose.foundation.shape.RoundedCornerShape(18.dp),
-    large = androidx.compose.foundation.shape.RoundedCornerShape(24.dp),
-    extraLarge = androidx.compose.foundation.shape.RoundedCornerShape(30.dp),
+    extraSmall = androidx.compose.foundation.shape.RoundedCornerShape(6.dp),
+    small = androidx.compose.foundation.shape.RoundedCornerShape(10.dp),
+    medium = androidx.compose.foundation.shape.RoundedCornerShape(16.dp),
+    large = androidx.compose.foundation.shape.RoundedCornerShape(21.dp),
+    extraLarge = androidx.compose.foundation.shape.RoundedCornerShape(26.dp),
 )
 
 @Composable

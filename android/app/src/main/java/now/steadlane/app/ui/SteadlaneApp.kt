@@ -38,8 +38,10 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.NavigationRailItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
@@ -338,6 +340,7 @@ private fun SignedInShell(
         Scaffold(
             modifier = Modifier.fillMaxSize(),
             contentWindowInsets = WindowInsets.safeDrawing,
+            containerColor = MaterialTheme.colorScheme.background,
             topBar = {
                 TopAppBar(
                     modifier = Modifier.drawWithContent {
@@ -368,7 +371,12 @@ private fun SignedInShell(
                         if (isDriverAccount) {
                             if (compactHeader) {
                                 androidx.compose.foundation.layout.Box {
-                                    TextButton(onClick = { modeMenuExpanded = true }) { Text("Mode: ${mode.label}") }
+                                    TextButton(
+                                        onClick = { modeMenuExpanded = true },
+                                        modifier = Modifier.height(48.dp),
+                                    ) {
+                                        Text("${mode.label}  ▾")
+                                    }
                                     DropdownMenu(
                                         expanded = modeMenuExpanded,
                                         onDismissRequest = { modeMenuExpanded = false },
@@ -438,7 +446,14 @@ private fun SignedInShell(
                                 selected = selected == tab,
                                 onClick = { selectedTabName = tab.name },
                                 icon = { NavGlyph(tab.glyph, selected == tab, Modifier.size(22.dp)) },
-                                label = { Text(tab.label) },
+                                label = { Text(tab.label, maxLines = 1) },
+                                colors = NavigationBarItemDefaults.colors(
+                                    selectedIconColor = MaterialTheme.colorScheme.primary,
+                                    selectedTextColor = MaterialTheme.colorScheme.primary,
+                                    indicatorColor = MaterialTheme.colorScheme.primaryContainer,
+                                    unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                ),
                             )
                         }
                     }
@@ -470,6 +485,13 @@ private fun SignedInShell(
                                 icon = { NavGlyph(tab.glyph, selected == tab, Modifier.size(22.dp)) },
                                 label = { Text(tab.label) },
                                 alwaysShowLabel = true,
+                                colors = NavigationRailItemDefaults.colors(
+                                    selectedIconColor = MaterialTheme.colorScheme.primary,
+                                    selectedTextColor = MaterialTheme.colorScheme.primary,
+                                    indicatorColor = MaterialTheme.colorScheme.primaryContainer,
+                                    unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                ),
                             )
                         }
                     }
@@ -526,7 +548,7 @@ private fun SignedInShell(
 
 @Composable
 private fun NavGlyph(glyph: Glyph, selected: Boolean, modifier: Modifier = Modifier) {
-    val color = if (selected) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurfaceVariant
+    val color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant
     Canvas(modifier) {
         val stroke = 1.8.dp.toPx()
         val inset = size.minDimension * 0.2f
