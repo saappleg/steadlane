@@ -40,6 +40,8 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import now.steadlane.app.AUTH_REDIRECT_URL
 import now.steadlane.app.AppGraph
+import now.steadlane.app.ui.components.BrandLockup
+import now.steadlane.app.ui.components.SolidPanel
 
 @Composable
 internal fun AuthenticationScreen(
@@ -64,14 +66,10 @@ internal fun AuthenticationScreen(
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.Start,
     ) {
-        Column(
+        SolidPanel(
             modifier = Modifier.fillMaxWidth().widthIn(max = 480.dp).align(Alignment.CenterHorizontally),
         ) {
-            Text(
-                text = "STEADLANE",
-                style = MaterialTheme.typography.labelLarge,
-                color = MaterialTheme.colorScheme.primary,
-            )
+            BrandLockup(markSize = 42.dp)
             Spacer(Modifier.height(18.dp))
             Text(
                 text = if (creatingAccount) "Create your account" else "Sign in",

@@ -140,9 +140,9 @@ button {
 
 .booking-layout {
   display: grid;
-  grid-template-columns: minmax(0, 1.2fr) minmax(320px, 0.8fr);
+  grid-template-columns: minmax(0, 0.92fr) minmax(0, 1.08fr);
   align-items: start;
-  gap: 20px;
+  gap: clamp(16px, 2vw, 26px);
 }
 
 .booking-panel,
@@ -197,6 +197,26 @@ button {
   margin-bottom: 6px;
   font-size: 0.92rem;
   font-weight: 650;
+}
+
+.location-field > label {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.location-field > label::before {
+  width: 9px;
+  height: 9px;
+  border: 2px solid var(--brand);
+  border-radius: 50%;
+  background: var(--surface);
+  content: "";
+}
+
+.location-field > label[for="destination"]::before {
+  border-radius: 2px;
+  background: var(--brand);
 }
 
 .form-field input,
@@ -296,6 +316,10 @@ a:focus-visible {
   gap: 10px;
 }
 
+#ride-form .form-actions .button--primary {
+  min-height: 54px;
+}
+
 .button {
   display: inline-flex;
   min-height: 48px;
@@ -360,10 +384,9 @@ a:focus-visible {
 }
 
 .estimate-total {
-  padding: 19px 18px;
-  border: 1px solid #d1ddd6;
-  border-radius: 7px;
-  background: var(--surface-subtle);
+  padding: 16px 0;
+  border-block: 1px solid var(--border);
+  background: transparent;
 }
 
 .estimate-total__label,
@@ -381,7 +404,7 @@ a:focus-visible {
   display: block;
   margin: 4px 0 2px;
   color: var(--brand);
-  font-size: clamp(2.1rem, 4vw, 2.7rem);
+  font-size: clamp(2.35rem, 4vw, 3.1rem);
   font-weight: 740;
   letter-spacing: -0.045em;
   line-height: 1.12;
@@ -1003,16 +1026,21 @@ a:focus-visible {
 }
 
 .route-result {
-  margin-top: 16px;
+  margin: 0 0 20px;
 }
 
 .route-summary {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   margin: 0;
-  padding: 14px 16px;
-  gap: 14px;
-  background: var(--surface-subtle);
+  padding: 13px 2px 0;
+  gap: 16px;
+  background: transparent;
+}
+
+.route-summary > div {
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--border);
 }
 
 .route-summary dt,
@@ -1028,19 +1056,31 @@ a:focus-visible {
   overflow-wrap: anywhere;
 }
 
+.route-summary dd {
+  color: var(--brand);
+  font-size: 1.12rem;
+  font-variant-numeric: tabular-nums;
+}
+
 .map-shell {
-  margin-top: 12px;
+  margin-top: 0;
   border: 1px solid var(--border);
+  border-radius: 8px;
+  overflow: hidden;
   background: var(--surface-subtle);
 }
 
 .route-map {
   position: relative;
   width: 100%;
-  height: 320px;
-  min-height: 270px;
+  height: clamp(340px, 42vw, 470px);
+  min-height: 300px;
   overflow: hidden;
   background: #e6ece8;
+}
+
+#route-map .route-map__attribution {
+  display: none;
 }
 
 .route-map .map-state {
@@ -1148,6 +1188,13 @@ a:focus-visible {
   list-style: none;
 }
 
+.driver-request-list {
+  display: grid;
+  margin-top: 12px;
+  gap: 14px;
+  border: 0;
+}
+
 .history-item {
   display: flex;
   min-width: 0;
@@ -1208,8 +1255,11 @@ a:focus-visible {
 }
 
 .driver-request {
-  padding: 20px 0;
-  border-bottom: 1px solid var(--border);
+  min-width: 0;
+  padding: 18px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
 }
 
 .request-heading {
@@ -1235,9 +1285,38 @@ a:focus-visible {
 
 .request-details {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   margin: 16px 0;
-  gap: 16px;
+  gap: 14px 16px;
+}
+
+.request-detail {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.request-detail--fare,
+.request-detail--pickup-distance,
+.request-detail--pickup,
+.request-detail--destination {
+  grid-column: span 2;
+}
+
+.request-detail--fare {
+  padding: 10px 12px;
+  border-left: 3px solid var(--brand);
+  background: var(--surface-subtle);
+}
+
+.request-detail--fare dd {
+  color: var(--brand);
+  font-size: 1.35rem;
+  font-weight: 760;
+  font-variant-numeric: tabular-nums;
+}
+
+.request-detail--pickup-distance dd {
+  font-weight: 720;
 }
 
 .request-actions {
@@ -1264,6 +1343,16 @@ a:focus-visible {
 
   .request-details {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .request-detail--fare,
+  .request-detail--pickup,
+  .request-detail--destination {
+    grid-column: auto;
+  }
+
+  .request-detail--pickup-distance {
+    grid-column: 1 / -1;
   }
 }
 
@@ -1358,8 +1447,15 @@ a:focus-visible {
   }
 
   .route-map {
-    height: 250px;
-    min-height: 230px;
+    height: 320px;
+    min-height: 280px;
+  }
+
+  .request-detail--fare,
+  .request-detail--pickup-distance,
+  .request-detail--pickup,
+  .request-detail--destination {
+    grid-column: auto;
   }
 }
 
@@ -1656,10 +1752,11 @@ a:focus-visible {
 
 .trip-review {
   margin: 0 0 16px;
-  padding: 9px 14px;
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  background: var(--surface);
+  padding: 0 0 8px;
+  border: 0;
+  border-bottom: 1px solid var(--border);
+  border-radius: 0;
+  background: transparent;
 }
 
 .trip-review .fare-row {
@@ -1670,6 +1767,19 @@ a:focus-visible {
   max-width: 65%;
   overflow-wrap: anywhere;
   text-align: right;
+}
+
+@media (max-width: 560px) {
+  .trip-review .trip-review__row--location {
+    align-items: flex-start;
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  .trip-review .trip-review__row--location dd {
+    max-width: 100%;
+    text-align: left;
+  }
 }
 
 .availability-form {

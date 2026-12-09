@@ -3,6 +3,8 @@ package now.steadlane.app.ui.components
 import android.graphics.BitmapFactory
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -77,6 +79,7 @@ internal fun RouteMapPanel(
     mapDescription: String,
     modifier: Modifier = Modifier,
     heightDp: Int = 236,
+    overlay: (@Composable BoxScope.() -> Unit)? = null,
 ) {
     var size by remember { mutableStateOf(IntSize.Zero) }
     val displayDensity = LocalDensity.current
@@ -89,11 +92,13 @@ internal fun RouteMapPanel(
     var tiles by remember(plan) { mutableStateOf<Map<Pair<Int, Int>, androidx.compose.ui.graphics.ImageBitmap>>(emptyMap()) }
     var mapFailed by remember(plan) { mutableStateOf(false) }
     var loadedCount by remember(plan) { mutableStateOf(0) }
+    var mapLoading by remember(plan) { mutableStateOf(plan != null) }
 
     LaunchedEffect(plan) {
         if (plan == null) return@LaunchedEffect
         mapFailed = false
         loadedCount = 0
+        mapLoading = true
         tiles = emptyMap()
         val loaded = mutableMapOf<Pair<Int, Int>, androidx.compose.ui.graphics.ImageBitmap>()
         coroutineScope {
@@ -114,6 +119,7 @@ internal fun RouteMapPanel(
             }
             tiles = loaded
             mapFailed = loaded.isEmpty() || results.any { it.isFailure }
+            mapLoading = false
         }
     }
 
@@ -200,7 +206,8 @@ internal fun RouteMapPanel(
         ) {
             Text(
                 text = when {
-                    plan == null -> "Route map"
+                    plan == null -> "Route unavailable"
+                    mapLoading -> "Loading route map…"
                     loadedCount == 0 && mapFailed -> "Map tiles unavailable · route shown"
                     mapFailed -> "Some map tiles unavailable"
                     else -> "Driving route"
@@ -209,6 +216,8 @@ internal fun RouteMapPanel(
                 style = MaterialTheme.typography.labelMedium,
             )
         }
+
+        overlay?.invoke(this)
 
         Surface(
             modifier = Modifier.align(androidx.compose.ui.Alignment.BottomEnd).padding(8.dp),
@@ -224,6 +233,96 @@ internal fun RouteMapPanel(
             )
         }
     }
+}
+
+@Composable
+internal fun RoutePreview(
+    geometry: RouteGeometry,
+    mapDescription: String,
+    modifier: Modifier = Modifier,
+    heightDp: Int = 112,
+) {
+    val colorScheme = MaterialTheme.colorScheme
+    val route = remember(geometry) { makePreviewRoute(geometry) }
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(heightDp.dp)
+            .clip(RoundedCornerShape(16.dp))
+            .semantics { contentDescription = mapDescription },
+    ) {
+        Canvas(Modifier.fillMaxSize()) {
+            drawRect(colorScheme.surfaceVariant)
+            val points = route ?: return@Canvas
+            val minX = points.minOf(ProjectedPoint::x)
+            val maxX = points.maxOf(ProjectedPoint::x)
+            val minY = points.minOf(ProjectedPoint::y)
+            val maxY = points.maxOf(ProjectedPoint::y)
+            val spanX = (maxX - minX).coerceAtLeast(0.00002)
+            val spanY = (maxY - minY).coerceAtLeast(0.00002)
+            val inset = 20.dp.toPx()
+            val availableWidth = (size.width - inset * 2).coerceAtLeast(1f)
+            val availableHeight = (size.height - inset * 2).coerceAtLeast(1f)
+            val scale = min(availableWidth / spanX.toFloat(), availableHeight / spanY.toFloat())
+            val renderedWidth = spanX.toFloat() * scale
+            val renderedHeight = spanY.toFloat() * scale
+            val offsetX = (size.width - renderedWidth) / 2f
+            val offsetY = (size.height - renderedHeight) / 2f
+            val path = Path()
+            points.forEachIndexed { index, point ->
+                val position = Offset(
+                    x = offsetX + (point.x - minX).toFloat() * scale,
+                    y = offsetY + (point.y - minY).toFloat() * scale,
+                )
+                if (index == 0) path.moveTo(position.x, position.y) else path.lineTo(position.x, position.y)
+            }
+            drawPath(
+                path,
+                colorScheme.surface,
+                style = Stroke(width = 10.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round),
+            )
+            drawPath(
+                path,
+                colorScheme.primary,
+                style = Stroke(width = 6.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round),
+            )
+            fun toPreviewOffset(point: ProjectedPoint) = Offset(
+                x = offsetX + (point.x - minX).toFloat() * scale,
+                y = offsetY + (point.y - minY).toFloat() * scale,
+            )
+            val start = toPreviewOffset(points.first())
+            val end = toPreviewOffset(points.last())
+            drawCircle(colorScheme.surface, 9.dp.toPx(), start)
+            drawCircle(colorScheme.tertiary, 6.dp.toPx(), start)
+            drawCircle(colorScheme.surface, 9.dp.toPx(), end)
+            drawCircle(colorScheme.primary, 6.dp.toPx(), end)
+        }
+        if (route == null) {
+            Surface(
+                modifier = Modifier.align(androidx.compose.ui.Alignment.Center),
+                color = colorScheme.surface.copy(alpha = 0.92f),
+                shape = RoundedCornerShape(10.dp),
+            ) {
+                Text("Route preview unavailable", modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp), style = MaterialTheme.typography.labelMedium)
+            }
+        }
+    }
+}
+
+private fun makePreviewRoute(geometry: RouteGeometry): List<ProjectedPoint>? {
+    if (geometry.points.size !in 2..10_000) return null
+    val points = geometry.points.map { project(it.longitude, it.latitude) ?: return null }.toMutableList()
+    for (index in 1 until points.size) {
+        val current = points[index]
+        val previous = points[index - 1]
+        val delta = current.x - previous.x
+        points[index] = current.copy(x = when {
+            delta > 0.5 -> current.x - 1.0
+            delta < -0.5 -> current.x + 1.0
+            else -> current.x
+        })
+    }
+    return points
 }
 
 private fun makePlan(

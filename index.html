@@ -28,8 +28,8 @@
     <link rel="manifest" href="./manifest.webmanifest">
     <link rel="icon" type="image/svg+xml" href="./assets/steadlane-icon.svg">
     <link rel="apple-touch-icon" href="./assets/steadlane-icon.svg">
-    <link rel="stylesheet" href="./src/styles.css?v=12">
-    <script type="module" src="./src/app.js?v=12"></script>
+    <link rel="stylesheet" href="./src/styles.css?v=13">
+    <script type="module" src="./src/app.js?v=13"></script>
   </head>
   <body>
     <a class="skip-link" href="#main-content">Skip to main content</a>
@@ -428,30 +428,6 @@
                   <p id="route-empty" class="state-message" hidden>Choose a pickup and destination to find a route.</p>
                   <p id="route-error" class="state-message state-message--error" role="alert" hidden>We couldn’t find a route. Check both addresses and try again.</p>
 
-                  <div id="route-result" class="route-result" hidden>
-                    <dl class="route-summary" aria-label="Route details">
-                      <div>
-                        <dt>Driving distance</dt>
-                        <dd id="route-distance">—</dd>
-                      </div>
-                      <div>
-                        <dt>Estimated drive time</dt>
-                        <dd id="route-duration">—</dd>
-                      </div>
-                    </dl>
-                    <div class="map-shell">
-                      <div id="route-map" class="route-map" role="region" aria-label="Map showing the selected route" aria-describedby="map-attribution">
-                        <p id="map-loading" class="map-state" role="status" hidden>Loading map…</p>
-                        <p id="map-error" class="map-state map-state--error" role="status" hidden>Map unavailable. The route details are still shown above.</p>
-                      </div>
-                      <p id="map-attribution" class="map-attribution">
-                        Routing by <a href="https://www.geoapify.com/" target="_blank" rel="noreferrer">Geoapify</a>
-                        · Map data © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">OpenStreetMap contributors</a>
-                        · Tiles © <a href="https://openmaptiles.org/" target="_blank" rel="noreferrer">OpenMapTiles</a>
-                      </p>
-                    </div>
-                  </div>
-
                   <p id="ride-form-error" class="form-error" role="alert" hidden></p>
                   <div class="form-actions">
                     <button class="button button--primary" type="submit">Get route and fare</button>
@@ -468,37 +444,28 @@
                   </div>
                 </div>
 
-                <section class="pricing-card" aria-labelledby="pricing-heading">
-                  <h3 id="pricing-heading">Current provisional rate schedule</h3>
-                  <p class="pricing-caption">Provisional USD rates used for planning and future quotes. Customer pricing is not finalized.</p>
-                  <p id="pricing-loading" class="state-message state-message--loading" role="status" hidden>Loading provisional rates…</p>
-                  <p id="pricing-error" class="state-message state-message--error" role="alert" hidden>The rate schedule is unavailable right now.</p>
-                  <button id="pricing-retry-button" class="button button--quiet" type="button" hidden>Retry loading rates</button>
-                  <dl id="pricing-list" class="fare-breakdown pricing-list" hidden>
-                    <div class="fare-row"><dt>Base fare</dt><dd id="rate-base">—</dd></div>
-                    <div class="fare-row"><dt>Per mile</dt><dd id="rate-mile">—</dd></div>
-                    <div class="fare-row"><dt>Per minute</dt><dd id="rate-minute">—</dd></div>
-                    <div class="fare-row"><dt>Minimum fare</dt><dd id="rate-minimum">—</dd></div>
-                    <div class="fare-row"><dt>Booking fee</dt><dd id="rate-booking">—</dd></div>
-                    <div class="fare-row" id="rate-stop-row" hidden><dt>Per stop</dt><dd id="rate-stop">—</dd></div>
+                <section id="route-result" class="route-result" aria-label="Route preview" hidden>
+                  <div class="map-shell">
+                    <div id="route-map" class="route-map" role="region" aria-label="Map showing the selected route" aria-describedby="map-attribution">
+                      <p id="map-loading" class="map-state" role="status" hidden>Loading map…</p>
+                      <p id="map-error" class="map-state map-state--error" role="status" hidden>Map unavailable. Route details are still shown below.</p>
+                    </div>
+                    <p id="map-attribution" class="map-attribution">
+                      Routing by <a href="https://www.geoapify.com/" target="_blank" rel="noreferrer">Geoapify</a>
+                      · Map data © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">OpenStreetMap contributors</a>
+                      · Tiles © <a href="https://openmaptiles.org/" target="_blank" rel="noreferrer">OpenMapTiles</a>
+                    </p>
+                  </div>
+                  <dl class="route-summary" aria-label="Route details">
+                    <div>
+                      <dt>Driving distance</dt>
+                      <dd id="route-distance">—</dd>
+                    </div>
+                    <div>
+                      <dt>Estimated drive time</dt>
+                      <dd id="route-duration">—</dd>
+                    </div>
                   </dl>
-                  <form id="owner-rate-form" class="owner-rate-form" aria-labelledby="owner-rate-heading" hidden>
-                    <div class="owner-rate-heading">
-                      <h4 id="owner-rate-heading">Future quote rates</h4>
-                      <p>Changes apply to new quotes only. Existing quotes keep their saved amounts.</p>
-                    </div>
-                    <div class="owner-rate-fields">
-                      <div class="form-field"><label for="owner-rate-base">Base fare (USD)</label><input id="owner-rate-base" name="baseFare" type="number" min="0" step="0.01" required></div>
-                      <div class="form-field"><label for="owner-rate-mile">Per mile (USD)</label><input id="owner-rate-mile" name="perMile" type="number" min="0" step="0.01" required></div>
-                      <div class="form-field"><label for="owner-rate-minute">Per minute (USD)</label><input id="owner-rate-minute" name="perMinute" type="number" min="0" step="0.01" required></div>
-                      <div class="form-field"><label for="owner-rate-minimum">Minimum fare (USD)</label><input id="owner-rate-minimum" name="minimumFare" type="number" min="0" step="0.01" required></div>
-                      <div class="form-field"><label for="owner-rate-booking">Booking fee (USD)</label><input id="owner-rate-booking" name="bookingFee" type="number" min="0" step="0.01" required></div>
-                      <div class="form-field"><label for="owner-rate-stop">Per stop (USD)</label><input id="owner-rate-stop" name="stopFeePerStop" type="number" min="0" step="0.01" placeholder="Not set"></div>
-                    </div>
-                    <p id="owner-rate-error" class="form-error" role="alert" hidden></p>
-                    <p id="owner-rate-status" class="form-status" role="status" aria-live="polite"></p>
-                    <button id="owner-rate-save" class="button button--quiet" type="submit">Save future quote rates</button>
-                  </form>
                 </section>
 
                 <div id="quote-empty" class="estimate-empty">
@@ -510,9 +477,9 @@
 
                 <div id="quote-details" class="quote-details" hidden>
                   <dl class="trip-review" aria-label="Trip review">
-                    <div class="fare-row"><dt>Pickup</dt><dd id="review-pickup">—</dd></div>
-                    <div class="fare-row" id="review-stops-row" hidden><dt>Stops</dt><dd id="review-stops">—</dd></div>
-                    <div class="fare-row"><dt>Destination</dt><dd id="review-destination">—</dd></div>
+                    <div class="fare-row trip-review__row--location"><dt>Pickup</dt><dd id="review-pickup">—</dd></div>
+                    <div class="fare-row trip-review__row--location" id="review-stops-row" hidden><dt>Stops</dt><dd id="review-stops">—</dd></div>
+                    <div class="fare-row trip-review__row--location"><dt>Destination</dt><dd id="review-destination">—</dd></div>
                     <div class="fare-row"><dt>Schedule</dt><dd id="review-schedule">—</dd></div>
                     <div class="fare-row"><dt>Passengers</dt><dd id="review-passengers">—</dd></div>
                   </dl>
@@ -599,6 +566,39 @@
                     </section>
                   </section>
                 </div>
+
+                <section class="pricing-card" aria-labelledby="pricing-heading">
+                  <h3 id="pricing-heading">Current provisional rate schedule</h3>
+                  <p class="pricing-caption">Provisional USD rates used for planning and future quotes. Customer pricing is not finalized.</p>
+                  <p id="pricing-loading" class="state-message state-message--loading" role="status" hidden>Loading provisional rates…</p>
+                  <p id="pricing-error" class="state-message state-message--error" role="alert" hidden>The rate schedule is unavailable right now.</p>
+                  <button id="pricing-retry-button" class="button button--quiet" type="button" hidden>Retry loading rates</button>
+                  <dl id="pricing-list" class="fare-breakdown pricing-list" hidden>
+                    <div class="fare-row"><dt>Base fare</dt><dd id="rate-base">—</dd></div>
+                    <div class="fare-row"><dt>Per mile</dt><dd id="rate-mile">—</dd></div>
+                    <div class="fare-row"><dt>Per minute</dt><dd id="rate-minute">—</dd></div>
+                    <div class="fare-row"><dt>Minimum fare</dt><dd id="rate-minimum">—</dd></div>
+                    <div class="fare-row"><dt>Booking fee</dt><dd id="rate-booking">—</dd></div>
+                    <div class="fare-row" id="rate-stop-row" hidden><dt>Per stop</dt><dd id="rate-stop">—</dd></div>
+                  </dl>
+                  <form id="owner-rate-form" class="owner-rate-form" aria-labelledby="owner-rate-heading" hidden>
+                    <div class="owner-rate-heading">
+                      <h4 id="owner-rate-heading">Future quote rates</h4>
+                      <p>Changes apply to new quotes only. Existing quotes keep their saved amounts.</p>
+                    </div>
+                    <div class="owner-rate-fields">
+                      <div class="form-field"><label for="owner-rate-base">Base fare (USD)</label><input id="owner-rate-base" name="baseFare" type="number" min="0" step="0.01" required></div>
+                      <div class="form-field"><label for="owner-rate-mile">Per mile (USD)</label><input id="owner-rate-mile" name="perMile" type="number" min="0" step="0.01" required></div>
+                      <div class="form-field"><label for="owner-rate-minute">Per minute (USD)</label><input id="owner-rate-minute" name="perMinute" type="number" min="0" step="0.01" required></div>
+                      <div class="form-field"><label for="owner-rate-minimum">Minimum fare (USD)</label><input id="owner-rate-minimum" name="minimumFare" type="number" min="0" step="0.01" required></div>
+                      <div class="form-field"><label for="owner-rate-booking">Booking fee (USD)</label><input id="owner-rate-booking" name="bookingFee" type="number" min="0" step="0.01" required></div>
+                      <div class="form-field"><label for="owner-rate-stop">Per stop (USD)</label><input id="owner-rate-stop" name="stopFeePerStop" type="number" min="0" step="0.01" placeholder="Not set"></div>
+                    </div>
+                    <p id="owner-rate-error" class="form-error" role="alert" hidden></p>
+                    <p id="owner-rate-status" class="form-status" role="status" aria-live="polite"></p>
+                    <button id="owner-rate-save" class="button button--quiet" type="submit">Save future quote rates</button>
+                  </form>
+                </section>
 
                 <div id="booking-status" class="booking-status" aria-live="polite" tabindex="-1" hidden>
                   <section id="recurring-booking-state" class="booking-state booking-state--success" aria-labelledby="recurring-booking-heading" hidden>
@@ -1012,35 +1012,35 @@
                   <p class="request-state" data-request-status>Pending</p>
                 </div>
                 <dl class="request-details">
-                  <div>
-                    <dt>Pickup</dt>
-                    <dd data-request-pickup></dd>
-                  </div>
-                  <div>
-                    <dt>Destination</dt>
-                    <dd data-request-destination></dd>
-                  </div>
-                  <div>
-                    <dt>Pickup time</dt>
-                    <dd data-request-time></dd>
-                  </div>
-                  <div>
-                    <dt>Passengers</dt>
-                    <dd data-request-passengers></dd>
-                  </div>
-                  <div>
-                    <dt>Route</dt>
-                    <dd data-request-route></dd>
-                  </div>
-                  <div>
-                    <dt>Direct distance to pickup</dt>
-                    <dd data-driver-direct-distance>Use the one-time location check to calculate.</dd>
-                  </div>
-                  <div>
+                  <div class="request-detail request-detail--fare">
                     <dt>Fare quote</dt>
                     <dd data-request-total></dd>
                   </div>
-                  <div>
+                  <div class="request-detail request-detail--pickup-distance">
+                    <dt>Direct distance to pickup</dt>
+                    <dd data-driver-direct-distance>Use the one-time location check to calculate.</dd>
+                  </div>
+                  <div class="request-detail request-detail--pickup">
+                    <dt>Pickup</dt>
+                    <dd data-request-pickup></dd>
+                  </div>
+                  <div class="request-detail request-detail--destination">
+                    <dt>Destination</dt>
+                    <dd data-request-destination></dd>
+                  </div>
+                  <div class="request-detail">
+                    <dt>Pickup time</dt>
+                    <dd data-request-time></dd>
+                  </div>
+                  <div class="request-detail">
+                    <dt>Passengers</dt>
+                    <dd data-request-passengers></dd>
+                  </div>
+                  <div class="request-detail">
+                    <dt>Route</dt>
+                    <dd data-request-route></dd>
+                  </div>
+                  <div class="request-detail">
                     <dt>Payment</dt>
                     <dd data-request-payment></dd>
                   </div>

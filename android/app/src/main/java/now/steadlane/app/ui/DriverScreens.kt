@@ -77,6 +77,7 @@ import now.steadlane.app.ui.components.EmptyMessage
 import now.steadlane.app.ui.components.ErrorMessage
 import now.steadlane.app.ui.components.FeatureClosed
 import now.steadlane.app.ui.components.LoadingMessage
+import now.steadlane.app.ui.components.RoutePreview
 import now.steadlane.app.ui.components.ScreenContent
 import now.steadlane.app.ui.components.ScreenHeading
 import now.steadlane.app.ui.components.SolidPanel
@@ -365,7 +366,7 @@ private fun DriverQueueRow(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text("GROSS FARE", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("Gross fare", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Text(
                     booking.fareTotalCents?.let { formatMoneyCents(it, booking.currency) } ?: "Fare unavailable",
                     style = MaterialTheme.typography.displaySmall,
@@ -373,13 +374,24 @@ private fun DriverQueueRow(
                 )
             }
             Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text("TO PICKUP", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("To pickup", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Text(
                     directDistanceMeters?.let { formatDistance(it.toDouble()) } ?: "—",
                     style = MaterialTheme.typography.titleLarge,
                 )
             }
         }
+        booking.routeGeometry?.let { geometry ->
+            RoutePreview(
+                geometry = geometry,
+                mapDescription = "Route preview from ${booking.pickupLabel.take(100)} to ${booking.destinationLabel.take(100)}",
+                heightDp = 124,
+            )
+        } ?: Text(
+            "Route preview unavailable for this request.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
         if (directDistanceMeters != null) {
             Text("Straight-line distance · not road distance or ETA", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         } else if (booking.routeGeometry == null) {
@@ -390,12 +402,12 @@ private fun DriverQueueRow(
 
         Divider(color = MaterialTheme.colorScheme.outlineVariant)
         Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-            Text("PICKUP", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text("Pickup", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Text(booking.pickupLabel, style = MaterialTheme.typography.titleMedium)
         }
         Divider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f))
         Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-            Text("DROP-OFF", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text("Drop-off", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Text(booking.destinationLabel, style = MaterialTheme.typography.titleMedium)
         }
 
@@ -405,7 +417,7 @@ private fun DriverQueueRow(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text("PICKUP TIME", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("Pickup time", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Text(formatRideTime(booking.pickupAt), style = MaterialTheme.typography.titleMedium)
             }
             Text(statusLabel(booking.status), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)

@@ -1034,6 +1034,7 @@ function updateQuoteActions(quote) {
       !hasUnpricedStops(quote) &&
       new Date(quote.expiresAt).getTime() > Date.now(),
   );
+  const incompleteFare = quote?.fare?.total === null || hasUnpricedStops(quote);
   const hasSubmittedRide = Boolean(currentBooking || currentRecurringSeries);
   $("#signin-to-request-button").hidden = signedInPassenger || !canRequestRide;
   $("#signin-to-request-button").disabled = Boolean(authSetupError) || !authClient || !navigator.onLine;
@@ -1050,8 +1051,8 @@ function updateQuoteActions(quote) {
         ? "This provisional beta estimate uses sample rates. It is not a confirmed fare; the ride is confirmed only after a driver accepts."
         : "This estimate uses the returned route and fare. The ride is confirmed only after a driver accepts.";
   }
-  hidden("#unpriced-stop-note", hasUnpricedStops(quote) || quote?.fare?.total === null);
-  hidden("#fare-known-subtotal-row", hasUnpricedStops(quote) || quote?.fare?.total === null);
+  hidden("#unpriced-stop-note", !incompleteFare);
+  hidden("#fare-known-subtotal-row", !incompleteFare);
   hidden("#fare-total-row", !Number.isFinite(quote?.fare?.total));
   hidden("#stop-warning", !hasUnpricedStops(quote));
 }

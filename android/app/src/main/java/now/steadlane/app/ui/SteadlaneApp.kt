@@ -78,6 +78,7 @@ import kotlinx.coroutines.launch
 import now.steadlane.app.AppGraph
 import now.steadlane.app.location.DriverLocationService
 import now.steadlane.app.data.Profile
+import now.steadlane.app.ui.components.BrandLockup
 import java.util.function.Consumer
 
 @Composable
@@ -168,7 +169,7 @@ object SteadlaneApp {
             verticalArrangement = Arrangement.Center,
             horizontalAlignment = Alignment.Start,
         ) {
-            Text("STEADLANE", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+            BrandLockup(markSize = 42.dp)
             Text(
                 "Can’t connect yet",
                 modifier = Modifier.padding(top = 20.dp),
@@ -354,9 +355,9 @@ private fun SignedInShell(
                     },
                     title = {
                         if (compactHeader) {
-                            Text("Steadlane", style = MaterialTheme.typography.titleLarge)
+                            BrandLockup(markSize = 32.dp)
                         } else Column {
-                            Text("Steadlane", style = MaterialTheme.typography.titleLarge)
+                            BrandLockup(markSize = 32.dp)
                             Text(
                                 if (mode == PortalMode.DRIVER) "Driver portal" else "Customer portal",
                                 style = MaterialTheme.typography.labelMedium,

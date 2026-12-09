@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -38,6 +39,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
@@ -212,6 +214,39 @@ internal fun RideDetailScreen(
         currentBooking?.let { ride ->
             actionError?.let { ErrorMessage(it) }
             actionMessage?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary) }
+            if (ride.routeGeometry != null) {
+                RouteMapPanel(
+                    graph = graph,
+                    geometry = ride.routeGeometry,
+                    stops = ride.stops,
+                    driverLocation = tracking?.location?.let { now.steadlane.app.data.MapLocation(it.latitude, it.longitude) },
+                    mapDescription = "Map showing the ride route${if (tracking?.location != null) " and the driver's latest shared location" else ""}.",
+                    heightDp = 360,
+                    overlay = if (passengerCanTrack && graph.config.driverTrackingEnabled) {
+                        {
+                            tracking?.let { liveTracking ->
+                                FrostedOverlayPanel(
+                                    blurEnabled = backdropBlurEnabled,
+                                    modifier = Modifier.align(Alignment.BottomStart).padding(12.dp).widthIn(max = 300.dp),
+                                ) {
+                                    Text(
+                                        liveTracking.driverName?.takeIf(String::isNotBlank)?.let { "Driver · $it" } ?: "Driver assigned",
+                                        style = MaterialTheme.typography.titleMedium,
+                                    )
+                                    Text("To pickup", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    Text(formatDistance(liveTracking.distanceMeters), style = MaterialTheme.typography.headlineSmall)
+                                    Text("Arrival estimate · ${formatEta(liveTracking.etaSeconds)}", style = MaterialTheme.typography.bodyLarge)
+                                    Text(
+                                        liveTracking.location?.let { "Location updated ${formatRideTime(it.recordedAt)}" } ?: "Waiting for the driver to share a location.",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                        }
+                    } else null,
+                )
+            }
             SolidPanel {
                 Text(statusLabel(ride.status), style = MaterialTheme.typography.headlineSmall, color = MaterialTheme.colorScheme.primary)
                 Text("Pickup", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -265,17 +300,6 @@ internal fun RideDetailScreen(
                     enabled = !checkoutWorking,
                     modifier = Modifier.fillMaxWidth().height(52.dp),
                 ) { Text(if (checkoutWorking) "Opening Stripe Checkout…" else "Continue card authorization") }
-            }
-
-            if (ride.routeGeometry != null) {
-                RouteMapPanel(
-                    graph = graph,
-                    geometry = ride.routeGeometry,
-                    stops = ride.stops,
-                    driverLocation = tracking?.location?.let { now.steadlane.app.data.MapLocation(it.latitude, it.longitude) },
-                    mapDescription = "Map showing the ride route${if (tracking?.location != null) " and the driver's latest shared location" else ""}.",
-                    heightDp = 244,
-                )
             }
 
             if (isAssignedDriver) {
@@ -372,7 +396,7 @@ internal fun RideDetailScreen(
                     Text("Updates refresh while this ride is open. Location appears only when the driver shares it.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     if (trackingError != null) ErrorMessage(trackingError!!)
                     val liveTracking = tracking
-                    if (liveTracking != null) {
+                    if (liveTracking != null && ride.routeGeometry == null) {
                         FrostedOverlayPanel(blurEnabled = backdropBlurEnabled) {
                             Text(liveTracking.driverName?.takeIf(String::isNotBlank)?.let { "Driver · $it" } ?: "Driver assigned", style = MaterialTheme.typography.titleMedium)
                             Text(formatDistance(liveTracking.distanceMeters), style = MaterialTheme.typography.headlineSmall)
@@ -384,7 +408,7 @@ internal fun RideDetailScreen(
                             )
                             if (liveTracking.etaUpdatedAt != null) Text("Arrival estimate updated ${formatRideTime(liveTracking.etaUpdatedAt)}", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
-                    } else if (trackingError == null) {
+                    } else if (liveTracking == null && trackingError == null) {
                         LoadingMessage("Loading live ride updates…")
                     }
                     if (Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {

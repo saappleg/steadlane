@@ -6,11 +6,13 @@ import android.app.TimePickerDialog
 import android.net.Uri
 import android.text.format.DateFormat
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
@@ -19,6 +21,7 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -29,6 +32,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -242,13 +246,14 @@ private fun EstimateResult(
     passengerCount: Int,
     onOpenRide: (String) -> Unit,
 ) {
+    var showFareBreakdown by remember(quote.id) { mutableStateOf(false) }
     Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
         RouteMapPanel(
             graph = graph,
             geometry = quote.geometry,
             stops = quote.stops,
             mapDescription = "Map for the selected driving route, ${"%.1f".format(Locale.US, quote.distanceMiles)} miles.",
-            heightDp = 332,
+            heightDp = 372,
         )
         SolidPanel {
             Row(
@@ -293,14 +298,21 @@ private fun EstimateResult(
                 MetricBlock("Passengers", "$passengerCount")
             }
             Divider(color = MaterialTheme.colorScheme.outlineVariant)
-            Text("Fare breakdown", style = MaterialTheme.typography.titleMedium)
-            FareLine("Base fare", quote.fare.baseFare, quote.fare.currency)
-            FareLine("Distance", quote.fare.distanceCharge, quote.fare.currency)
-            FareLine("Time", quote.fare.durationCharge, quote.fare.currency)
-            if (quote.fare.minimumAdjustment != null && quote.fare.minimumAdjustment > 0) {
-                FareLine("Minimum fare adjustment", quote.fare.minimumAdjustment, quote.fare.currency)
+            TextButton(
+                onClick = { showFareBreakdown = !showFareBreakdown },
+                modifier = Modifier.height(48.dp),
+            ) {
+                Text(if (showFareBreakdown) "Hide fare breakdown" else "View fare breakdown")
             }
-            FareLine("Booking fee", quote.fare.bookingFee, quote.fare.currency)
+            if (showFareBreakdown) {
+                FareLine("Base fare", quote.fare.baseFare, quote.fare.currency)
+                FareLine("Distance", quote.fare.distanceCharge, quote.fare.currency)
+                FareLine("Time", quote.fare.durationCharge, quote.fare.currency)
+                if (quote.fare.minimumAdjustment != null && quote.fare.minimumAdjustment > 0) {
+                    FareLine("Minimum fare adjustment", quote.fare.minimumAdjustment, quote.fare.currency)
+                }
+                FareLine("Booking fee", quote.fare.bookingFee, quote.fare.currency)
+            }
             Text(
                 "This fare is an estimate. Ride requests and payments are not available yet.",
                 style = MaterialTheme.typography.bodyMedium,
@@ -321,8 +333,8 @@ private fun EstimateResult(
 @Composable
 private fun RouteStopSummary(label: String, place: String) {
     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-        Text(label.uppercase(Locale.getDefault()), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        Text(place, style = MaterialTheme.typography.titleMedium)
+        Text(label, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(place, style = MaterialTheme.typography.bodyLarge)
     }
 }
 
@@ -467,43 +479,50 @@ private fun CustomerDispatchRequestSection(
             favoriteIds.forEachIndexed { index, id ->
                 val driver = currentDrivers.firstOrNull { it.id == id }
                 val favoriteName = driver?.displayName ?: "saved driver"
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    Text(
-                        driver?.displayName ?: "Saved driver no longer listed",
-                        modifier = Modifier.weight(1f),
-                        style = MaterialTheme.typography.bodyMedium,
-                    )
-                    TextButton(
-                        onClick = { saveFavorites(favoriteIds.toMutableList().apply { add(index - 1, removeAt(index)) }) },
-                        enabled = !savingFavorites && index > 0,
-                        modifier = Modifier.height(44.dp).semantics { contentDescription = "Move $favoriteName up in favorites" },
-                    ) { Text("Up") }
-                    TextButton(
-                        onClick = { saveFavorites(favoriteIds.toMutableList().apply { add(index + 1, removeAt(index)) }) },
-                        enabled = !savingFavorites && index < favoriteIds.lastIndex,
-                        modifier = Modifier.height(44.dp).semantics { contentDescription = "Move $favoriteName down in favorites" },
-                    ) { Text("Down") }
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        DriverNameMark(driver?.displayName ?: "Saved driver", modifier = Modifier.size(42.dp))
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                driver?.displayName ?: "Saved driver no longer listed",
+                                style = MaterialTheme.typography.titleMedium,
+                            )
+                            Text("Favorite ${index + 1}", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        TextButton(
+                            onClick = { saveFavorites(favoriteIds.toMutableList().apply { add(index - 1, removeAt(index)) }) },
+                            enabled = !savingFavorites && index > 0,
+                            modifier = Modifier.size(44.dp).semantics { contentDescription = "Move $favoriteName up in favorites" },
+                        ) { Text("↑") }
+                        TextButton(
+                            onClick = { saveFavorites(favoriteIds.toMutableList().apply { add(index + 1, removeAt(index)) }) },
+                            enabled = !savingFavorites && index < favoriteIds.lastIndex,
+                            modifier = Modifier.size(44.dp).semantics { contentDescription = "Move $favoriteName down in favorites" },
+                        ) { Text("↓") }
+                    }
                     TextButton(
                         onClick = { saveFavorites(favoriteIds.filterNot { it == id }) },
                         enabled = !savingFavorites,
                         modifier = Modifier.height(44.dp).semantics { contentDescription = "Remove $favoriteName from favorites" },
-                    ) { Text("Remove") }
+                    ) { Text("Remove favorite") }
                 }
+                if (index != favoriteIds.lastIndex) Divider(color = MaterialTheme.colorScheme.outlineVariant)
             }
             if (sortedDrivers.isNotEmpty()) {
-                sortedDrivers.forEach { driver ->
+                sortedDrivers.forEachIndexed { driverIndex, driver ->
                     val isFavorite = driver.id in favoriteIds
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
+                        DriverNameMark(driver.displayName, modifier = Modifier.size(42.dp))
                         Column(modifier = Modifier.weight(1f)) {
-                            Text(driver.displayName, style = MaterialTheme.typography.bodyLarge)
+                            Text(driver.displayName, style = MaterialTheme.typography.titleMedium)
                             Text(
                                 when (driver.available) {
                                     true -> "Available for this pickup time"
@@ -523,6 +542,7 @@ private fun CustomerDispatchRequestSection(
                             modifier = Modifier.height(48.dp),
                         ) { Text(if (isFavorite) "Remove favorite" else "Add favorite") }
                     }
+                    if (driverIndex < sortedDrivers.lastIndex) Divider(color = MaterialTheme.colorScheme.outlineVariant)
                 }
             }
         }
@@ -620,6 +640,23 @@ private fun MetricBlock(label: String, value: String) {
     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
         Text(label, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Text(value, style = MaterialTheme.typography.titleLarge)
+    }
+}
+
+@Composable
+private fun DriverNameMark(name: String, modifier: Modifier = Modifier) {
+    Surface(
+        modifier = modifier,
+        shape = CircleShape,
+        color = MaterialTheme.colorScheme.primaryContainer,
+        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            Text(
+                name.trim().firstOrNull()?.uppercaseChar()?.toString() ?: "?",
+                style = MaterialTheme.typography.titleMedium,
+            )
+        }
     }
 }
 
