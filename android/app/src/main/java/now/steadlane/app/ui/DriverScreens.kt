@@ -91,6 +91,17 @@ private data class EditableWindow(
 
 @Composable
 internal fun DriverQueueScreen(graph: AppGraph, onOpenRide: (String) -> Unit) {
+    if (!graph.config.bookingRequestsEnabled) {
+        ScreenContent(modifier = Modifier.verticalScroll(rememberScrollState())) {
+            ScreenHeading("Driver", "Ride requests", "Review available offers and pickup details.")
+            FeatureClosed(
+                title = "Ride requests are closed",
+                detail = "Offers will appear here after the booking launch checks are complete.",
+            )
+        }
+        return
+    }
+
     val backdropBlurEnabled = rememberBackdropBlurEnabled()
     var bookings by remember { mutableStateOf<List<Booking>?>(null) }
     var loading by remember { mutableStateOf(true) }
@@ -272,16 +283,10 @@ internal fun DriverQueueScreen(graph: AppGraph, onOpenRide: (String) -> Unit) {
         locationError?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium) }
         refreshWarning?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium) }
         if (loading && bookings == null) LoadingMessage("Loading ride requests…")
-        error?.let { ErrorMessage(it, ::refresh) }
+        error?.let { ErrorMessage(it, title = "Ride requests unavailable", retry = ::refresh) }
         val rows = bookings.orEmpty().filter { it.isOwnRequest == false && it.status !in setOf("completed", "cancelled") }
         if (!loading && error == null && rows.isEmpty()) {
             EmptyMessage("No active rides", "New requests will appear here when they are available to you.")
-        }
-        if (!graph.config.bookingRequestsEnabled) {
-            FeatureClosed(
-                title = "Ride requests are closed",
-                detail = "Queue decisions stay disabled until the booking launch gate is approved.",
-            )
         }
         rows.forEach { booking ->
             DriverQueueRow(
@@ -357,24 +362,55 @@ private fun DriverQueueRow(
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.Top,
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                Text("TO", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Text(booking.destinationLabel, style = MaterialTheme.typography.titleLarge)
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text("GROSS FARE", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(
+                    booking.fareTotalCents?.let { formatMoneyCents(it, booking.currency) } ?: "Fare unavailable",
+                    style = MaterialTheme.typography.displaySmall,
+                    color = if (booking.fareTotalCents == null) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.primary,
+                )
             }
-            booking.fareTotalCents?.let { fare ->
-                Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                    Text("Gross fare", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Text(
-                        formatMoneyCents(fare, booking.currency),
-                        style = MaterialTheme.typography.titleLarge,
-                        color = MaterialTheme.colorScheme.primary,
-                    )
-                }
+            Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text("TO PICKUP", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(
+                    directDistanceMeters?.let { formatDistance(it.toDouble()) } ?: "—",
+                    style = MaterialTheme.typography.titleLarge,
+                )
             }
         }
-        Text("Pickup · ${booking.pickupLabel}", style = MaterialTheme.typography.bodyLarge)
+        if (directDistanceMeters != null) {
+            Text("Straight-line distance · not road distance or ETA", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        } else if (booking.routeGeometry == null) {
+            Text("Pickup distance is unavailable for this request.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        } else if (hasLocationFix) {
+            Text("The location fix is too old. Refresh it to see distance.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+
+        Divider(color = MaterialTheme.colorScheme.outlineVariant)
+        Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Text("PICKUP", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(booking.pickupLabel, style = MaterialTheme.typography.titleMedium)
+        }
+        Divider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f))
+        Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Text("DROP-OFF", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(booking.destinationLabel, style = MaterialTheme.typography.titleMedium)
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text("PICKUP TIME", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(formatRideTime(booking.pickupAt), style = MaterialTheme.typography.titleMedium)
+            }
+            Text(statusLabel(booking.status), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+        }
+        Text("${booking.passengerCount} passengers · ${paymentStatusLabel(booking.paymentStatus)}", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         booking.requestedDriverName?.let { Text("Requested driver · $it", style = MaterialTheme.typography.bodyMedium) }
         booking.driverName?.let { Text("Driver · $it", style = MaterialTheme.typography.bodyMedium) }
         when (booking.dispatchStatus) {
@@ -382,24 +418,6 @@ private fun DriverQueueRow(
             "fallback" -> Text("This request is open to other available drivers.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         booking.dispatchMessage?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant) }
-        directDistanceMeters?.let {
-            Text("${formatDistance(it.toDouble())} to pickup · straight-line", style = MaterialTheme.typography.titleMedium)
-        }
-        if (directDistanceMeters == null && booking.routeGeometry == null) {
-            Text("Pickup distance is unavailable for this request.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-        if (directDistanceMeters == null && hasLocationFix && booking.routeGeometry != null) {
-            Text("The location fix is too old. Refresh it to see distance.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(formatRideTime(booking.pickupAt), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Text(statusLabel(booking.status), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
-        }
-        Text(paymentStatusLabel(booking.paymentStatus), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         if (cardAcceptanceClosed) {
             Text(
                 "Card capture is unavailable while the payment gate is closed.",
@@ -752,7 +770,7 @@ internal fun DriverEarningsScreen(graph: AppGraph) {
         ScreenHeading("Driver", "Completed fares", "Gross fare records from completed rides.")
         TextButton(onClick = ::refresh, enabled = !loading, modifier = Modifier.height(48.dp)) { Text("Refresh") }
         if (loading && earnings == null) LoadingMessage("Loading completed fare history…")
-        error?.let { ErrorMessage(it, ::refresh) }
+        error?.let { ErrorMessage(it, title = "Fare history unavailable", retry = ::refresh) }
         earnings?.let { result ->
             SolidPanel {
                 Text("Gross completed fares", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)

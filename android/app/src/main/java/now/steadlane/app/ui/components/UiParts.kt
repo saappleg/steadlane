@@ -61,9 +61,9 @@ internal fun SolidPanel(
         contentColor = MaterialTheme.colorScheme.onSurface,
         shape = MaterialTheme.shapes.medium,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
-        shadowElevation = 1.dp,
+        shadowElevation = 0.dp,
     ) {
-        Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(14.dp), content = content)
+        Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp), content = content)
     }
 }
 
@@ -89,9 +89,21 @@ internal fun EmptyMessage(title: String, detail: String, modifier: Modifier = Mo
 }
 
 @Composable
-internal fun ErrorMessage(message: String, retry: (() -> Unit)? = null) {
+internal fun ErrorMessage(
+    message: String,
+    retry: (() -> Unit)? = null,
+) {
+    ErrorMessage(message, "Couldn’t load this section", retry)
+}
+
+@Composable
+internal fun ErrorMessage(
+    message: String,
+    title: String,
+    retry: (() -> Unit)? = null,
+) {
     SolidPanel {
-        Text("Couldn’t load this section", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.error)
+        Text(title, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.error)
         Text(message, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         if (retry != null) {
             OutlinedButton(onClick = retry, modifier = Modifier.height(48.dp)) { Text("Try again") }

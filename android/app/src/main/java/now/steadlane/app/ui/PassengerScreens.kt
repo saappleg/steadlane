@@ -65,6 +65,7 @@ internal fun PassengerPlanScreen(graph: AppGraph, onOpenRide: (String) -> Unit) 
     var pickupCount by remember { mutableStateOf(1) }
     var pickupAt by remember { mutableStateOf(Instant.now().plusSeconds(3_600)) }
     var quote by remember { mutableStateOf<RouteQuote?>(null) }
+    var editingTrip by rememberSaveable { mutableStateOf(true) }
     var error by remember { mutableStateOf<String?>(null) }
     var loading by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
@@ -81,12 +82,14 @@ internal fun PassengerPlanScreen(graph: AppGraph, onOpenRide: (String) -> Unit) 
                 val combined = LocalDateTime.of(date, selectedTime).atZone(zone).toInstant()
                 pickupAt = combined
                 quote = null
+                editingTrip = true
                 val localTime = LocalDateTime.ofInstant(combined, zone).toLocalTime()
                 TimePickerDialog(
                     context,
                     { _, hour, minute ->
                         pickupAt = LocalDateTime.of(date, LocalTime.of(hour, minute)).atZone(zone).toInstant()
                         quote = null
+                        editingTrip = true
                     },
                     localTime.hour,
                     localTime.minute,
@@ -101,108 +104,131 @@ internal fun PassengerPlanScreen(graph: AppGraph, onOpenRide: (String) -> Unit) 
         }.show()
     }
 
+    val showingEstimate = quote != null && !editingTrip
+
     ScreenContent(modifier = Modifier.verticalScroll(rememberScrollState())) {
         ScreenHeading(
             eyebrow = "Ride",
-            title = "Where to?",
-            detail = "Choose your pickup and destination to see the route and estimated fare.",
+            title = if (showingEstimate) "Your route" else "Where to?",
+            detail = if (showingEstimate) {
+                "Review the route, pickup time, and current fare estimate."
+            } else {
+                "Choose your pickup and destination to see the route and estimated fare."
+            },
         )
 
-        SolidPanel {
-            Text("Trip details", style = MaterialTheme.typography.titleLarge)
-            AddressLookup(
-                label = "Pickup",
-                onSearch = graph.api::searchAddresses,
-                onSelectionChanged = { selected -> pickup = selected; quote = null },
-            )
-            AddressLookup(
-                label = "Destination",
-                onSearch = graph.api::searchAddresses,
-                onSelectionChanged = { selected -> destination = selected; quote = null },
-            )
-
-            Divider(color = MaterialTheme.colorScheme.outlineVariant)
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                    Text("Pickup time", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Text(
-                        DateTimeFormatter.ofPattern("EEE, MMM d · h:mm a", Locale.getDefault())
-                            .withZone(ZoneId.systemDefault()).format(pickupAt),
-                        style = MaterialTheme.typography.bodyLarge,
-                    )
-                }
-                OutlinedButton(onClick = ::choosePickupDate, modifier = Modifier.height(48.dp)) {
-                    Text("Change")
-                }
+        if (showingEstimate) {
+            quote?.let { result ->
+                EstimateResult(
+                    graph = graph,
+                    quote = result,
+                    pickupLabel = pickup?.label.orEmpty(),
+                    destinationLabel = destination?.label.orEmpty(),
+                    pickupAt = pickupAt,
+                    passengerCount = pickupCount,
+                    onOpenRide = onOpenRide,
+                )
             }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                    Text("Passengers", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Text("$pickupCount of 6", style = MaterialTheme.typography.titleMedium)
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    OutlinedButton(
-                        onClick = { pickupCount = (pickupCount - 1).coerceAtLeast(1); quote = null },
-                        enabled = pickupCount > 1,
-                        modifier = Modifier.height(48.dp).semantics { contentDescription = "Decrease passenger count" },
-                    ) { Text("−") }
-                    OutlinedButton(
-                        onClick = { pickupCount = (pickupCount + 1).coerceAtMost(6); quote = null },
-                        enabled = pickupCount < 6,
-                        modifier = Modifier.height(48.dp).semantics { contentDescription = "Increase passenger count" },
-                    ) { Text("+") }
-                }
+            TextButton(onClick = { editingTrip = true }, modifier = Modifier.height(48.dp)) {
+                Text("Change trip details")
             }
+        } else {
+            SolidPanel {
+                Text("Trip details", style = MaterialTheme.typography.titleLarge)
+                AddressLookup(
+                    label = "Pickup",
+                    onSearch = graph.api::searchAddresses,
+                    onSelectionChanged = { selected -> pickup = selected; quote = null; editingTrip = true },
+                )
+                AddressLookup(
+                    label = "Destination",
+                    onSearch = graph.api::searchAddresses,
+                    onSelectionChanged = { selected -> destination = selected; quote = null; editingTrip = true },
+                )
 
-            Button(
-                onClick = {
-                val chosenPickup = pickup
-                val chosenDestination = destination
-                if (chosenPickup == null || chosenDestination == null) {
-                    error = "Choose a pickup and destination from the search results."
-                } else if (chosenPickup.placeId == chosenDestination.placeId) {
-                    error = "Choose a different pickup and destination."
-                } else if (pickupAt.isBefore(Instant.now().plusSeconds(300))) {
-                    error = "Choose a pickup time at least five minutes from now."
-                } else {
-                    error = null
-                    loading = true
-                    quote = null
-                    scope.launch {
-                        try {
-                            quote = graph.api.createRouteQuote(
-                                pickup = chosenPickup,
-                                destination = chosenDestination,
-                                pickupAt = pickupAt.toString(),
-                                passengerCount = pickupCount,
-                            )
-                        } catch (cause: Exception) {
-                            error = cause.message ?: "The route estimate could not be calculated."
-                        } finally {
-                            loading = false
-                        }
+                Divider(color = MaterialTheme.colorScheme.outlineVariant)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Text("Pickup time", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(
+                            DateTimeFormatter.ofPattern("EEE, MMM d · h:mm a", Locale.getDefault())
+                                .withZone(ZoneId.systemDefault()).format(pickupAt),
+                            style = MaterialTheme.typography.bodyLarge,
+                        )
+                    }
+                    OutlinedButton(onClick = ::choosePickupDate, modifier = Modifier.height(48.dp)) {
+                        Text("Change")
                     }
                 }
-                },
-                enabled = !loading,
-                modifier = Modifier.fillMaxWidth().height(52.dp),
-            ) {
-                Text(if (loading) "Calculating route…" else "See route and fare")
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Text("Passengers", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("$pickupCount of 6", style = MaterialTheme.typography.titleMedium)
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        OutlinedButton(
+                            onClick = { pickupCount = (pickupCount - 1).coerceAtLeast(1); quote = null; editingTrip = true },
+                            enabled = pickupCount > 1,
+                            modifier = Modifier.height(48.dp).semantics { contentDescription = "Decrease passenger count" },
+                        ) { Text("−") }
+                        OutlinedButton(
+                            onClick = { pickupCount = (pickupCount + 1).coerceAtMost(6); quote = null; editingTrip = true },
+                            enabled = pickupCount < 6,
+                            modifier = Modifier.height(48.dp).semantics { contentDescription = "Increase passenger count" },
+                        ) { Text("+") }
+                    }
+                }
+
+                Button(
+                    onClick = {
+                        val chosenPickup = pickup
+                        val chosenDestination = destination
+                        if (chosenPickup == null || chosenDestination == null) {
+                            error = "Choose a pickup and destination from the search results."
+                        } else if (chosenPickup.placeId == chosenDestination.placeId) {
+                            error = "Choose a different pickup and destination."
+                        } else if (pickupAt.isBefore(Instant.now().plusSeconds(300))) {
+                            error = "Choose a pickup time at least five minutes from now."
+                        } else {
+                            error = null
+                            loading = true
+                            quote = null
+                            scope.launch {
+                                try {
+                                    quote = graph.api.createRouteQuote(
+                                        pickup = chosenPickup,
+                                        destination = chosenDestination,
+                                        pickupAt = pickupAt.toString(),
+                                        passengerCount = pickupCount,
+                                    )
+                                    editingTrip = false
+                                } catch (cause: Exception) {
+                                    error = cause.message ?: "The route estimate could not be calculated."
+                                } finally {
+                                    loading = false
+                                }
+                            }
+                        }
+                    },
+                    enabled = !loading,
+                    modifier = Modifier.fillMaxWidth().height(52.dp),
+                ) {
+                    Text(if (loading) "Calculating route…" else "See route and fare")
+                }
             }
         }
 
         error?.let { ErrorMessage(it) }
         if (loading) LoadingMessage("Getting driving distance and fare…")
-        quote?.let { result -> EstimateResult(graph, result, pickupAt, onOpenRide) }
     }
 }
 
@@ -210,32 +236,42 @@ internal fun PassengerPlanScreen(graph: AppGraph, onOpenRide: (String) -> Unit) 
 private fun EstimateResult(
     graph: AppGraph,
     quote: RouteQuote,
+    pickupLabel: String,
+    destinationLabel: String,
     pickupAt: Instant,
+    passengerCount: Int,
     onOpenRide: (String) -> Unit,
 ) {
-    Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        Text("Your route", style = MaterialTheme.typography.headlineMedium)
+    Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
         RouteMapPanel(
             graph = graph,
             geometry = quote.geometry,
             stops = quote.stops,
             mapDescription = "Map for the selected driving route, ${"%.1f".format(Locale.US, quote.distanceMiles)} miles.",
-            heightDp = 292,
+            heightDp = 332,
         )
-        Row(horizontalArrangement = Arrangement.spacedBy(24.dp)) {
-            MetricBlock("Distance", "${"%.1f".format(Locale.US, quote.distanceMiles)} mi")
-            MetricBlock("Drive time", "${quote.durationMinutes.toInt()} min")
-        }
         SolidPanel {
-            Text(
-                if (quote.fare.total == null) "Known subtotal" else "Estimated fare",
-                style = MaterialTheme.typography.labelLarge,
-                color = MaterialTheme.colorScheme.primary,
-            )
-            Text(
-                moneyFromDollars(quote.fare.total ?: quote.fare.knownSubtotal, quote.fare.currency),
-                style = MaterialTheme.typography.displaySmall,
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        if (quote.fare.total == null) "Known subtotal" else "Estimated fare",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                    Text(
+                        moneyFromDollars(quote.fare.total ?: quote.fare.knownSubtotal, quote.fare.currency),
+                        style = MaterialTheme.typography.displaySmall,
+                    )
+                }
+                Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Text("${"%.1f".format(Locale.US, quote.distanceMiles)} mi", style = MaterialTheme.typography.titleLarge)
+                    Text("${quote.durationMinutes.toInt()} min drive", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
             Text(
                 if (quote.fare.provisional) {
                     "Provisional beta estimate. It is not a confirmed fare."
@@ -246,6 +282,18 @@ private fun EstimateResult(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             Divider(color = MaterialTheme.colorScheme.outlineVariant)
+            RouteStopSummary("Pickup", pickupLabel)
+            RouteStopSummary("Destination", destinationLabel)
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                MetricBlock(
+                    "Pickup time",
+                    DateTimeFormatter.ofPattern("EEE, MMM d · h:mm a", Locale.getDefault())
+                        .withZone(ZoneId.systemDefault()).format(pickupAt),
+                )
+                MetricBlock("Passengers", "$passengerCount")
+            }
+            Divider(color = MaterialTheme.colorScheme.outlineVariant)
+            Text("Fare breakdown", style = MaterialTheme.typography.titleMedium)
             FareLine("Base fare", quote.fare.baseFare, quote.fare.currency)
             FareLine("Distance", quote.fare.distanceCharge, quote.fare.currency)
             FareLine("Time", quote.fare.durationCharge, quote.fare.currency)
@@ -254,7 +302,7 @@ private fun EstimateResult(
             }
             FareLine("Booking fee", quote.fare.bookingFee, quote.fare.currency)
             Text(
-                "Only the Worker fare estimate is shown here. Ride requests and payments stay closed until their launch gates pass.",
+                "This fare is an estimate. Ride requests and payments are not available yet.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -267,6 +315,14 @@ private fun EstimateResult(
         } else {
             CustomerDispatchRequestSection(graph, quote, pickupAt, onOpenRide)
         }
+    }
+}
+
+@Composable
+private fun RouteStopSummary(label: String, place: String) {
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Text(label.uppercase(Locale.getDefault()), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(place, style = MaterialTheme.typography.titleMedium)
     }
 }
 
