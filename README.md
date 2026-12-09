@@ -289,3 +289,23 @@ This update records the launch-hardening release pushed to `codex/steadlane-macb
 - Read-only Production HTTP checks returned 200 for `/`, `/robots.txt`, `/sitemap.xml`, and `/404.html`; `/privacy` and `/terms` returned 404. HSTS, CSP, `X-Content-Type-Options`, `Referrer-Policy`, and `Permissions-Policy` were present on the root response.
 - Production `/api/address?q=CVG` returned six suggestions with Cincinnati/Northern Kentucky International Airport first, confirming the airport-name alias search is working live.
 - Production booking, ride lifecycle, and payment gates remain off. The reviewed Supabase catalog still needs the pending live-rides and account-role migrations; the live database has not been changed. Before enabling these features, resolve pricing-admin bootstrap, add staff handling for support tickets, and define/implement driver vetting. Signed-in production flows, Resend delivery alignment to Gmail/Outlook, and production configuration remain unverified. The user previously reported that a Supabase invitation email was delivered through Resend; that report does not verify all templates or provider alignment.
+
+## Mac readiness update — 2026-12-09
+
+This update records checks from the MacBook checkout at `aa87631` on `codex/steadlane-macbook-sync`. The working tree was clean before this documentation update. No Worker deployment, Supabase migration, feature-gate change, account change, Stripe payment, or rate change was made.
+
+### Verified on this Mac
+
+- `npm test` passed all 128 tests. `package.json` defines only the `test` script, so `npm run build` fails with `Missing script: "build"`; this checkout has no separate npm build command.
+- `npx --no-install wrangler deploy --dry-run` passed with Wrangler 4.172.1 and compiled the Worker plus its static asset bundle. Android `./gradlew :app:assembleDebug` passed. These are build checks, not device testing or a production deployment.
+- Production `/api/config` reports booking requests, ride lifecycle, driver tracking, earnings, support tickets, and Stripe payments disabled. `/api/rates` remains provisional. Anonymous `GET /api/bookings` returns 401. No signed-in production flow was run.
+- The production Supabase security advisor reports authenticated execute access to ten security-definer RPCs, including `advance_booking_ride_status`, and reports leaked-password protection disabled. The local migration review found no definition or revocation for `advance_booking_ride_status` in the pending live-rides or account-role migrations. Do not treat those migrations as closing all RPC bypasses until the hosted function body and ACL are inspected or the RPC is explicitly revoked and verified.
+- The migration review found that `mark_booking_payment_received` checks the booking gate rather than the independent payment gate. The current false-by-default settings block it, but a future partial activation could allow receipt writes while payments remain disabled. Align or explicitly verify these gate semantics before any activation.
+- The Android driver queue and earnings screens check their server configuration gates and show closed states before requesting data when those gates are false. The Worker maps other unclassified Supabase failures to the generic “A connected service could not complete the request” response. A signed-in driver failure was not reproduced, so the reported message’s exact cause remains unverified.
+
+### Still blocked or unverified
+
+- The linked Supabase migration-list command could not authenticate from this shell because the database password was unavailable/invalid. The separate service review reports that migrations `20261207084744_steadlane_live_rides` and `20261208000100_steadlane_admin_account_roles` are unapplied, but their current hosted history was not independently confirmed by the root session. No migration was applied.
+- The disposable Proxmox migration container could not be rechecked in this session: its console returned an authentication error and the terminal detached. The earlier isolated rehearsal recorded above remains evidence from that prior run, not a new verification today.
+- No Android emulator or device was attached. The APK built, but Android visual behavior, signed-in driver queue/earnings, dark mode, touch behavior, and large-text layouts were not exercised on-device.
+- The production feature switches remain off. Database RPC grants, migration history, recovery/monitoring, backup restore, driver qualification, support operations, final pricing/policies, and Gmail/Outlook delivery alignment remain launch gates as recorded above.
