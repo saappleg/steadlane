@@ -124,11 +124,11 @@ test("sign-up rejects a phone number with no digits before contacting Auth", asy
     options: { data: { full_name: "Passenger One", phone: "---   ()" } },
   });
 
-  assert.match(result.error.message, /at least one digit/);
+  assert.match(result.error.message, /7 to 15 digits/);
   assert.equal(harness.calls.length, 0);
 });
 
-test("sign-up rejects a phone number shorter than seven characters before contacting Auth", async (t) => {
+test("sign-up rejects a phone number with fewer than seven digits before contacting Auth", async (t) => {
   const harness = browserHarness(t, () => jsonResponse({ user: { id: "passenger-1" } }));
   const result = await createClient().auth.signUp({
     email: "passenger@example.com",
@@ -136,7 +136,7 @@ test("sign-up rejects a phone number shorter than seven characters before contac
     options: { data: { full_name: "Passenger One", phone: "123456" } },
   });
 
-  assert.match(result.error.message, /phone number with 7 to 25 characters/);
+  assert.match(result.error.message, /7 to 15 digits/);
   assert.equal(harness.calls.length, 0);
 });
 
@@ -148,8 +148,60 @@ test("sign-up rejects phone numbers with unsupported characters before contactin
     options: { data: { full_name: "Passenger One", phone: "123-ABC-7890" } },
   });
 
-  assert.match(result.error.message, /phone number with 7 to 25 characters/);
+  assert.match(result.error.message, /7 to 15 digits/);
   assert.equal(harness.calls.length, 0);
+});
+
+test("sign-up rejects malformed phone formatting before contacting Auth", async (t) => {
+  const harness = browserHarness(t, () => jsonResponse({ user: { id: "passenger-1" } }));
+  const invalidPhones = [
+    ["repeated leading plus", "++1234567"],
+    ["trailing plus", "1234567+"],
+    ["embedded plus", "12+345678"],
+    ["plus not immediately followed by a digit", "+ 1234567"],
+    ["more than fifteen digits", "1234567890123456"],
+    ["no nonzero digits", "0000000"],
+    ["unclosed parenthesis", "123(4567890"],
+    ["unmatched closing parenthesis", "1234567890)"],
+    ["empty parenthesis group", "()1234567"],
+    ["parenthesis group with separators", "(123-456)7890"],
+    ["multiple parenthesis groups", "(123)(456)7890"],
+    ["nested parenthesis group", "((123))4567"],
+    ["non-string value", 1234567890],
+  ];
+
+  for (const [description, phone] of invalidPhones) {
+    const result = await createClient().auth.signUp({
+      email: "passenger@example.com",
+      password: "correct-horse-battery",
+      options: { data: { full_name: "Passenger One", phone } },
+    });
+
+    assert.match(result.error.message, /7 to 15 digits/, description);
+    assert.equal(harness.calls.length, 0, `${description} must not contact Auth`);
+  }
+});
+
+test("sign-up keeps a missing or blank phone optional", async (t) => {
+  const harness = browserHarness(t, () => jsonResponse({ user: { id: "passenger-1" } }));
+  const client = createClient();
+
+  for (const data of [
+    { full_name: "Passenger One" },
+    { full_name: "Passenger One", phone: "   " },
+  ]) {
+    const result = await client.auth.signUp({
+      email: "passenger@example.com",
+      password: "correct-horse-battery",
+      options: { data },
+    });
+    assert.equal(result.error, null);
+  }
+
+  assert.equal(harness.calls.length, 2);
+  for (const call of harness.calls) {
+    assert.deepEqual(JSON.parse(call.init.body).data, { full_name: "Passenger One" });
+  }
 });
 
 test("sign-in stores a session and exposes its access token", async (t) => {

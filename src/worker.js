@@ -1053,8 +1053,17 @@ function validateNameAndPhone(body) {
   if (fullName.length < 2 || fullName.length > 120) {
     fail(400, "invalid_name", "Enter a name between 2 and 120 characters.");
   }
-  if (phone.length < 7 || phone.length > 25 || !/^[+0-9() .-]+$/.test(phone) || !/\d/.test(phone)) {
-    fail(400, "invalid_phone", "Enter a phone number with 7 to 25 characters and at least one digit.");
+  const phoneDigits = (phone.match(/[0-9]/g) ?? []).length;
+  const validPhone = (
+    /^\+?[0-9 .-]+$/.test(phone) ||
+    /^\+?[0-9 .-]*\([0-9]+\)[0-9 .-]*$/.test(phone)
+  ) &&
+    (!phone.startsWith("+") || /^\+[0-9]/.test(phone)) &&
+    phoneDigits >= 7 &&
+    phoneDigits <= 15 &&
+    /[1-9]/.test(phone);
+  if (!validPhone) {
+    fail(400, "invalid_phone", "Enter a phone number with 7 to 15 digits.");
   }
   return { full_name: fullName, phone };
 }

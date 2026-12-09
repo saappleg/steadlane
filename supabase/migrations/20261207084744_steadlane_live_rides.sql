@@ -2651,6 +2651,94 @@ alter table public.profiles
     not driver_directory_visible or driver_directory_display_name is not null
   );
 
+create or replace function private.is_valid_profile_phone(p_phone text)
+returns boolean
+language plpgsql
+immutable
+set search_path = ''
+as $function$
+declare
+  v_phone text := nullif(pg_catalog.btrim(p_phone), '');
+  v_digits text;
+  v_plus_count integer;
+  v_open_count integer;
+  v_close_count integer;
+  v_open_position integer;
+  v_close_position integer;
+begin
+  if v_phone is null then
+    return true;
+  end if;
+
+  if v_phone ~ '[^0123456789+(). -]' then
+    return false;
+  end if;
+
+  v_plus_count := pg_catalog.length(v_phone)
+    - pg_catalog.length(pg_catalog.replace(v_phone, '+', ''));
+  if v_plus_count > 1
+    or (v_plus_count = 1 and pg_catalog.substr(v_phone, 1, 2) !~ '^[+][0123456789]$')
+  then
+    return false;
+  end if;
+
+  v_open_count := pg_catalog.length(v_phone)
+    - pg_catalog.length(pg_catalog.replace(v_phone, '(', ''));
+  v_close_count := pg_catalog.length(v_phone)
+    - pg_catalog.length(pg_catalog.replace(v_phone, ')', ''));
+  if v_open_count > 1 or v_close_count > 1 or v_open_count <> v_close_count then
+    return false;
+  end if;
+  if v_open_count = 1 then
+    v_open_position := pg_catalog.strpos(v_phone, '(');
+    v_close_position := pg_catalog.strpos(v_phone, ')');
+    if v_open_position >= v_close_position
+      or pg_catalog.substr(
+        v_phone,
+        v_open_position + 1,
+        v_close_position - v_open_position - 1
+      ) !~ '^[0123456789]+$'
+    then
+      return false;
+    end if;
+  end if;
+
+  v_digits := pg_catalog.regexp_replace(v_phone, '[^0123456789]', '', 'g');
+  return pg_catalog.length(v_digits) between 7 and 15
+    and v_digits ~ '[123456789]';
+end;
+$function$;
+revoke all on function private.is_valid_profile_phone(text)
+  from public, anon, authenticated, service_role;
+
+create or replace function private.validate_profile_phone()
+returns trigger
+language plpgsql
+security definer
+set search_path = ''
+as $function$
+begin
+  if tg_op = 'INSERT' then
+    new.phone := nullif(pg_catalog.btrim(new.phone), '');
+    if not private.is_valid_profile_phone(new.phone) then
+      new.phone := null;
+    end if;
+  elsif new.phone is distinct from old.phone then
+    new.phone := nullif(pg_catalog.btrim(new.phone), '');
+    if not private.is_valid_profile_phone(new.phone) then
+      raise exception using errcode = '22023', message = 'Phone number is invalid';
+    end if;
+  end if;
+  return new;
+end;
+$function$;
+revoke all on function private.validate_profile_phone()
+  from public, anon, authenticated, service_role;
+
+create trigger profiles_validate_phone
+  before insert or update of phone on public.profiles
+  for each row execute function private.validate_profile_phone();
+
 create table private.customer_driver_favorites (
   customer_id uuid not null references public.profiles (id) on delete cascade,
   driver_id uuid not null references public.profiles (id) on delete cascade,
@@ -2734,7 +2822,13 @@ begin
     raise exception using errcode = 'P0001', message = 'Pricing administrator role required';
   end if;
   if p_rates is null or pg_catalog.jsonb_typeof(p_rates) <> 'object'
-    or pg_catalog.jsonb_object_length(p_rates) <> 6
+    or case
+      when pg_catalog.jsonb_typeof(p_rates) = 'object' then (
+        select pg_catalog.count(*)
+        from pg_catalog.jsonb_object_keys(p_rates)
+      ) <> 6
+      else true
+    end
     or not (p_rates ?& array[
       'baseFare', 'perMile', 'perMinute', 'minimumFare', 'bookingFee', 'stopFeePerStop'
     ])

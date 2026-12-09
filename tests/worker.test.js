@@ -747,6 +747,95 @@ test("protected API routes reject missing authentication without contacting serv
   assert.equal(upstreamCalls, 0);
 });
 
+test("PATCH /api/me rejects malformed phone numbers before the profile update", async (t) => {
+  const invalidPhones = [
+    undefined,
+    "123-45",
+    "1234567890123456",
+    "000 0000",
+    "++15555550100",
+    "555+5550100",
+    "+ 15555550100",
+    "555 (555-0100",
+    "555)555-0100",
+    "(555)(555)0100",
+    "((555))5550100",
+    "(555-0100)",
+    "555-555-0100 ext 2",
+  ];
+  let authCalls = 0;
+  let profileWrites = 0;
+  installFetchMock(t, async (input, init = {}) => {
+    const url = new URL(input);
+    if (url.href === `${SUPABASE_URL}/auth/v1/user`) {
+      authCalls += 1;
+      return jsonResponse({ id: USER_ID, email: "passenger@example.test" });
+    }
+    if (url.origin === SUPABASE_URL && url.pathname === "/rest/v1/profiles") profileWrites += 1;
+    assert.fail(`Invalid phone input must not be written to the profile: ${url.pathname} ${init.method || "GET"}`);
+  });
+
+  for (const phone of invalidPhones) {
+    const body = { fullName: "Passenger Example" };
+    if (phone !== undefined) body.phone = phone;
+    const response = await worker.fetch(apiRequest("/api/me", {
+      method: "PATCH",
+      headers: { authorization: `Bearer ${USER_TOKEN}` },
+      body,
+    }), makeEnv());
+    const payload = await response.json();
+
+    assert.equal(response.status, 400, JSON.stringify(payload));
+    assert.equal(payload.error.code, "invalid_phone");
+  }
+  assert.equal(authCalls, invalidPhones.length);
+  assert.equal(profileWrites, 0);
+});
+
+test("PATCH /api/me accepts formatted phone numbers and preserves the trimmed formatting", async (t) => {
+  const receivedPhones = [];
+  installFetchMock(t, async (input, init = {}) => {
+    const url = new URL(input);
+    const method = (init.method || "GET").toUpperCase();
+    if (url.href === `${SUPABASE_URL}/auth/v1/user`) {
+      return jsonResponse({ id: USER_ID, email: "passenger@example.test" });
+    }
+    if (url.origin === SUPABASE_URL && url.pathname === "/rest/v1/profiles" && method === "PATCH") {
+      const profile = JSON.parse(init.body);
+      receivedPhones.push(profile.phone);
+      return jsonResponse([{
+        id: USER_ID,
+        role: "passenger",
+        full_name: profile.full_name,
+        phone: profile.phone,
+        created_at: "2026-01-01T00:00:00.000Z",
+      }]);
+    }
+    if (url.origin === SUPABASE_URL && url.pathname === "/rest/v1/rpc/get_my_pricing_admin") {
+      return jsonResponse(false);
+    }
+    assert.fail(`Unexpected profile update request: ${method} ${url.href}`);
+  });
+
+  const inputs = [
+    { phone: "  +1 (555) 555-0100  ", expected: "+1 (555) 555-0100" },
+    { phone: "555.555.0100", expected: "555.555.0100" },
+    { phone: "555-0101", expected: "555-0101" },
+  ];
+  for (const { phone, expected } of inputs) {
+    const response = await worker.fetch(apiRequest("/api/me", {
+      method: "PATCH",
+      headers: { authorization: `Bearer ${USER_TOKEN}` },
+      body: { fullName: "Passenger Example", phone },
+    }), makeEnv());
+    const payload = await response.json();
+
+    assert.equal(response.status, 200, JSON.stringify(payload));
+    assert.equal(payload.profile.phone, expected);
+  }
+  assert.deepEqual(receivedPhones, inputs.map(({ expected }) => expected));
+});
+
 test("booking mutations fail closed before authentication or upstream calls", async (t) => {
   let upstreamCalls = 0;
   installFetchMock(t, async () => {

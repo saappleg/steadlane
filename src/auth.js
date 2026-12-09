@@ -39,6 +39,29 @@ function authResult(data = null, error = null) {
   return { data, error };
 }
 
+function isValidPhoneNumber(phone) {
+  if (!/^[+0-9() .-]+$/.test(phone)) return false;
+
+  const digitCount = (phone.match(/\d/g) ?? []).length;
+  if (digitCount < 7 || digitCount > 15 || !/[1-9]/.test(phone)) return false;
+
+  const plusIndex = phone.indexOf("+");
+  if (plusIndex !== -1 && (
+    plusIndex !== 0 ||
+    phone.lastIndexOf("+") !== plusIndex ||
+    !/[0-9]/.test(phone[1] ?? "")
+  )) return false;
+
+  const openCount = (phone.match(/\(/g) ?? []).length;
+  const closeCount = (phone.match(/\)/g) ?? []).length;
+  if (openCount === 0 && closeCount === 0) return true;
+  if (openCount !== 1 || closeCount !== 1) return false;
+
+  const openIndex = phone.indexOf("(");
+  const closeIndex = phone.indexOf(")");
+  return closeIndex > openIndex && /^\d+$/.test(phone.slice(openIndex + 1, closeIndex));
+}
+
 /**
  * Create the browser-side Supabase Auth client used by the booking UI.
  * The public publishable key identifies the app; each signed-in request uses
@@ -213,12 +236,13 @@ export function createAuthClient({ supabaseUrl, supabasePublishableKey }) {
       }
       data.full_name = fullName;
     }
-    if (typeof inputMetadata.phone === "string" && inputMetadata.phone.trim()) {
-      const phone = inputMetadata.phone.trim();
-      if (phone.length < 7 || phone.length > 25 || !/^[+0-9() .-]+$/.test(phone) || !/\d/.test(phone)) {
-        throw new TypeError("Enter a phone number with 7 to 25 characters and at least one digit.");
+    const phoneInput = inputMetadata.phone;
+    if (phoneInput !== undefined && phoneInput !== null) {
+      const phone = typeof phoneInput === "string" ? phoneInput.trim() : "";
+      if (typeof phoneInput !== "string" || (phone && !isValidPhoneNumber(phone))) {
+        throw new TypeError("Enter 7 to 15 digits with at least one digit from 1 to 9 and valid phone formatting.");
       }
-      data.phone = phone;
+      if (phone) data.phone = phone;
     }
 
     const path = emailRedirectTo
