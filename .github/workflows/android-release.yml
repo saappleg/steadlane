@@ -1,0 +1,130 @@
+name: Android APK release
+
+on:
+  push:
+    tags:
+      - "v0.1.0-beta.*"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-and-verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - name: Check out the tagged source
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: gradle
+
+      - name: Check release tag and prepare signing key
+        env:
+          KEYSTORE_BASE64: ${{ secrets.STEADLANE_RELEASE_KEYSTORE_BASE64 }}
+          STEADLANE_RELEASE_STORE_PASSWORD: ${{ secrets.STEADLANE_RELEASE_STORE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          version_name="$(sed -n 's/^[[:space:]]*versionName = "\([^"]*\)"/\1/p' android/app/build.gradle.kts)"
+          if [[ -z "$version_name" || "$GITHUB_REF_NAME" != "v$version_name" ]]; then
+            echo "The Git tag must match the Android versionName."
+            exit 1
+          fi
+          if [[ -z "$KEYSTORE_BASE64" || -z "$STEADLANE_RELEASE_STORE_PASSWORD" ]]; then
+            echo "Android release signing secrets are not configured."
+            exit 1
+          fi
+          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/steadlane-release.p12"
+          chmod 600 "$RUNNER_TEMP/steadlane-release.p12"
+
+      - name: Build debug APK and run Android tests
+        working-directory: android
+        run: ./gradlew --no-daemon test assembleDebug
+
+      - name: Build signed release APK
+        env:
+          STEADLANE_RELEASE_STORE_FILE: ${{ runner.temp }}/steadlane-release.p12
+          STEADLANE_RELEASE_STORE_PASSWORD: ${{ secrets.STEADLANE_RELEASE_STORE_PASSWORD }}
+          STEADLANE_RELEASE_KEY_ALIAS: steadlane-android-release
+          STEADLANE_RELEASE_KEY_PASSWORD: ${{ secrets.STEADLANE_RELEASE_STORE_PASSWORD }}
+        working-directory: android
+        run: ./gradlew --no-daemon assembleRelease
+
+      - name: Verify APK signatures
+        run: |
+          set -euo pipefail
+          sdk_root="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          if [[ -z "$sdk_root" ]]; then
+            echo "The Android SDK path is unavailable on this runner."
+            exit 1
+          fi
+          apksigner="$(find "$sdk_root/build-tools" -maxdepth 2 -type f -name apksigner -print | sort -V | tail -n 1)"
+          if [[ -z "$apksigner" ]]; then
+            echo "Android build-tools apksigner was not found."
+            exit 1
+          fi
+          "$apksigner" verify --verbose android/app/build/outputs/apk/debug/app-debug.apk
+          "$apksigner" verify --verbose android/app/build/outputs/apk/release/app-release.apk
+
+      - name: Stage APKs for release
+        run: |
+          set -euo pipefail
+          mkdir -p android-release-artifacts
+          cp android/app/build/outputs/apk/release/app-release.apk android-release-artifacts/steadlane-android-release.apk
+          cp android/app/build/outputs/apk/debug/app-debug.apk android-release-artifacts/steadlane-android-debug.apk
+
+      - name: Pass verified APKs to the publishing job
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-apks
+          path: android-release-artifacts/*.apk
+          if-no-files-found: error
+
+  publish-release:
+    needs: build-and-verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Download verified APKs
+        uses: actions/download-artifact@v4
+        with:
+          name: android-apks
+          path: ${{ runner.temp }}/apks
+
+      - name: Publish APKs to the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          version_name="${GITHUB_REF_NAME#v}"
+          release_apk="$RUNNER_TEMP/apks/steadlane-android-release.apk"
+          debug_apk="$RUNNER_TEMP/apks/steadlane-android-debug.apk"
+          test -s "$release_apk"
+          test -s "$debug_apk"
+          cat > "$RUNNER_TEMP/release-notes.md" <<EOF
+          Steadlane Android ${version_name} beta.
+
+          This release uses a new Android signing identity. Remove version 0.1.0-beta.2 before installing this release. The debug APK is signed with the debug key and is for testing; it cannot update the signed release APK.
+          EOF
+          gh release create "$GITHUB_REF_NAME" \
+            "$release_apk#Steadlane Android ${version_name} signed release APK" \
+            "$debug_apk#Steadlane Android ${version_name} debug APK" \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "Steadlane Android ${version_name}" \
+            --notes-file "$RUNNER_TEMP/release-notes.md" \
+            --prerelease \
+            --verify-tag
