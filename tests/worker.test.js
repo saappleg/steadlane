@@ -3804,6 +3804,8 @@ test("live ride migration declares database gates, overlap, location clearing, a
   assert.match(sql, /create table private\.booking_payment_releases/);
   assert.match(sql, /create trigger bookings_queue_card_release[\s\S]+?queue_booking_card_release/);
   assert.match(sql, /schedule_version = private\.pricing_rate_schedule\.schedule_version \+ 1/);
+  assert.doesNotMatch(sql, /jsonb_object_length/);
+  assert.match(sql, /select pg_catalog\.count\(\*\) into v_rate_key_count\s+from pg_catalog\.jsonb_object_keys\(p_rates\)/);
   assert.match(sql, /create or replace function public\.get_my_pricing_admin\(\)/);
   assert.match(sql, /'dispatch_updated'[\s\S]+?v_booking\.cancellation_reason/);
   const trackingStart = sql.lastIndexOf("create or replace function public.get_booking_tracking");

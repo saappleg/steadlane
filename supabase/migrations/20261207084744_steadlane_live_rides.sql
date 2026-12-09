@@ -2811,6 +2811,7 @@ declare
   v_minimum_fare numeric;
   v_booking_fee numeric;
   v_stop_fee_per_stop numeric;
+  v_rate_key_count integer;
 begin
   if v_user_id is null then
     raise exception using errcode = '42501', message = 'Authentication required';
@@ -2821,14 +2822,12 @@ begin
   if not found or v_is_admin is distinct from true then
     raise exception using errcode = 'P0001', message = 'Pricing administrator role required';
   end if;
-  if p_rates is null or pg_catalog.jsonb_typeof(p_rates) <> 'object'
-    or case
-      when pg_catalog.jsonb_typeof(p_rates) = 'object' then (
-        select pg_catalog.count(*)
-        from pg_catalog.jsonb_object_keys(p_rates)
-      ) <> 6
-      else true
-    end
+  if p_rates is null or pg_catalog.jsonb_typeof(p_rates) <> 'object' then
+    raise exception using errcode = '22023', message = 'Pricing schedule is invalid';
+  end if;
+  select pg_catalog.count(*) into v_rate_key_count
+  from pg_catalog.jsonb_object_keys(p_rates);
+  if v_rate_key_count <> 6
     or not (p_rates ?& array[
       'baseFare', 'perMile', 'perMinute', 'minimumFare', 'bookingFee', 'stopFeePerStop'
     ])
