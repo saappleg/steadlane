@@ -160,11 +160,24 @@ test("HTTP requests redirect to HTTPS and keep the original URL", async () => {
   assert.equal(response.status, 308);
   assert.equal(response.headers.get("location"), "https://steadlane.example/ride?pickup=CVG");
   assert.equal(response.headers.get("strict-transport-security"), null);
+  assert.equal(response.headers.get("content-security-policy") !== null, true);
+  assert.equal(response.headers.get("x-frame-options"), "DENY");
+  assert.equal(response.headers.get("referrer-policy"), "strict-origin-when-cross-origin");
 });
 
 test("HTTPS Worker responses include HSTS while local HTTP remains usable", async () => {
   const secureResponse = await worker.fetch(apiRequest("/api/config"), makeEnv());
   assert.equal(secureResponse.headers.get("strict-transport-security"), "max-age=31536000");
+  assert.equal(secureResponse.headers.get("x-content-type-options"), "nosniff");
+  assert.equal(secureResponse.headers.get("x-frame-options"), "DENY");
+  assert.equal(secureResponse.headers.get("referrer-policy"), "strict-origin-when-cross-origin");
+  assert.equal(secureResponse.headers.get("permissions-policy"), "geolocation=(self), camera=(), microphone=()");
+  const policy = secureResponse.headers.get("content-security-policy");
+  assert.match(policy, /default-src 'self'/);
+  assert.match(policy, /object-src 'none'/);
+  assert.match(policy, /frame-ancestors 'none'/);
+  assert.match(policy, /connect-src 'self' https:\/\/steadlane-test\.supabase\.co/);
+  assert.match(policy, /upgrade-insecure-requests/);
 
   const localResponse = await worker.fetch(
     new Request("http://127.0.0.1:8787/"),
@@ -172,6 +185,10 @@ test("HTTPS Worker responses include HSTS while local HTTP remains usable", asyn
   );
   assert.equal(localResponse.status, 200);
   assert.equal(localResponse.headers.get("strict-transport-security"), null);
+  assert.equal(localResponse.headers.get("x-content-type-options"), "nosniff");
+  assert.equal(localResponse.headers.get("x-frame-options"), "DENY");
+  assert.equal(localResponse.headers.get("referrer-policy"), "strict-origin-when-cross-origin");
+  assert.doesNotMatch(localResponse.headers.get("content-security-policy"), /upgrade-insecure-requests/);
 });
 
 test("robots and sitemap expose only the canonical public root with response security headers", async () => {

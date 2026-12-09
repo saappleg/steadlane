@@ -108,10 +108,56 @@ function jsonResponse(payload, status = 200, extraHeaders = {}) {
   });
 }
 
-function addStrictTransportSecurity(response) {
+function supabaseConnectSource(supabaseUrl) {
+  if (typeof supabaseUrl !== "string") return null;
+  let endpoint;
+  try {
+    endpoint = new URL(supabaseUrl);
+  } catch {
+    return null;
+  }
+  const localHost = ["localhost", "127.0.0.1", "[::1]"].includes(endpoint.hostname);
+  const validRemote = endpoint.protocol === "https:" && endpoint.hostname.endsWith(".supabase.co");
+  if (!validRemote && !(localHost && endpoint.protocol === "http:")) return null;
+  return endpoint.origin;
+}
+
+function buildContentSecurityPolicy(env, secureRequest) {
+  const connectSources = ["'self'"];
+  const supabaseSource = supabaseConnectSource(env.SUPABASE_URL);
+  if (supabaseSource) connectSources.push(supabaseSource);
+
+  const directives = [
+    "default-src 'self'",
+    "base-uri 'self'",
+    "object-src 'none'",
+    "frame-ancestors 'none'",
+    "frame-src 'none'",
+    "form-action 'self'",
+    "script-src 'self'",
+    "style-src 'self'",
+    "img-src 'self'",
+    "font-src 'self'",
+    `connect-src ${connectSources.join(" ")}`,
+    "worker-src 'self'",
+    "manifest-src 'self'",
+  ];
+  if (secureRequest) directives.push("upgrade-insecure-requests");
+  return directives.join("; ");
+}
+
+function addSecurityHeaders(response, env, secureRequest) {
   const headers = new Headers(response.headers);
-  headers.set("strict-transport-security", "max-age=31536000");
+  if (secureRequest) {
+    headers.set("strict-transport-security", "max-age=31536000");
+  } else {
+    headers.delete("strict-transport-security");
+  }
   headers.set("x-content-type-options", "nosniff");
+  headers.set("x-frame-options", "DENY");
+  headers.set("referrer-policy", "strict-origin-when-cross-origin");
+  headers.set("permissions-policy", "geolocation=(self), camera=(), microphone=()");
+  headers.set("content-security-policy", buildContentSecurityPolicy(env, secureRequest));
   return new Response(response.body, {
     status: response.status,
     statusText: response.statusText,
@@ -3144,14 +3190,14 @@ export default {
     if (url.protocol === "http:" && !localHostname) {
       url.protocol = "https:";
       if (url.port === "80") url.port = "";
-      return new Response(null, {
+      const response = new Response(null, {
         status: 308,
         headers: {
           "cache-control": "no-store",
           location: url.toString(),
-          "x-content-type-options": "nosniff",
         },
       });
+      return addSecurityHeaders(response, env, false);
     }
 
     let response;
@@ -3168,13 +3214,6 @@ export default {
         }
       }
     }
-    if (url.protocol === "https:") return addStrictTransportSecurity(response);
-    const headers = new Headers(response.headers);
-    headers.set("x-content-type-options", "nosniff");
-    return new Response(response.body, {
-      status: response.status,
-      statusText: response.statusText,
-      headers,
-    });
+    return addSecurityHeaders(response, env, url.protocol === "https:");
   },
 };
