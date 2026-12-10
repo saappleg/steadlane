@@ -1,206 +1,160 @@
 import assert from "node:assert/strict";
-import { createHmac } from "node:crypto";
-import { readFile } from "node:fs/promises";
 import test from "node:test";
-import { createStripeCheckoutSession, verifyStripeWebhook } from "../src/stripe.js";
+import {
+  createStripeConnectAccount,
+  createStripeConnectOnboardingLink,
+  createStripeRidePaymentIntent,
+  createStripeTipPaymentIntent,
+  createStripeTipTransfer,
+  retrieveStripeRidePaymentIntent,
+} from "../src/stripe.js";
 
-const SECRET_KEY = "sk_test_steadlane_test_only_001";
-const WEBHOOK_SECRET = "whsec_steadlane_test_only_secret_001";
+const SECRET_KEY = "sk_test_steadlane_test_worker_key_001";
+const PAYMENT_ATTEMPT_ID = "77777777-7777-4777-8777-777777777777";
+const BOOKING_ID = "22222222-2222-4222-8222-222222222222";
+const DRIVER_ID = "55555555-5555-4555-8555-555555555555";
+const TIP_ID = "88888888-8888-4888-8888-888888888888";
 
-function installFetchMock(t, handler) {
+function installStripeFetch(t, handler) {
   const originalFetch = globalThis.fetch;
   globalThis.fetch = handler;
-  t.after(() => {
-    globalThis.fetch = originalFetch;
+  t.after(() => { globalThis.fetch = originalFetch; });
+}
+
+function stripeResponse(value, status = 200) {
+  return new Response(JSON.stringify(value), {
+    status,
+    headers: { "content-type": "application/json" },
   });
 }
 
-function checkoutArgs(overrides = {}) {
-  return {
-    paymentAttemptId: "77777777-7777-4777-8777-777777777777",
-    bookingId: "88888888-8888-4888-8888-888888888888",
-    amountCents: 2_800,
-    currency: "usd",
-    pickupAt: "2027-01-15T16:30:00.000Z",
-    successUrl: "https://steadlane.example/?checkout=return&booking_id=88888888-8888-4888-8888-888888888888",
-    cancelUrl: "https://steadlane.example/?checkout=return&booking_id=88888888-8888-4888-8888-888888888888",
-    ...overrides,
-  };
-}
-
-test("Checkout uses the server fare snapshot and creates a manual card authorization", async (t) => {
-  let request;
-  installFetchMock(t, async (input, init = {}) => {
-    request = { url: new URL(input), init };
-    return new Response(JSON.stringify({
-      id: "cs_test_steadlane001",
-      url: "https://checkout.stripe.com/c/pay/cs_test_steadlane001",
-      status: "open",
-      payment_status: "unpaid",
-      livemode: false,
-      expires_at: Math.floor(Date.now() / 1000) + 1_800,
-    }), { status: 200, headers: { "content-type": "application/json" } });
+test("ride PaymentIntents use test-mode manual card authorization and idempotency", async (t) => {
+  const calls = [];
+  installStripeFetch(t, async (input, init = {}) => {
+    const url = new URL(input);
+    const headers = new Headers(init.headers);
+    calls.push({ url, method: init.method, headers, body: init.body });
+    assert.equal(url.origin, "https://api.stripe.com");
+    assert.equal(url.pathname, "/v1/payment_intents");
+    assert.equal(headers.get("authorization"), `Bearer ${SECRET_KEY}`);
+    const form = new URLSearchParams(init.body);
+    assert.equal(form.get("amount"), "2800");
+    assert.equal(form.get("currency"), "usd");
+    assert.equal(form.get("capture_method"), "manual");
+    assert.equal(form.get("payment_method_types[0]"), "card");
+    assert.equal(form.get("metadata[steadlane_booking_id]"), BOOKING_ID);
+    assert.equal(form.get("metadata[steadlane_payment_attempt_id]"), PAYMENT_ATTEMPT_ID);
+    assert.equal(form.has("application_fee_amount"), false);
+    assert.equal(headers.get("idempotency-key"), `steadlane-ride-${PAYMENT_ATTEMPT_ID}`);
+    return stripeResponse({
+      id: "pi_steadlaneride001", client_secret: "pi_steadlaneride001_secret_test001",
+      livemode: false, currency: "usd", amount: 2_800, capture_method: "manual",
+    });
   });
-
-  const session = await createStripeCheckoutSession(
-    { STRIPE_SECRET_KEY: SECRET_KEY },
-    checkoutArgs(),
-  );
-
-  assert.equal(session.id, "cs_test_steadlane001");
-  assert.equal(session.livemode, false);
-  assert.equal(request.url.href, "https://api.stripe.com/v1/checkout/sessions");
-  assert.equal(request.init.method, "POST");
-  assert.equal(new Headers(request.init.headers).get("authorization"), `Bearer ${SECRET_KEY}`);
-  assert.ok(new Headers(request.init.headers).get("idempotency-key"));
-
-  const fields = new URLSearchParams(request.init.body);
-  assert.equal(fields.get("mode"), "payment");
-  assert.equal(fields.get("payment_method_types[0]"), "card");
-  assert.equal(fields.get("line_items[0][price_data][unit_amount]"), "2800");
-  assert.equal(fields.get("line_items[0][price_data][currency]"), "usd");
-  assert.equal(fields.get("metadata[steadlane_booking_id]"), "88888888-8888-4888-8888-888888888888");
-  assert.equal(fields.get("metadata[steadlane_payment_attempt_id]"), "77777777-7777-4777-8777-777777777777");
-  assert.equal(fields.get("success_url"), checkoutArgs().successUrl);
-  assert.equal(fields.get("cancel_url"), checkoutArgs().cancelUrl);
-  assert.notEqual(fields.get("line_items[0][price_data][unit_amount]"), "1");
-  assert.equal(fields.has("automatic_tax[enabled]"), false);
-  assert.equal(fields.get("payment_intent_data[capture_method]"), "manual");
+  const payment = await createStripeRidePaymentIntent({ STRIPE_SECRET_KEY: SECRET_KEY }, {
+    paymentAttemptId: PAYMENT_ATTEMPT_ID, bookingId: BOOKING_ID, amountCents: 2_800,
+  });
+  assert.deepEqual(payment, {
+    paymentIntentId: "pi_steadlaneride001", clientSecret: "pi_steadlaneride001_secret_test001",
+    amountCents: 2_800, currency: "usd",
+  });
+  assert.equal(calls.length, 1);
 });
 
-test("Checkout refuses a live-mode key without contacting Stripe", async (t) => {
+test("tip PaymentIntents automatically charge one optional card tip with no platform fee", async (t) => {
+  installStripeFetch(t, async (input, init = {}) => {
+    const url = new URL(input);
+    const headers = new Headers(init.headers);
+    assert.equal(url.pathname, "/v1/payment_intents");
+    const form = new URLSearchParams(init.body);
+    assert.equal(form.get("amount"), "500");
+    assert.equal(form.get("capture_method"), "automatic");
+    assert.equal(form.get("payment_method_types[0]"), "card");
+    assert.equal(form.get("metadata[steadlane_tip_id]"), TIP_ID);
+    assert.equal(form.get("metadata[steadlane_booking_id]"), BOOKING_ID);
+    assert.equal(form.has("application_fee_amount"), false);
+    assert.equal(headers.get("idempotency-key"), `steadlane-tip-${PAYMENT_ATTEMPT_ID}`);
+    return stripeResponse({
+      id: "pi_steadlanetip001", client_secret: "pi_steadlanetip001_secret_test001",
+      livemode: false, currency: "usd", amount: 500, capture_method: "automatic",
+    });
+  });
+  const payment = await createStripeTipPaymentIntent({ STRIPE_SECRET_KEY: SECRET_KEY }, {
+    tipId: TIP_ID, paymentAttemptId: PAYMENT_ATTEMPT_ID, bookingId: BOOKING_ID, amountCents: 500,
+  });
+  assert.equal(payment.paymentIntentId, "pi_steadlanetip001");
+  assert.equal(payment.amountCents, 500);
+});
+
+test("tip transfers send the full tip to Connect with no application fee", async (t) => {
+  installStripeFetch(t, async (input, init = {}) => {
+    const url = new URL(input);
+    const headers = new Headers(init.headers);
+    assert.equal(url.pathname, "/v1/transfers");
+    const form = new URLSearchParams(init.body);
+    assert.equal(form.get("amount"), "500");
+    assert.equal(form.get("destination"), "acct_steadlane001");
+    assert.equal(form.get("transfer_group"), `steadlane-${BOOKING_ID}`);
+    assert.equal(form.has("application_fee_amount"), false);
+    assert.equal(headers.get("idempotency-key"), `steadlane-tip-transfer-${PAYMENT_ATTEMPT_ID}`);
+    return stripeResponse({
+      id: "tr_steadlane001", livemode: false, amount: 500, currency: "usd", destination: "acct_steadlane001",
+    });
+  });
+  const transfer = await createStripeTipTransfer({ STRIPE_SECRET_KEY: SECRET_KEY }, {
+    paymentAttemptId: PAYMENT_ATTEMPT_ID, bookingId: BOOKING_ID,
+    connectedAccountId: "acct_steadlane001", amountCents: 500,
+  });
+  assert.deepEqual(transfer, { transferId: "tr_steadlane001", amountCents: 500, currency: "usd" });
+});
+
+test("Stripe Connect account and onboarding links must be test-mode and on approved hosts", async (t) => {
+  const paths = [];
+  installStripeFetch(t, async (input, init = {}) => {
+    const url = new URL(input);
+    paths.push(url.pathname);
+    if (url.pathname === "/v1/accounts") {
+      const form = new URLSearchParams(init.body);
+      assert.equal(form.get("country"), "US");
+      assert.equal(form.get("capabilities[transfers][requested]"), "true");
+      assert.equal(form.get("metadata[steadlane_driver_id]"), DRIVER_ID);
+      return stripeResponse({ id: "acct_steadlane001", livemode: false, details_submitted: false, payouts_enabled: false, capabilities: { transfers: "pending" } });
+    }
+    if (url.pathname === "/v1/account_links") {
+      const form = new URLSearchParams(init.body);
+      assert.equal(form.get("account"), "acct_steadlane001");
+      assert.equal(form.get("type"), "account_onboarding");
+      assert.equal(form.get("refresh_url"), "https://steadlane.example/?connect=refresh");
+      return stripeResponse({ url: "https://connect.stripe.com/setup/e/acct_steadlane001", expires_at: 1_800_000_000 });
+    }
+    assert.fail(`Unexpected Stripe API path: ${url.pathname}`);
+  });
+  const env = { STRIPE_SECRET_KEY: SECRET_KEY };
+  const account = await createStripeConnectAccount(env, { driverId: DRIVER_ID, email: "driver@example.test" });
+  assert.deepEqual(account, {
+    accountId: "acct_steadlane001", detailsSubmitted: false, payoutsEnabled: false, transfersActive: false,
+  });
+  const link = await createStripeConnectOnboardingLink(env, {
+    accountId: account.accountId,
+    refreshUrl: "https://steadlane.example/?connect=refresh",
+    returnUrl: "https://steadlane.example/?connect=return",
+  });
+  assert.equal(link.url, "https://connect.stripe.com/setup/e/acct_steadlane001");
+  assert.deepEqual(paths, ["/v1/accounts", "/v1/account_links"]);
+  await assert.rejects(() => createStripeConnectOnboardingLink(env, {
+    accountId: account.accountId, refreshUrl: "http://evil.example/refresh", returnUrl: "https://steadlane.example/return",
+  }), /return addresses are invalid/);
+});
+
+test("live Stripe secrets and live PaymentIntents are rejected", async (t) => {
   let fetchCalls = 0;
-  installFetchMock(t, async () => {
+  installStripeFetch(t, async () => {
     fetchCalls += 1;
-    throw new Error("A live-mode request must never be sent by this beta.");
+    return stripeResponse({});
   });
-
-  await assert.rejects(() => createStripeCheckoutSession(
-    { STRIPE_SECRET_KEY: "sk_live_never_use" },
-    checkoutArgs(),
-  ));
-  assert.equal(fetchCalls, 0);
-});
-
-test("Stripe Tax stays disabled by default and cannot be enabled without all setup gates", async (t) => {
-  const requestBodies = [];
-  installFetchMock(t, async (_input, init = {}) => {
-    requestBodies.push(new URLSearchParams(init.body));
-    return new Response(JSON.stringify({
-      id: "cs_test_steadlanetaxgate",
-      url: "https://checkout.stripe.com/c/pay/cs_test_steadlanetaxgate",
-      status: "open",
-      payment_status: "unpaid",
-      livemode: false,
-      expires_at: Math.floor(Date.now() / 1000) + 1_800,
-    }), { status: 200, headers: { "content-type": "application/json" } });
-  });
-
-  await createStripeCheckoutSession({ STRIPE_SECRET_KEY: SECRET_KEY }, checkoutArgs());
-  assert.equal(requestBodies[0].has("automatic_tax[enabled]"), false);
-
-  await assert.rejects(() => createStripeCheckoutSession({
-    STRIPE_SECRET_KEY: SECRET_KEY,
-    STRIPE_AUTOMATIC_TAX_ENABLED: "true",
-  }, checkoutArgs()));
-  assert.equal(requestBodies.length, 1);
-});
-
-test("Stripe webhook verification accepts a fresh HMAC signature over the raw body", async () => {
-  const event = {
-    id: "evt_steadlanetest001",
-    type: "checkout.session.completed",
-    livemode: false,
-    data: { object: { id: "cs_test_steadlane001" } },
-  };
-  const rawBody = JSON.stringify(event);
-  const timestamp = Math.floor(Date.now() / 1000);
-  const signature = createHmac("sha256", WEBHOOK_SECRET)
-    .update(`${timestamp}.${rawBody}`, "utf8")
-    .digest("hex");
-  const verified = await verifyStripeWebhook(
-    rawBody,
-    `t=${timestamp},v1=${signature}`,
-    WEBHOOK_SECRET,
-  );
-
-  assert.deepEqual(verified, event);
-});
-
-test("Stripe webhook verification rejects forged, stale, and malformed signatures", async () => {
-  const rawBody = JSON.stringify({ id: "evt_forged", type: "checkout.session.completed" });
-  const nowMs = Date.now();
-  const timestamp = Math.floor(nowMs / 1000);
-  const forged = await verifyStripeWebhook(rawBody, `t=${timestamp},v1=${"0".repeat(64)}`, WEBHOOK_SECRET, nowMs);
-  const staleTimestamp = timestamp - 600;
-  const staleSignature = createHmac("sha256", WEBHOOK_SECRET)
-    .update(`${staleTimestamp}.${rawBody}`, "utf8")
-    .digest("hex");
-  const stale = await verifyStripeWebhook(
-    rawBody,
-    `t=${staleTimestamp},v1=${staleSignature}`,
-    WEBHOOK_SECRET,
-    nowMs,
-  );
-  const malformed = await verifyStripeWebhook(rawBody, "v1=not-a-timestamp", WEBHOOK_SECRET, nowMs);
-
-  assert.equal(forged, null);
-  assert.equal(stale, null);
-  assert.equal(malformed, null);
-});
-
-test("refund events retain the greatest cumulative amount and derive status from it", async () => {
-  const migration = await readFile(
-    new URL("../supabase/migrations/20261115000200_steadlane_stripe_payments.sql", import.meta.url),
-    "utf8",
-  );
-  const refundStart = migration.lastIndexOf("if p_event_type = 'charge.refunded' then");
-  const refundEnd = migration.indexOf("\n  else\n    if p_payment_intent_id is not null", refundStart);
-  assert.notEqual(refundStart, -1);
-  assert.notEqual(refundEnd, -1);
-  const refundBranch = migration.slice(refundStart, refundEnd);
-
-  assert.match(
-    refundBranch,
-    /v_effective_refund_cents\s*:=\s*greatest\(v_attempt\.amount_refunded_cents,\s*p_amount_refunded_cents\)/i,
-  );
-  assert.match(refundBranch, /when v_effective_refund_cents = v_attempt\.amount_cents then 'refunded'/i);
-  assert.match(refundBranch, /when v_effective_refund_cents > 0 then 'partially_refunded'/i);
-  assert.match(refundBranch, /amount_refunded_cents\s*=\s*v_effective_refund_cents/i);
-  assert.doesNotMatch(refundBranch, /amount_refunded_cents\s*=\s*p_amount_refunded_cents/i);
-});
-
-test("payment migration matches Checkout RPCs and keeps payment attempts private", async () => {
-  const migration = await readFile(
-    new URL("../supabase/migrations/20261115000200_steadlane_stripe_payments.sql", import.meta.url),
-    "utf8",
-  );
-
-  assert.match(migration, /create or replace function public\.prepare_booking_checkout\(p_booking_id uuid\)/i);
-  assert.match(migration, /create or replace function public\.record_booking_checkout_session\([\s\S]*?p_checkout_expires_at timestamptz\s*\)/i);
-  assert.match(migration, /create or replace function public\.record_unavailable_booking_checkout_session\([\s\S]*?p_checkout_status text\s*\)/i);
-  assert.match(migration, /create or replace function public\.expire_booking_checkout_session\([\s\S]*?p_checkout_session_id text\s*\)/i);
-  assert.match(migration, /create or replace function public\.process_stripe_webhook_event\([\s\S]*?p_amount_capturable_cents integer[\s\S]*?p_event_created_at timestamptz\s*\)/i);
-  assert.match(migration, /create table private\.booking_payment_attempts/i);
-  assert.match(migration, /revoke all on table private\.booking_payment_attempts from public, anon, authenticated, service_role/i);
-  assert.match(migration, /grant execute on function public\.process_stripe_webhook_event\([\s\S]*?\) to service_role/i);
-  assert.match(migration, /newer\.attempt_number > v_attempt\.attempt_number/i);
-  assert.match(migration, /last_payment_intent_event_at/i);
-  assert.match(migration, /payment_status not in \('paid', 'partially_refunded', 'refunded', 'reconciliation_required'\)/i);
-  assert.match(migration, /greatest\(v_attempt\.amount_refunded_cents, coalesce\(p_amount_refunded_cents, 0\)\)/i);
-  assert.match(migration, /v_booking\.payment_method <> 'card'/i);
-  assert.match(migration, /'stale_payments', v_stale_payments/i);
-  assert.match(migration, /lock table public\.bookings in share row exclusive mode/i);
-  assert.match(migration, /record_stale_booking_payment_success/i);
-  assert.match(migration, /prepare_booking_reauthorization/i);
-  assert.match(migration, /v_booking\.payment_status = 'reconciliation_required'/i);
-  const unavailableStart = migration.indexOf("create or replace function public.record_unavailable_booking_checkout_session(");
-  const unavailableEnd = migration.indexOf("revoke all on function public.record_unavailable_booking_checkout_session", unavailableStart);
-  const unavailableFunction = migration.slice(unavailableStart, unavailableEnd);
-  const recordStart = migration.indexOf("create or replace function public.record_booking_checkout_session(");
-  const recordEnd = migration.indexOf("revoke all on function public.record_booking_checkout_session", recordStart);
-  const recordFunction = migration.slice(recordStart, recordEnd);
-  assert.match(migration, /checkout_url is null or checkout_url ~ '[^']*\[\?#\]/i);
-  assert.match(recordFunction, /p_checkout_url !~ '[^']*\[\?#\]/i);
-  assert.doesNotMatch(unavailableFunction, /p_checkout_status\s*=\s*'expired'\s+and\s+p_checkout_expires_at/i);
+  await assert.rejects(() => createStripeRidePaymentIntent({ STRIPE_SECRET_KEY: "sk_live_not_allowed" }, {
+    paymentAttemptId: PAYMENT_ATTEMPT_ID, bookingId: BOOKING_ID, amountCents: 2_800,
+  }), /test credentials/);
+  await assert.rejects(() => retrieveStripeRidePaymentIntent({ STRIPE_SECRET_KEY: SECRET_KEY }, "pi_steadlane001", 2_800), /payment outside the expected test authorization/);
+  assert.equal(fetchCalls, 1);
 });

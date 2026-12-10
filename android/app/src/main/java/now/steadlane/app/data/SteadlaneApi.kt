@@ -6,6 +6,7 @@ import io.ktor.client.HttpClient
 import io.ktor.client.call.body
 import io.ktor.client.request.get
 import io.ktor.client.request.header
+import io.ktor.client.request.put
 import io.ktor.client.request.request
 import io.ktor.client.request.setBody
 import io.ktor.client.statement.HttpResponse
@@ -35,6 +36,7 @@ import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 import java.net.URI
 import java.time.Instant
+import java.util.UUID
 import now.steadlane.app.WORKER_ORIGIN
 
 private val apiJson = Json {
@@ -42,10 +44,18 @@ private val apiJson = Json {
     encodeDefaults = true
     explicitNulls = false
 }
+private val supportAlertDeliveryStatuses = setOf(
+    "not_required", "accepted", "already_accepted", "pending", "not_configured", "failed", "unknown",
+)
+private val tipReconciliationErrorCodes = setOf(
+    "stripe_unavailable", "transfer_invalid_response", "storage_unavailable",
+    "late_success_after_closed", "max_attempts", "retry_window_expired", "refund_requires_review",
+)
 
 class SteadlaneApi internal constructor(
     private val http: HttpClient,
     private val supabase: SupabaseClient,
+    private val supabaseUrl: String,
 ) {
     suspend fun getProfile(): Profile {
         val profile = requiredObject(request("/api/me"), "profile")
@@ -62,11 +72,31 @@ class SteadlaneApi internal constructor(
         require(runCatching { Instant.parse(pickupAt) }.isSuccess) { "Choose a valid pickup time." }
         return request("/api/customer/drivers?pickupAt=${pickupAt.encodeURLParameter()}")
             .array("drivers")
-            .mapNotNull { element ->
-                val item = element.objectOrNull() ?: return@mapNotNull null
-                val id = item.stringOrNull("id")?.takeIf(::isUuid) ?: return@mapNotNull null
+            .map { element ->
+                val item = element.objectOrNull()
+                    ?: throw IllegalStateException("Steadlane returned an invalid driver profile.")
+                val id = item.stringOrNull("id")?.takeIf(::isUuid)
+                    ?: throw IllegalStateException("Steadlane returned an invalid driver profile.")
                 val displayName = item.stringOrNull("displayName", "display_name")
-                    ?.trim()?.takeIf { it.length in 2..120 } ?: return@mapNotNull null
+                    ?.trim()?.takeIf { it.length in 2..120 }
+                    ?: throw IllegalStateException("Steadlane returned an invalid driver profile.")
+                val hometown = item.stringOrNull("hometown")?.trim()?.takeIf { it.length in 2..100 }
+                    ?: throw IllegalStateException("Steadlane returned an invalid driver hometown.")
+                val languages = stringList(item["languages"], 10, 50)
+                    ?: throw IllegalStateException("Steadlane returned invalid driver languages.")
+                val vehicle = item.objOrNull("vehicle")?.let(::driverVehicle)
+                    ?: throw IllegalStateException("Steadlane returned incomplete vehicle details.")
+                val story = item.stringOrNull("drivingStory", "driving_story")
+                    ?.takeIf { it.length <= MAX_DRIVER_STORY_LENGTH }
+                    ?: throw IllegalStateException("Steadlane returned an invalid driver profile.")
+                val rating = item.objOrNull("rating")
+                    ?: throw IllegalStateException("Steadlane returned incomplete driver ratings.")
+                val averageRating = rating.doubleOrNull("average")
+                    ?.takeIf { it.isFinite() && it in 0.0..5.0 }
+                    ?: throw IllegalStateException("Steadlane returned an invalid driver rating.")
+                val ratingCount = rating.intOrNull("count")
+                    ?.takeIf { it in 0..MAX_SAFE_COUNT }
+                    ?: throw IllegalStateException("Steadlane returned an invalid driver rating count.")
                 CustomerDriver(
                     id = id,
                     displayName = displayName,
@@ -74,6 +104,13 @@ class SteadlaneApi internal constructor(
                     isFavorite = item.boolean("isFavorite", "is_favorite"),
                     favoritePosition = item.intOrNull("favoritePosition", "favorite_position")
                         ?.takeIf { it in 1..20 },
+                    hometown = hometown,
+                    languages = languages,
+                    vehicle = vehicle,
+                    drivingStory = story,
+                    averageRating = averageRating,
+                    ratingCount = ratingCount,
+                    hasPhoto = item.boolean("hasPhoto", "has_photo"),
                 )
             }
     }
@@ -101,30 +138,147 @@ class SteadlaneApi internal constructor(
 
     suspend fun getDriverDirectoryProfile(): DriverDirectoryProfile {
         val profile = requiredObject(request("/api/driver/directory-profile"), "profile")
-        return DriverDirectoryProfile(
-            visible = profile.boolean("visible"),
-            displayName = profile.stringOrNull("displayName", "display_name")?.trim().orEmpty(),
-        )
+        return driverDirectoryProfile(profile)
     }
 
-    suspend fun saveDriverDirectoryProfile(visible: Boolean, displayName: String): DriverDirectoryProfile {
-        val trimmed = displayName.trim()
-        require(!visible || trimmed.length in 2..120) {
+    suspend fun saveDriverDirectoryProfile(profile: DriverDirectoryProfile): DriverDirectoryProfile {
+        val trimmedName = profile.displayName.trim()
+        val hometown = profile.hometown.trim()
+        val languages = normalizeLanguages(profile.languages)
+        val vehicle = profile.vehicle.copy(
+            make = profile.vehicle.make.trim(),
+            model = profile.vehicle.model.trim(),
+            color = profile.vehicle.color.trim(),
+        )
+        val story = profile.drivingStory.trim()
+        val licensePlate = profile.licensePlate.trim().uppercase()
+        require(!profile.visible || trimmedName.length in 2..120) {
             "A public display name must be 2–120 characters when your profile is listed."
         }
+        require(!profile.visible || hometown.length in 2..100) { "Add a hometown before listing your profile." }
+        require(!profile.visible || languages.isNotEmpty()) { "Add at least one language before listing your profile." }
+        require(!profile.visible || validVehicle(vehicle)) { "Add your vehicle make, model, and color before listing your profile." }
+        require(!profile.visible || licensePlate.length in 1..16) { "Add your license plate before listing your profile." }
+        require(story.length <= MAX_DRIVER_STORY_LENGTH) { "Your driving story can contain up to 500 characters." }
         val payload = request(
             "/api/driver/directory-profile",
             buildJsonObject {
-                put("visible", visible)
-                put("displayName", trimmed)
+                put("visible", profile.visible)
+                put("displayName", trimmedName)
+                put("hometown", hometown)
+                put("languages", JsonArray(languages.map(::JsonPrimitive)))
+                put("vehicle", buildJsonObject {
+                    put("make", vehicle.make)
+                    put("model", vehicle.model)
+                    put("color", vehicle.color)
+                })
+                put("drivingStory", story)
+                put("licensePlate", licensePlate)
             },
             Method.PATCH,
         )
         val profile = requiredObject(payload, "profile")
-        return DriverDirectoryProfile(
-            visible = profile.boolean("visible"),
-            displayName = profile.stringOrNull("displayName", "display_name")?.trim().orEmpty(),
+        return driverDirectoryProfile(profile)
+    }
+
+    suspend fun getDriverRouteEstimate(bookingId: String, origin: MapLocation): DriverRouteEstimate {
+        requireUuid(bookingId)
+        require(origin.latitude.isFinite() && origin.latitude in -90.0..90.0)
+        require(origin.longitude.isFinite() && origin.longitude in -180.0..180.0)
+        val route = requiredObject(
+            request(
+                "/api/driver/route-estimate",
+                buildJsonObject {
+                    put("bookingId", bookingId)
+                    put("origin", buildJsonObject {
+                        put("latitude", origin.latitude)
+                        put("longitude", origin.longitude)
+                    })
+                },
+            ),
+            "route",
         )
+        val distance = route.doubleOrNull("distanceMeters")
+            ?.takeIf { it.isFinite() && it in 0.0..4_100_000.0 }
+            ?: throw IllegalStateException("The road distance is unavailable.")
+        val duration = route.longOrNull("durationSeconds")
+            ?.takeIf { it in 0L..86_400L }
+            ?: throw IllegalStateException("The travel-time estimate is unavailable.")
+        val geometryObject = route.objOrNull("geometry")
+        val geometry = geometryObject?.let(::routeGeometryOrNull)
+            ?: throw IllegalStateException("The route estimate did not include a map route.")
+        return DriverRouteEstimate(distance, duration, geometry)
+    }
+
+    suspend fun getAssignedDriverProfile(bookingId: String): DriverDirectoryProfile {
+        requireUuid(bookingId)
+        val payload = request("/api/bookings/$bookingId/driver-profile")
+        return driverDirectoryProfile(requiredObject(payload, "profile"), assignedRideProfile = true)
+    }
+
+    suspend fun uploadDriverPhoto(contentType: String, bytes: ByteArray): DriverDirectoryProfile {
+        require(contentType in DRIVER_PHOTO_CONTENT_TYPES) { "Choose a JPEG, PNG, or WebP driver photo." }
+        require(bytes.size in MIN_DRIVER_PHOTO_BYTES..MAX_DRIVER_PHOTO_BYTES) {
+            "The driver photo must be 2 MB or smaller."
+        }
+        val payload = request(
+            "/api/driver/directory-profile/photo-upload-url",
+            buildJsonObject {
+                put("contentType", contentType)
+                put("byteLength", bytes.size)
+            },
+        )
+        val upload = requiredObject(payload, "upload")
+        val photoId = upload.stringOrNull("photoId")?.takeIf(::isUuid)
+            ?: throw IllegalStateException("Steadlane returned an invalid photo upload request.")
+        val url = upload.string("url")
+        validateSignedDriverPhotoUrl(url, upload = true)
+        if (upload.stringOrNull("method") != "PUT" || upload.stringOrNull("contentType") != contentType) {
+            throw IllegalStateException("Steadlane returned an invalid photo upload request.")
+        }
+        val expiresAt = upload.stringOrNull("expiresAt")
+            ?: throw IllegalStateException("Steadlane returned an invalid photo upload request.")
+        if (runCatching { Instant.parse(expiresAt) }.getOrNull()?.isAfter(Instant.now()) != true) {
+            throw IllegalStateException("The photo upload request has expired. Try again.")
+        }
+        val headers = upload.objOrNull("headers")?.entries?.associate { (key, value) ->
+            key.lowercase() to (value.jsonPrimitive.contentOrNull ?: "")
+        }.orEmpty()
+        if (headers.keys != setOf("x-upsert") || headers["x-upsert"] != "true") {
+            throw IllegalStateException("Steadlane returned an invalid photo upload request.")
+        }
+        val response = http.put(url) {
+            contentType(ContentType.parse(contentType))
+            header(HttpHeaders.CacheControl, "no-store")
+            headers.forEach { (key, value) -> header(key, value) }
+            setBody(bytes)
+        }
+        if (!response.status.isSuccess()) {
+            throw IllegalStateException("The driver photo could not be uploaded. Try again.")
+        }
+        request(
+            "/api/driver/directory-profile/photo",
+            buildJsonObject { put("photoId", photoId) },
+        )
+        return getDriverDirectoryProfile()
+    }
+
+    suspend fun loadAssignedDriverPhoto(photoUrl: String): ByteArray {
+        validateSignedDriverPhotoUrl(photoUrl, upload = false)
+        val response = http.get(photoUrl) {
+            header(HttpHeaders.Accept, "image/jpeg, image/png, image/webp")
+            header(HttpHeaders.CacheControl, "no-store")
+        }
+        if (!response.status.isSuccess()) throw IllegalStateException("The driver photo is unavailable.")
+        val contentLength = response.headers[HttpHeaders.ContentLength]?.toLongOrNull()
+        if (contentLength != null && contentLength !in 1L..MAX_DRIVER_PHOTO_BYTES.toLong()) {
+            throw IllegalStateException("The driver photo is too large to display.")
+        }
+        val bytes = response.body<ByteArray>()
+        if (bytes.size !in 1..MAX_DRIVER_PHOTO_BYTES) {
+            throw IllegalStateException("The driver photo could not be read.")
+        }
+        return bytes
     }
 
     suspend fun getRates(): RateSchedule = rateSchedule(request("/api/rates", authRequired = false))
@@ -186,16 +340,147 @@ class SteadlaneApi internal constructor(
         return AdminAccountsPage(accounts, nextCursor)
     }
 
-    suspend fun updateAdminAccountRole(accountId: String, role: String): AdminAccount {
+    suspend fun updateAdminAccountRole(
+        accountId: String,
+        role: String,
+        checksAttested: Boolean = false,
+    ): AdminAccount {
         require(isUuid(accountId)) { "The account ID is invalid." }
         require(role == "passenger" || role == "driver") { "Choose passenger or driver access." }
+        require((role == "driver") == checksAttested) {
+            "Confirm the required off-app driver checks before granting driver access."
+        }
         val payload = request(
             "/api/admin/accounts/$accountId/role",
-            buildJsonObject { put("role", role) },
+            buildJsonObject {
+                put("role", role)
+                if (role == "driver") put("checksAttested", true)
+            },
             Method.PATCH,
         )
-        return adminAccount(payload["account"])
+        val account = adminAccount(payload["account"])
             ?: throw IllegalStateException("Steadlane returned an incomplete account update.")
+        if (account.role != role || account.emailConfirmedAt.isNullOrBlank()) {
+            throw IllegalStateException("Steadlane could not confirm the account access update.")
+        }
+        return account
+    }
+
+    suspend fun getMyDriverAccessApplication(): MyDriverAccessApplication? {
+        val payload = request("/api/driver-access-application")
+        if (!payload.containsKey("application")) {
+            throw IllegalStateException("The driver access request returned invalid details.")
+        }
+        val value = payload["application"]
+        if (value == null || value == JsonNull) return null
+        return driverAccessApplication(value)
+            ?: throw IllegalStateException("Steadlane returned an invalid driver access request.")
+    }
+
+    suspend fun submitDriverAccessApplication(): MyDriverAccessApplication {
+        val payload = request(
+            "/api/driver-access-application",
+            buildJsonObject { },
+        )
+        if (!payload.containsKey("application")) {
+            throw IllegalStateException("Steadlane did not confirm the driver access request.")
+        }
+        val application = driverAccessApplication(payload["application"])
+            ?: throw IllegalStateException("Steadlane did not confirm the driver access request.")
+        if (application.status != "pending") {
+            throw IllegalStateException("Steadlane returned an unexpected driver access request status.")
+        }
+        return application
+    }
+
+    suspend fun listAdminDriverAccessApplications(
+        status: String = "pending",
+        search: String = "",
+        cursor: DriverAccessApplicationCursor? = null,
+    ): AdminDriverAccessApplicationsPage {
+        require(status in DRIVER_ACCESS_STATUSES) { "Choose a valid application status." }
+        val safeSearch = search.trim()
+        require(safeSearch.length <= 120 && safeSearch.none { it.code < 0x20 || it.code == 0x7f }) {
+            "Search with up to 120 characters."
+        }
+        cursor?.let {
+            require(isUuid(it.id) && runCatching { Instant.parse(it.submittedAt) }.isSuccess) {
+                "The application list position is invalid. Search again."
+            }
+        }
+        val query = buildList {
+            add("status=${status.encodeURLParameter()}")
+            if (safeSearch.isNotEmpty()) add("search=${safeSearch.encodeURLParameter()}")
+            cursor?.let {
+                add("afterSubmittedAt=${it.submittedAt.encodeURLParameter()}")
+                add("afterId=${it.id.encodeURLParameter()}")
+            }
+        }.joinToString("&")
+        val payload = request("/api/admin/driver-access-applications?$query")
+        val rows = payload["applications"] as? JsonArray
+            ?: throw IllegalStateException("Steadlane returned an invalid driver access list.")
+        if (rows.size > DRIVER_ACCESS_PAGE_SIZE) {
+            throw IllegalStateException("Steadlane returned too many driver access requests.")
+        }
+        val applications = rows.map { value ->
+            adminDriverAccessApplication(value)
+                ?: throw IllegalStateException("Steadlane returned an invalid driver access request.")
+        }
+        if (applications.map(AdminDriverAccessApplication::id).distinct().size != applications.size) {
+            throw IllegalStateException("Steadlane returned duplicate driver access requests.")
+        }
+        if (!payload.containsKey("nextCursor")) {
+            throw IllegalStateException("Steadlane returned an invalid application list position.")
+        }
+        val cursorValue = payload["nextCursor"]
+        val nextCursor = if (cursorValue == JsonNull) {
+            null
+        } else {
+            val item = cursorValue.objectOrNull()
+                ?: throw IllegalStateException("Steadlane returned an invalid application list position.")
+            val submittedAt = item.stringOrNull("submittedAt")
+                ?: throw IllegalStateException("Steadlane returned an invalid application list position.")
+            val id = item.stringOrNull("id")?.takeIf(::isUuid)
+                ?: throw IllegalStateException("Steadlane returned an invalid application list position.")
+            if (runCatching { Instant.parse(submittedAt) }.isFailure) {
+                throw IllegalStateException("Steadlane returned an invalid application list position.")
+            }
+            DriverAccessApplicationCursor(submittedAt, id)
+        }
+        return AdminDriverAccessApplicationsPage(applications, nextCursor)
+    }
+
+    suspend fun reviewAdminDriverAccessApplication(
+        applicationId: String,
+        decision: String,
+        checksAttested: Boolean = false,
+    ): AdminDriverAccessApplication {
+        require(isUuid(applicationId)) { "The application ID is invalid." }
+        require(decision == "approved" || decision == "declined") { "Choose approve or decline." }
+        require(decision != "approved" || checksAttested) {
+            "Confirm the required off-app driver checks before approving this request."
+        }
+        val payload = request(
+            "/api/admin/driver-access-applications/$applicationId",
+            buildJsonObject {
+                put("decision", decision)
+                if (decision == "approved") put("checksAttested", true)
+            },
+            Method.PATCH,
+        )
+        if (!payload.containsKey("application")) {
+            throw IllegalStateException("Steadlane returned an invalid application decision.")
+        }
+        val application = adminDriverAccessApplication(payload["application"])
+            ?: throw IllegalStateException("Steadlane returned an invalid application decision.")
+        if (
+            application.status != decision ||
+            application.checksAttested != (decision == "approved") ||
+            (decision == "approved" && application.emailConfirmedAt == null)
+        ) {
+            throw IllegalStateException("Steadlane could not confirm the driver access decision.")
+        }
+        return application
     }
 
     suspend fun searchAddresses(query: String): List<PlaceSuggestion> {
@@ -327,6 +612,261 @@ class SteadlaneApi internal constructor(
         return target
     }
 
+    suspend fun createBookingPaymentIntent(bookingId: String): PaymentIntentDetails {
+        requireUuid(bookingId)
+        val payload = request("/api/bookings/$bookingId/payment-intent", buildJsonObject { })
+        return paymentIntent(requiredObject(payload, "payment"), expectedTip = false)
+    }
+
+    suspend fun createTipPaymentIntent(bookingId: String, amountCents: Int): PaymentIntentDetails {
+        requireUuid(bookingId)
+        require(amountCents in 50..10_000) { "Choose a tip between $0.50 and $100.00." }
+        val payload = request(
+            "/api/bookings/$bookingId/tip-payment-intent",
+            buildJsonObject { put("amountCents", amountCents) },
+        )
+        return paymentIntent(requiredObject(payload, "payment"), expectedTip = true)
+    }
+
+    suspend fun getBookingTip(bookingId: String): RideTip? {
+        requireUuid(bookingId)
+        val payload = request("/api/bookings/$bookingId/tip")
+        if (!payload.containsKey("tip")) throw IllegalStateException("Steadlane returned an invalid tip status.")
+        val value = payload["tip"]
+        if (value == null || value == JsonNull) return null
+        val item = value.objectOrNull() ?: throw IllegalStateException("Steadlane returned an invalid tip status.")
+        val amount = item.intOrNull("amountCents")?.takeIf { it in 50..10_000 }
+            ?: throw IllegalStateException("Steadlane returned an invalid tip amount.")
+        return RideTip(
+            id = item.stringOrNull("id", "tipId")?.takeIf(::isUuid),
+            status = item.stringOrNull("status")?.takeIf { it in TIP_STATUSES }
+                ?: throw IllegalStateException("Steadlane returned an invalid tip status."),
+            amountCents = amount,
+            currency = item.stringOrNull("currency")?.uppercase() ?: "USD",
+        )
+    }
+
+    suspend fun submitRideRating(bookingId: String, stars: Int, comment: String?): RideRating {
+        requireUuid(bookingId)
+        require(stars in 1..5) { "Choose a rating from one to five stars." }
+        val safeComment = comment?.replace("\r\n", "\n")?.replace('\r', '\n')?.trim()?.takeIf(String::isNotEmpty)
+        require(safeComment == null || (
+            safeComment.length <= 1_000 &&
+                safeComment.none { (it.code < 0x20 && it != '\n' && it != '\t') || it.code == 0x7f }
+            )) {
+            "Comments can contain up to 1,000 characters."
+        }
+        val payload = request(
+            "/api/bookings/$bookingId/rating",
+            buildJsonObject {
+                put("stars", stars)
+                if (safeComment != null) put("comment", safeComment)
+            },
+        )
+        val rating = requiredObject(payload, "rating")
+        val savedStars = rating.intOrNull("stars")?.takeIf { it in 1..5 }
+            ?: throw IllegalStateException("Steadlane did not confirm the ride rating.")
+        val createdAt = rating.stringOrNull("createdAt")
+            ?: throw IllegalStateException("Steadlane did not confirm the ride rating.")
+        if (runCatching { Instant.parse(createdAt) }.isFailure) {
+            throw IllegalStateException("Steadlane returned an invalid rating time.")
+        }
+        return RideRating(savedStars, safeComment, createdAt)
+    }
+
+    suspend fun getDriverFeedback(cursor: String? = null): DriverFeedbackSummary {
+        val cursorParts = cursor?.split('|')
+        require(cursor == null || (
+            cursor.length <= 128 && cursorParts != null && cursorParts.size == 2 &&
+                cursorParts[0].length <= 64 && runCatching { Instant.parse(cursorParts[0]) }.isSuccess &&
+                isUuid(cursorParts[1])
+            )) { "The feedback list position is invalid." }
+        val path = cursorParts?.let {
+            "/api/driver/feedback?cursorCreatedAt=${it[0].encodeURLParameter()}&cursorBookingId=${it[1].encodeURLParameter()}"
+        } ?: "/api/driver/feedback"
+        val payload = request(path)
+        val feedback = payload.array("feedback").take(100).mapNotNull { value ->
+            val item = value.objectOrNull() ?: return@mapNotNull null
+            val bookingId = item.stringOrNull("bookingId")?.takeIf(::isUuid) ?: return@mapNotNull null
+            val stars = item.intOrNull("stars")?.takeIf { it in 1..5 } ?: return@mapNotNull null
+            val comment = item.stringOrNull("comment")?.trim()?.takeIf { it.isNotEmpty() && it.length <= 1_000 }
+            val createdAt = item.stringOrNull("createdAt") ?: return@mapNotNull null
+            if (runCatching { Instant.parse(createdAt) }.isFailure) return@mapNotNull null
+            DriverFeedback(bookingId, stars, comment, createdAt, null, null)
+        }
+        if (!payload.containsKey("nextCursor")) {
+            throw IllegalStateException("Steadlane returned an invalid feedback list position.")
+        }
+        val cursorValue = payload["nextCursor"]
+        val nextCursor = if (cursorValue == JsonNull) {
+            null
+        } else {
+            val item = cursorValue.objectOrNull()
+                ?: throw IllegalStateException("Steadlane returned an invalid feedback list position.")
+            val createdAt = item.stringOrNull("createdAt")
+                ?: throw IllegalStateException("Steadlane returned an invalid feedback list position.")
+            val bookingId = item.stringOrNull("bookingId")?.takeIf(::isUuid)
+                ?: throw IllegalStateException("Steadlane returned an invalid feedback list position.")
+            if (createdAt.length > 64 || runCatching { Instant.parse(createdAt) }.isFailure) {
+                throw IllegalStateException("Steadlane returned an invalid feedback list position.")
+            }
+            "$createdAt|$bookingId"
+        }
+        return DriverFeedbackSummary(feedback, nextCursor)
+    }
+
+    suspend fun askSupportAssistant(
+        message: String,
+        conversationId: String? = null,
+        bookingId: String? = null,
+        messageId: String = UUID.randomUUID().toString(),
+    ): SupportAssistantReply {
+        val safeMessage = message.trim()
+        require(safeMessage.length in 1..2_000) { "Write a message from 1 to 2,000 characters." }
+        conversationId?.let(::requireUuid)
+        bookingId?.let(::requireUuid)
+        requireUuid(messageId)
+        val payload = request(
+            "/api/support/assistant",
+            buildJsonObject {
+                if (conversationId != null) put("conversationId", conversationId)
+                if (bookingId != null) put("bookingId", bookingId)
+                put("messageId", messageId)
+                put("message", safeMessage)
+            },
+        )
+        val id = payload.stringOrNull("conversationId")?.takeIf(::isUuid)
+            ?: throw IllegalStateException("The support message was not saved.")
+        val reply = payload.stringOrNull("reply")?.take(4_000)
+            ?: throw IllegalStateException("Support could not return a reply.")
+        val alertDeliveryStatus = payload.stringOrNull("alertDeliveryStatus")
+            ?.takeIf { it in supportAlertDeliveryStatuses }
+            ?: throw IllegalStateException("Steadlane returned an invalid owner alert status.")
+        return SupportAssistantReply(
+            conversationId = id,
+            reply = reply,
+            escalated = payload.boolean("escalated"),
+            ticketId = payload.stringOrNull("ticketId")?.takeIf(::isUuid),
+            emergency = payload.boolean("emergency"),
+            alertDeliveryStatus = alertDeliveryStatus,
+        )
+    }
+
+    suspend fun getSupportConversation(conversationId: String): SupportConversation {
+        requireUuid(conversationId)
+        val payload = requiredObject(request("/api/support/conversations/$conversationId"), "conversation")
+        return supportConversation(payload)
+            ?: throw IllegalStateException("Steadlane returned an invalid support conversation.")
+    }
+
+    suspend fun listAdminSupportConversations(status: String = "open"): List<AdminSupportConversationSummary> {
+        require(status in SUPPORT_STATUSES || status == "all") { "Choose a valid support status." }
+        val payload = request("/api/admin/support/conversations?status=${status.encodeURLParameter()}")
+        return payload.array("conversations").take(50).mapNotNull { value ->
+            val item = value.objectOrNull() ?: return@mapNotNull null
+            val id = item.stringOrNull("id")?.takeIf(::isUuid) ?: return@mapNotNull null
+            val rowStatus = item.stringOrNull("status")?.takeIf { it in SUPPORT_STATUSES } ?: return@mapNotNull null
+            val createdAt = item.stringOrNull("createdAt") ?: return@mapNotNull null
+            val updatedAt = item.stringOrNull("updatedAt") ?: return@mapNotNull null
+            val lastActivityAt = item.stringOrNull("lastActivityAt") ?: return@mapNotNull null
+            if (listOf(createdAt, updatedAt, lastActivityAt).any { runCatching { Instant.parse(it) }.isFailure }) return@mapNotNull null
+            val user = item.objOrNull("user") ?: return@mapNotNull null
+            val bookingId = item.stringOrNull("bookingId")?.takeIf(::isUuid)
+            AdminSupportConversationSummary(
+                id = id,
+                status = rowStatus,
+                bookingId = bookingId,
+                fullName = user.stringOrNull("fullName")?.trim()?.takeIf { it.length in 2..120 },
+                email = user.stringOrNull("email")?.trim()?.takeIf { it.length in 1..320 },
+                createdAt = createdAt,
+                updatedAt = updatedAt,
+                lastActivityAt = lastActivityAt,
+            )
+        }
+    }
+
+    suspend fun listAdminTipReconciliations(): List<AdminTipReconciliation> {
+        val payload = request("/api/admin/tip-reconciliations")
+        return payload.array("items").take(50).map { element ->
+            val item = element.objectOrNull()
+                ?: throw IllegalStateException("Steadlane returned an invalid tip review record.")
+            val bookingId = item.stringOrNull("bookingId")?.takeIf(::isUuid)
+                ?: throw IllegalStateException("Steadlane returned an invalid tip review record.")
+            val paymentAttemptId = item.stringOrNull("paymentAttemptId")?.takeIf(::isUuid)
+                ?: throw IllegalStateException("Steadlane returned an invalid tip review record.")
+            val paymentIntentId = item.stringOrNull("paymentIntentId")?.also {
+                if (!it.matches(Regex("^pi_[A-Za-z0-9]+$"))) throw IllegalStateException("Steadlane returned an invalid payment reference.")
+            }
+            val transferId = item.stringOrNull("transferId")?.also {
+                if (!it.matches(Regex("^tr_[A-Za-z0-9]+$"))) throw IllegalStateException("Steadlane returned an invalid transfer reference.")
+            }
+            val amount = item.longOrNull("amountCents")?.takeIf { it in 50L..10_000L }
+                ?: throw IllegalStateException("Steadlane returned an invalid tip amount.")
+            val status = item.stringOrNull("status")?.takeIf { it == "reconciliation_required" }
+                ?: throw IllegalStateException("Steadlane returned an invalid tip status.")
+            val lastError = item.stringOrNull("lastError")?.also {
+                if (it !in tipReconciliationErrorCodes) throw IllegalStateException("Steadlane returned an invalid review reason.")
+            }
+            val updatedAt = item.stringOrNull("updatedAt")
+                ?: throw IllegalStateException("Steadlane returned an invalid review date.")
+            if (runCatching { Instant.parse(updatedAt) }.isFailure) {
+                throw IllegalStateException("Steadlane returned an invalid review date.")
+            }
+            AdminTipReconciliation(
+                bookingId = bookingId,
+                paymentAttemptId = paymentAttemptId,
+                paymentIntentId = paymentIntentId,
+                transferId = transferId,
+                amountCents = amount,
+                status = status,
+                lastError = lastError,
+                updatedAt = updatedAt,
+            )
+        }
+    }
+
+    suspend fun getAdminSupportConversation(conversationId: String): SupportConversation {
+        requireUuid(conversationId)
+        val payload = request("/api/admin/support/conversations/$conversationId")
+        return supportConversation(requiredObject(payload, "conversation"))
+            ?: throw IllegalStateException("Steadlane returned an invalid support conversation.")
+    }
+
+    suspend fun replyToAdminSupportConversation(conversationId: String, message: String): SupportConversationMessage {
+        requireUuid(conversationId)
+        val safeMessage = message.trim()
+        require(safeMessage.length in 1..2_000) { "Write a reply from 1 to 2,000 characters." }
+        val payload = request(
+            "/api/admin/support/conversations/$conversationId/reply",
+            buildJsonObject { put("message", safeMessage) },
+        )
+        val reply = requiredObject(payload, "message")
+        val id = reply.stringOrNull("id")?.takeIf(::isUuid)
+            ?: throw IllegalStateException("Steadlane did not confirm the owner reply.")
+        val role = reply.stringOrNull("sender")?.takeIf { it == "owner" }
+            ?: throw IllegalStateException("Steadlane did not confirm the owner reply.")
+        val content = reply.stringOrNull("message")?.takeIf { it.length <= 4_000 }
+            ?: throw IllegalStateException("Steadlane did not confirm the owner reply.")
+        val createdAt = reply.stringOrNull("createdAt")
+            ?: throw IllegalStateException("Steadlane did not confirm the owner reply.")
+        return SupportConversationMessage(id, role, content, createdAt)
+    }
+
+    suspend fun updateAdminSupportConversationStatus(conversationId: String, status: String): SupportConversation {
+        requireUuid(conversationId)
+        require(status in setOf("open", "resolved")) { "Choose open or resolved." }
+        val payload = request(
+            "/api/admin/support/conversations/$conversationId",
+            buildJsonObject { put("status", status) },
+            Method.PATCH,
+        )
+        val updated = requiredObject(payload, "conversation")
+        if (updated.stringOrNull("id") != conversationId || updated.stringOrNull("status") != status) {
+            throw IllegalStateException("Steadlane did not confirm the support status update.")
+        }
+        return getAdminSupportConversation(conversationId)
+    }
+
     suspend fun updateLifecycle(bookingId: String, status: String): Booking {
         requireUuid(bookingId)
         require(status in LIFECYCLE_STATUSES)
@@ -395,6 +935,28 @@ class SteadlaneApi internal constructor(
     suspend fun getDriverEarnings(): DriverEarnings {
         val payload = request("/api/driver/earnings")
         val summary = requiredObject(payload, "summary")
+        val transferredTips = payload.objOrNull("transferredTips")?.let { tips ->
+            val tipSummary = requiredObject(tips, "summary")
+            TransferredTipEarnings(
+                summary = TransferredTipSummary(
+                    currency = tipSummary.stringOrNull("currency") ?: "USD",
+                    tipCount = tipSummary.intOrNull("tipCount") ?: 0,
+                    transferredTipCents = tipSummary.longOrNull("transferredTipCents") ?: 0L,
+                ),
+                activity = tips.array("activity").mapNotNull { element ->
+                    val item = element.objectOrNull() ?: return@mapNotNull null
+                    val bookingId = item.stringOrNull("bookingId")?.takeIf(::isUuid) ?: return@mapNotNull null
+                    val amount = item.longOrNull("amountCents")?.takeIf { it in 50L..10_000L } ?: return@mapNotNull null
+                    val transferredAt = item.stringOrNull("transferredAt") ?: return@mapNotNull null
+                    TransferredTipRow(
+                        bookingId = bookingId,
+                        amountCents = amount,
+                        currency = item.stringOrNull("currency") ?: "USD",
+                        transferredAt = transferredAt,
+                    )
+                },
+            )
+        }
         return DriverEarnings(
             summary = EarningsSummary(
                 currency = summary.stringOrNull("currency") ?: "USD",
@@ -404,6 +966,7 @@ class SteadlaneApi internal constructor(
                     ?: "Gross completed fares; not take-home pay or a payout.",
                 provisional = summary.boolean("provisional"),
             ),
+            transferredTips = transferredTips,
             activity = payload.array("activity").mapNotNull { element ->
                 val item = element.objectOrNull() ?: return@mapNotNull null
                 val bookingId = item.stringOrNull("bookingId") ?: return@mapNotNull null
@@ -542,7 +1105,74 @@ class SteadlaneApi internal constructor(
             dispatchStatus = item.stringOrNull("dispatchStatus", "dispatch_status")?.trim()?.takeIf(String::isNotEmpty),
             dispatchMessage = item.stringOrNull("dispatchMessage", "dispatch_message")?.trim()?.takeIf(String::isNotEmpty),
             cancellationReason = item.stringOrNull("cancellationReason", "cancellation_reason")?.trim()?.takeIf(String::isNotEmpty),
+            distanceMiles = item.doubleOrNull("distanceMiles", "distance_miles")
+                ?.takeIf { it.isFinite() && it in 0.0..4_000.0 },
+            durationMinutes = item.doubleOrNull("durationMinutes", "duration_minutes")
+                ?.takeIf { it.isFinite() && it in 0.0..86_400.0 },
+            hasRated = item.boolean("hasRated", "has_rated"),
+            myRatingStars = item.intOrNull("myRatingStars", "my_rating_stars")?.takeIf { it in 1..5 },
         )
+    }
+
+    private fun paymentIntent(item: JsonObject, expectedTip: Boolean): PaymentIntentDetails {
+        val id = item.stringOrNull("paymentIntentId")?.takeIf { it.length in 8..100 }
+            ?: throw IllegalStateException("Stripe did not return a valid payment request.")
+        val clientSecret = item.stringOrNull("clientSecret")?.takeIf {
+            it.length in 30..512 && it.startsWith("pi_") && "_secret_" in it
+        } ?: throw IllegalStateException("Stripe did not return a valid payment request.")
+        val publishableKey = item.stringOrNull("publishableKey")?.takeIf { it.startsWith("pk_test_") && it.length <= 255 }
+            ?: throw IllegalStateException("Card payments are available only in the test environment.")
+        val amountCents = item.intOrNull("amountCents")?.takeIf { it in 1..100_000_000 }
+            ?: throw IllegalStateException("Stripe returned an invalid payment amount.")
+        if (expectedTip && amountCents !in 50..10_000) {
+            throw IllegalStateException("Stripe returned a tip outside the allowed range.")
+        }
+        val currency = item.stringOrNull("currency")?.lowercase()?.takeIf { it == "usd" }
+            ?: throw IllegalStateException("Stripe returned an unsupported payment currency.")
+        if (!item.boolean("testMode")) {
+            throw IllegalStateException("Live card payments are disabled in this app build.")
+        }
+        val tipId = item.stringOrNull("tipId")?.takeIf(::isUuid)
+        if (expectedTip && tipId == null) throw IllegalStateException("Stripe did not return a valid tip payment.")
+        if (!expectedTip && tipId != null) throw IllegalStateException("Stripe returned an invalid ride payment.")
+        return PaymentIntentDetails(id, clientSecret, publishableKey, amountCents, currency, true, tipId)
+    }
+
+    private fun supportConversation(item: JsonObject): SupportConversation? {
+        val id = item.stringOrNull("id")?.takeIf(::isUuid) ?: return null
+        val status = item.stringOrNull("status")?.takeIf { it in SUPPORT_STATUSES } ?: return null
+        val updatedAt = item.stringOrNull("updatedAt") ?: return null
+        if (runCatching { Instant.parse(updatedAt) }.isFailure) return null
+        val bookingId = item.stringOrNull("bookingId")?.takeIf(::isUuid)
+        val messages = item.array("messages").take(200).mapNotNull { value ->
+            val message = value.objectOrNull() ?: return@mapNotNull null
+            val messageId = message.stringOrNull("id")?.takeIf(::isUuid) ?: return@mapNotNull null
+            val role = message.stringOrNull("role")?.takeIf { it in SUPPORT_MESSAGE_ROLES } ?: return@mapNotNull null
+            val content = message.stringOrNull("content")?.takeIf { it.length <= 4_000 } ?: return@mapNotNull null
+            val createdAt = message.stringOrNull("createdAt") ?: return@mapNotNull null
+            if (runCatching { Instant.parse(createdAt) }.isFailure) return@mapNotNull null
+            SupportConversationMessage(messageId, role, content, createdAt)
+        }
+        return SupportConversation(id, status, bookingId, updatedAt, status == "escalated", messages)
+    }
+
+    private fun driverDirectoryProfile(item: JsonObject, assignedRideProfile: Boolean = false): DriverDirectoryProfile {
+        val visible = item.boolean("visible")
+        val displayName = item.stringOrNull("displayName", "display_name")?.trim()?.takeIf { it.length in 2..120 }
+            ?: ""
+        val hometown = item.stringOrNull("hometown")?.trim()?.takeIf { it.length <= 100 }.orEmpty()
+        val languages = stringList(item["languages"], 10, 50).orEmpty()
+        val vehicle = item.objOrNull("vehicle")?.let(::driverVehicle) ?: DriverVehicle("", "", "")
+        val story = item.stringOrNull("drivingStory", "driving_story")?.takeIf { it.length <= MAX_DRIVER_STORY_LENGTH }.orEmpty()
+        val plate = item.stringOrNull("licensePlate", "license_plate")?.trim()?.takeIf { it.length <= 16 }.orEmpty()
+        val photoAvailable = item.boolean("photoAvailable", "photo_available")
+        val photoUrl = if (assignedRideProfile) {
+            item.stringOrNull("photoUrl", "photo_url")?.let { url ->
+                validateSignedDriverPhotoUrl(url, upload = false)
+                url
+            }
+        } else null
+        return DriverDirectoryProfile(visible, displayName, hometown, languages, vehicle, story, plate, photoAvailable, photoUrl)
     }
 
     private fun rateSchedule(payload: JsonObject): RateSchedule {
@@ -634,8 +1264,110 @@ class SteadlaneApi internal constructor(
         )
     }
 
+    private fun driverAccessApplication(value: JsonElement?): MyDriverAccessApplication? {
+        val item = value.objectOrNull() ?: return null
+        val id = item.stringOrNull("id")?.takeIf(::isUuid) ?: return null
+        val status = item.stringOrNull("status")?.takeIf { it in DRIVER_ACCESS_ROW_STATUSES } ?: return null
+        val submittedAt = item.stringOrNull("submittedAt") ?: return null
+        if (runCatching { Instant.parse(submittedAt) }.isFailure) return null
+        if (!item.containsKey("reviewedAt") || !item.containsKey("attestedAt")) return null
+        val reviewedAt = item.stringOrNull("reviewedAt")
+        if (reviewedAt != null && runCatching { Instant.parse(reviewedAt) }.isFailure) return null
+        val submissionCount = item.intOrNull("submissionCount")?.takeIf { it in 1..1_000_000 } ?: return null
+        val checksAttested = item.booleanOrNull("checksAttested") ?: return null
+        val attestedAt = item.stringOrNull("attestedAt")
+        if (attestedAt != null && runCatching { Instant.parse(attestedAt) }.isFailure) return null
+        if (checksAttested != (status == "approved") || checksAttested != (attestedAt != null)) return null
+        val historyRows = item["history"] as? JsonArray ?: return null
+        if (historyRows.size > DRIVER_ACCESS_HISTORY_LIMIT) return null
+        val history = historyRows.map { event ->
+            driverAccessApplicationEvent(event, submissionCount)
+                ?: return null
+        }
+        val historyHasMore = item.booleanOrNull("historyHasMore") ?: return null
+        return MyDriverAccessApplication(
+            id = id,
+            status = status,
+            submittedAt = submittedAt,
+            reviewedAt = reviewedAt,
+            submissionCount = submissionCount,
+            checksAttested = checksAttested,
+            attestedAt = attestedAt,
+            history = history,
+            historyHasMore = historyHasMore,
+        )
+    }
+
+    private fun driverAccessApplicationEvent(
+        value: JsonElement?,
+        submissionCount: Int,
+    ): DriverAccessApplicationEvent? {
+        val item = value.objectOrNull() ?: return null
+        val status = item.stringOrNull("status")?.takeIf { it in DRIVER_ACCESS_EVENT_STATUSES } ?: return null
+        val submissionNumber = item.intOrNull("submissionNumber")
+            ?.takeIf { it in 1..submissionCount } ?: return null
+        val createdAt = item.stringOrNull("createdAt") ?: return null
+        if (runCatching { Instant.parse(createdAt) }.isFailure) return null
+        if (!item.containsKey("attestedAt")) return null
+        val checksAttested = item.booleanOrNull("checksAttested") ?: return null
+        val attestedAt = item.stringOrNull("attestedAt")
+        if (attestedAt != null && runCatching { Instant.parse(attestedAt) }.isFailure) return null
+        if (checksAttested != (status == "approved") || checksAttested != (attestedAt != null)) return null
+        return DriverAccessApplicationEvent(status, submissionNumber, createdAt, checksAttested, attestedAt)
+    }
+
+    private fun adminDriverAccessApplication(value: JsonElement?): AdminDriverAccessApplication? {
+        val item = value.objectOrNull() ?: return null
+        val id = item.stringOrNull("id")?.takeIf(::isUuid) ?: return null
+        val accountId = item.stringOrNull("accountId")?.takeIf(::isUuid) ?: return null
+        val status = item.stringOrNull("status")?.takeIf { it in DRIVER_ACCESS_ROW_STATUSES } ?: return null
+        val submittedAt = item.stringOrNull("submittedAt") ?: return null
+        val createdAt = item.stringOrNull("createdAt") ?: return null
+        if (runCatching { Instant.parse(submittedAt) }.isFailure || runCatching { Instant.parse(createdAt) }.isFailure) return null
+        if (
+            listOf("reviewedAt", "emailConfirmedAt", "attestedAt", "attestedBy", "email", "fullName")
+                .any { !item.containsKey(it) }
+        ) return null
+        val reviewedAt = item.stringOrNull("reviewedAt")
+        val emailConfirmedAt = item.stringOrNull("emailConfirmedAt")
+        val attestedAt = item.stringOrNull("attestedAt")
+        if (listOfNotNull(reviewedAt, emailConfirmedAt, attestedAt).any { runCatching { Instant.parse(it) }.isFailure }) return null
+        val checksAttested = item.booleanOrNull("checksAttested") ?: return null
+        val attestedBy = item.stringOrNull("attestedBy")
+        if (attestedBy != null && !isUuid(attestedBy)) return null
+        if (
+            checksAttested != (status == "approved") ||
+            checksAttested != (attestedAt != null) ||
+            checksAttested != (attestedBy != null)
+        ) return null
+        val email = item.stringOrNull("email")
+        val fullName = item.stringOrNull("fullName")
+        if (email != null && email.length !in 1..320) return null
+        if (fullName != null && fullName.length !in 2..120) return null
+        return AdminDriverAccessApplication(
+            id = id,
+            accountId = accountId,
+            email = email,
+            fullName = fullName,
+            status = status,
+            submittedAt = submittedAt,
+            reviewedAt = reviewedAt,
+            emailConfirmedAt = emailConfirmedAt,
+            createdAt = createdAt,
+            checksAttested = checksAttested,
+            attestedAt = attestedAt,
+            attestedBy = attestedBy,
+        )
+    }
+
     private fun requiredObject(parent: JsonObject, key: String): JsonObject = parent.objOrNull(key)
         ?: throw IllegalStateException("Steadlane returned an incomplete response.")
+
+    private fun validateSignedDriverPhotoUrl(value: String, upload: Boolean) {
+        val expectedHost = runCatching { URI(supabaseUrl).host }.getOrNull()
+            ?: throw IllegalStateException("Steadlane returned an invalid private photo link.")
+        validateSignedDriverPhotoUrl(value, upload, expectedHost)
+    }
 
     private enum class Method(val ktorMethod: KtorMethod) {
         GET(KtorMethod.Get),
@@ -648,7 +1380,15 @@ class SteadlaneApi internal constructor(
     companion object {
         private val LIFECYCLE_STATUSES = setOf("driver_en_route", "arrived", "in_progress", "completed")
         private val SUPPORT_CATEGORIES = setOf("safety", "ride", "payment", "account", "other")
-        private val PAYMENT_METHODS = setOf("card", "cash", "cash_app", "venmo", "zelle", "tap_to_pay", "other")
+        private val PAYMENT_METHODS = setOf("card")
+        private val TIP_STATUSES = setOf("pending", "transfer_pending", "transferred", "failed", "refunded", "reconciliation_required")
+        private val SUPPORT_STATUSES = setOf("open", "escalated", "resolved")
+        private val SUPPORT_MESSAGE_ROLES = setOf("user", "assistant", "owner")
+        private val DRIVER_ACCESS_STATUSES = setOf("pending", "approved", "declined", "all")
+        private val DRIVER_ACCESS_ROW_STATUSES = setOf("pending", "approved", "declined")
+        private val DRIVER_ACCESS_EVENT_STATUSES = DRIVER_ACCESS_ROW_STATUSES + "submitted"
+        private const val DRIVER_ACCESS_PAGE_SIZE = 25
+        private const val DRIVER_ACCESS_HISTORY_LIMIT = 40
         private val UUID_PATTERN = Regex("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$")
 
         private fun isUuid(value: String): Boolean = UUID_PATTERN.matches(value)
@@ -701,4 +1441,48 @@ private fun JsonObject.intOrNull(vararg keys: String): Int? = keys.firstNotNullO
 }
 private fun JsonObject.longOrNull(vararg keys: String): Long? = keys.firstNotNullOfOrNull { key ->
     this[key]?.jsonPrimitive?.longOrNull ?: this[key]?.jsonPrimitive?.doubleOrNull?.toLong()
+}
+
+private const val MAX_DRIVER_STORY_LENGTH = 500
+private const val MAX_SAFE_COUNT = 10_000_000
+private const val MIN_DRIVER_PHOTO_BYTES = 1
+private const val MAX_DRIVER_PHOTO_BYTES = 2 * 1024 * 1024
+private val DRIVER_PHOTO_CONTENT_TYPES = setOf("image/jpeg", "image/png", "image/webp")
+
+private fun driverVehicle(item: JsonObject): DriverVehicle {
+    fun field(vararg keys: String): String = item.stringOrNull(*keys)?.trim()?.takeIf { it.length <= 80 }.orEmpty()
+    return DriverVehicle(field("make"), field("model"), field("color"))
+}
+
+private fun validVehicle(vehicle: DriverVehicle): Boolean =
+    vehicle.make.length in 1..80 && vehicle.model.length in 1..80 && vehicle.color.length in 1..80 &&
+        listOf(vehicle.make, vehicle.model, vehicle.color).none { it.any(Char::isISOControl) }
+
+private fun normalizeLanguages(values: List<String>): List<String> = values.asSequence()
+    .map(String::trim)
+    .filter { it.length in 2..50 && it.none(Char::isISOControl) }
+    .distinctBy(String::lowercase)
+    .take(10)
+    .toList()
+
+private fun stringList(value: JsonElement?, maxItems: Int, maxLength: Int): List<String>? {
+    val array = value as? JsonArray ?: return null
+    if (array.size > maxItems) return null
+    val values = array.map { element ->
+        element.jsonPrimitive.contentOrNull?.trim()?.takeIf { it.length in 2..maxLength && it.none(Char::isISOControl) }
+            ?: return null
+    }
+    return normalizeLanguages(values)
+}
+
+private fun validateSignedDriverPhotoUrl(value: String, upload: Boolean, expectedHost: String) {
+    val uri = runCatching { URI(value) }.getOrNull()
+        ?: throw IllegalStateException("Steadlane returned an invalid private photo link.")
+    val host = uri.host?.lowercase().orEmpty()
+    val expectedPath = if (upload) "/storage/v1/object/upload/sign/" else "/storage/v1/object/sign/"
+    require(
+        uri.scheme == "https" && host == expectedHost.lowercase() && host.matches(Regex("^[a-z0-9-]+\\.supabase\\.co$")) &&
+            uri.port in listOf(-1, 443) && uri.userInfo == null && uri.fragment == null &&
+            uri.path.startsWith(expectedPath) && uri.rawQuery?.contains("token=") == true && value.length <= 4_096,
+    ) { "Steadlane returned an invalid private photo link." }
 }

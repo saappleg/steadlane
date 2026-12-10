@@ -27,5 +27,9 @@
             android:name=".location.DriverLocationService"
             android:exported="false"
             android:foregroundServiceType="location" />
+        <service
+            android:name=".location.DriverReservationMonitorService"
+            android:exported="false"
+            android:foregroundServiceType="location" />
     </application>
 </manifest>

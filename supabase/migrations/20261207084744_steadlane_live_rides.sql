@@ -4,6 +4,17 @@
 
 begin;
 
+-- Production has a legacy authenticated lifecycle RPC that updates ride_status,
+-- outside the status triggers below. The current app uses update_booking_lifecycle.
+-- Revoke the unused API path when it exists; clean local databases may not have it.
+do $revoke_legacy_lifecycle$
+begin
+  if pg_catalog.to_regprocedure('public.advance_booking_ride_status(uuid,text)') is not null then
+    execute 'revoke all on function public.advance_booking_ride_status(uuid, text) from public, anon, authenticated, service_role';
+  end if;
+end;
+$revoke_legacy_lifecycle$;
+
 create table private.live_ride_feature_flags (
   singleton boolean primary key default true check (singleton),
   booking_enabled boolean not null default false,

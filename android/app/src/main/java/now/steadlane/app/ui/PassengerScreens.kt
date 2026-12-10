@@ -1,9 +1,7 @@
 package now.steadlane.app.ui
 
-import android.content.Intent
 import android.app.DatePickerDialog
 import android.app.TimePickerDialog
-import android.net.Uri
 import android.text.format.DateFormat
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -13,9 +11,11 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Divider
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -51,19 +51,32 @@ import now.steadlane.app.AppGraph
 import now.steadlane.app.data.Booking
 import now.steadlane.app.data.CustomerDriver
 import now.steadlane.app.data.PlaceSuggestion
+import now.steadlane.app.data.PaymentIntentDetails
 import now.steadlane.app.data.RouteQuote
+import now.steadlane.app.ui.components.AddressEndpoint
 import now.steadlane.app.ui.components.AddressLookup
+import now.steadlane.app.ui.components.BrandLockup
 import now.steadlane.app.ui.components.EmptyMessage
 import now.steadlane.app.ui.components.ErrorMessage
 import now.steadlane.app.ui.components.FeatureClosed
 import now.steadlane.app.ui.components.LoadingMessage
 import now.steadlane.app.ui.components.RouteMapPanel
+import now.steadlane.app.ui.components.RideMetricWell
 import now.steadlane.app.ui.components.ScreenContent
 import now.steadlane.app.ui.components.ScreenHeading
 import now.steadlane.app.ui.components.SolidPanel
 
+internal const val NO_DRIVER_CANCELLATION_MESSAGE =
+    "All eligible drivers declined or were unavailable, so this request was cancelled. Steadlane is releasing or reconciling the card authorization; check the payment status below. Please check another rideshare app for this trip."
+
 @Composable
-internal fun PassengerPlanScreen(graph: AppGraph, onOpenRide: (String) -> Unit) {
+internal fun PassengerPlanScreen(
+    graph: AppGraph,
+    onOpenRide: (String) -> Unit,
+    guestMode: Boolean = false,
+    onSignIn: () -> Unit = {},
+    modifier: Modifier = Modifier,
+) {
     var pickup by remember { mutableStateOf<PlaceSuggestion?>(null) }
     var destination by remember { mutableStateOf<PlaceSuggestion?>(null) }
     var pickupCount by remember { mutableStateOf(1) }
@@ -110,18 +123,22 @@ internal fun PassengerPlanScreen(graph: AppGraph, onOpenRide: (String) -> Unit) 
 
     val showingEstimate = quote != null && !editingTrip
 
-    ScreenContent(modifier = Modifier.verticalScroll(rememberScrollState())) {
-        ScreenHeading(
-            eyebrow = "Ride",
-            title = if (showingEstimate) "Your route" else "Where to?",
-            detail = if (showingEstimate) {
-                "Review the route, pickup time, and current fare estimate."
-            } else {
-                "Choose your pickup and destination to see the route and estimated fare."
-            },
-        )
-
-        if (showingEstimate) {
+    if (showingEstimate) {
+        ScreenContent(modifier = modifier.verticalScroll(rememberScrollState())) {
+            if (guestMode) GuestPlannerHeader(onSignIn)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text("ROUTE ESTIMATE", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                    Text("Your route", style = MaterialTheme.typography.headlineMedium)
+                }
+                TextButton(onClick = { editingTrip = true }, modifier = Modifier.height(48.dp)) {
+                    Text("Edit trip")
+                }
+            }
             quote?.let { result ->
                 EstimateResult(
                     graph = graph,
@@ -130,24 +147,33 @@ internal fun PassengerPlanScreen(graph: AppGraph, onOpenRide: (String) -> Unit) 
                     destinationLabel = destination?.label.orEmpty(),
                     pickupAt = pickupAt,
                     passengerCount = pickupCount,
+                    guestMode = guestMode,
+                    onSignIn = onSignIn,
                     onOpenRide = onOpenRide,
                 )
             }
-            TextButton(onClick = { editingTrip = true }, modifier = Modifier.height(48.dp)) {
-                Text("Change trip details")
-            }
-        } else {
+        }
+    } else {
+        ScreenContent(modifier = modifier.verticalScroll(rememberScrollState())) {
+            if (guestMode) GuestPlannerHeader(onSignIn)
+            ScreenHeading(
+                eyebrow = "Ride",
+                title = "Where to?",
+                detail = "Search for an address or place to check its route and fare estimate.",
+            )
             SolidPanel {
-                Text("Trip details", style = MaterialTheme.typography.titleLarge)
+                Text("Choose your stops", style = MaterialTheme.typography.titleLarge)
                 AddressLookup(
                     label = "Pickup",
                     onSearch = graph.api::searchAddresses,
                     onSelectionChanged = { selected -> pickup = selected; quote = null; editingTrip = true },
+                    endpoint = AddressEndpoint.PICKUP,
                 )
                 AddressLookup(
                     label = "Destination",
                     onSearch = graph.api::searchAddresses,
                     onSelectionChanged = { selected -> destination = selected; quote = null; editingTrip = true },
+                    endpoint = AddressEndpoint.DESTINATION,
                 )
 
                 Divider(color = MaterialTheme.colorScheme.outlineVariant)
@@ -229,10 +255,24 @@ internal fun PassengerPlanScreen(graph: AppGraph, onOpenRide: (String) -> Unit) 
                     Text(if (loading) "Calculating route…" else "See route and fare")
                 }
             }
-        }
 
-        error?.let { ErrorMessage(it) }
-        if (loading) LoadingMessage("Getting driving distance and fare…")
+            error?.let { ErrorMessage(it) }
+            if (loading) LoadingMessage("Getting driving distance and fare…")
+        }
+    }
+}
+
+@Composable
+private fun GuestPlannerHeader(onSignIn: () -> Unit) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        BrandLockup(markSize = 32.dp)
+        TextButton(onClick = onSignIn, modifier = Modifier.height(48.dp)) {
+            Text("Sign in")
+        }
     }
 }
 
@@ -244,58 +284,71 @@ private fun EstimateResult(
     destinationLabel: String,
     pickupAt: Instant,
     passengerCount: Int,
+    guestMode: Boolean,
+    onSignIn: () -> Unit,
     onOpenRide: (String) -> Unit,
 ) {
     var showFareBreakdown by remember(quote.id) { mutableStateOf(false) }
-    Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+    val backdropBlurEnabled = rememberBackdropBlurEnabled()
+    val fareLabel = moneyFromDollars(quote.fare.total ?: quote.fare.knownSubtotal, quote.fare.currency)
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         RouteMapPanel(
             graph = graph,
             geometry = quote.geometry,
             stops = quote.stops,
             mapDescription = "Map for the selected driving route, ${"%.1f".format(Locale.US, quote.distanceMiles)} miles.",
-            heightDp = 372,
+            heightDp = 420,
+            overlay = {
+                FrostedOverlayPanel(
+                    blurEnabled = backdropBlurEnabled,
+                    modifier = Modifier.align(Alignment.BottomStart).padding(12.dp).widthIn(max = 320.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                            Text(
+                                if (quote.fare.total == null) "KNOWN SUBTOTAL" else "ESTIMATED FARE",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                            Text(fareLabel, style = MaterialTheme.typography.displaySmall)
+                        }
+                        Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                            Text("${"%.1f".format(Locale.US, quote.distanceMiles)} mi", style = MaterialTheme.typography.titleLarge)
+                            Text("${quote.durationMinutes.toInt()} min", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                    Text(
+                        if (quote.fare.provisional) "Provisional beta estimate · not a confirmed fare"
+                        else "Estimate from the selected route and current fare configuration",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            },
         )
         SolidPanel {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(
-                        if (quote.fare.total == null) "Known subtotal" else "Estimated fare",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.primary,
-                    )
-                    Text(
-                        moneyFromDollars(quote.fare.total ?: quote.fare.knownSubtotal, quote.fare.currency),
-                        style = MaterialTheme.typography.displaySmall,
-                    )
-                }
-                Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                    Text("${"%.1f".format(Locale.US, quote.distanceMiles)} mi", style = MaterialTheme.typography.titleLarge)
-                    Text("${quote.durationMinutes.toInt()} min drive", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
+            Text("Trip details", style = MaterialTheme.typography.titleLarge)
+            Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                RouteStopSummary("Pickup", pickupLabel)
+                RouteStopSummary("Destination", destinationLabel)
             }
-            Text(
-                if (quote.fare.provisional) {
-                    "Provisional beta estimate. It is not a confirmed fare."
-                } else {
-                    "Estimate from the route and current fare configuration."
-                },
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Divider(color = MaterialTheme.colorScheme.outlineVariant)
-            RouteStopSummary("Pickup", pickupLabel)
-            RouteStopSummary("Destination", destinationLabel)
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                MetricBlock(
-                    "Pickup time",
-                    DateTimeFormatter.ofPattern("EEE, MMM d · h:mm a", Locale.getDefault())
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                RideMetricWell(
+                    label = "Pickup time",
+                    value = DateTimeFormatter.ofPattern("EEE, MMM d · h:mm a", Locale.getDefault())
                         .withZone(ZoneId.systemDefault()).format(pickupAt),
+                    modifier = Modifier.weight(1f),
                 )
-                MetricBlock("Passengers", "$passengerCount")
+                RideMetricWell(
+                    label = "Passengers",
+                    value = "$passengerCount",
+                    supportingText = if (passengerCount == 1) "one rider" else "riders",
+                    modifier = Modifier.weight(1f),
+                )
             }
             Divider(color = MaterialTheme.colorScheme.outlineVariant)
             TextButton(
@@ -305,6 +358,7 @@ private fun EstimateResult(
                 Text(if (showFareBreakdown) "Hide fare breakdown" else "View fare breakdown")
             }
             if (showFareBreakdown) {
+                FareLine(if (quote.fare.total == null) "Known subtotal" else "Estimated fare", quote.fare.total ?: quote.fare.knownSubtotal, quote.fare.currency)
                 FareLine("Base fare", quote.fare.baseFare, quote.fare.currency)
                 FareLine("Distance", quote.fare.distanceCharge, quote.fare.currency)
                 FareLine("Time", quote.fare.durationCharge, quote.fare.currency)
@@ -314,16 +368,23 @@ private fun EstimateResult(
                 FareLine("Booking fee", quote.fare.bookingFee, quote.fare.currency)
             }
             Text(
-                "This fare is an estimate. Ride requests and payments are not available yet.",
+                "The shown fare is an estimate. The exact authorization and any final charge are confirmed in the secure payment sheet.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
-        if (!graph.config.bookingRequestsEnabled) {
-            FeatureClosed(
-                title = "Ride requests are closed",
-                detail = "You can plan routes and review estimates while booking remains disabled.",
-            )
+        if (guestMode) {
+            SolidPanel {
+                Text("Ready to request this ride?", style = MaterialTheme.typography.titleLarge)
+                Text(
+                    "Sign in to choose a driver, save favorites, and continue to secure card authorization.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Button(onClick = onSignIn, modifier = Modifier.fillMaxWidth().height(52.dp)) {
+                    Text("Sign in to continue")
+                }
+            }
         } else {
             CustomerDispatchRequestSection(graph, quote, pickupAt, onOpenRide)
         }
@@ -345,7 +406,6 @@ private fun CustomerDispatchRequestSection(
     pickupAt: Instant,
     onOpenRide: (String) -> Unit,
 ) {
-    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var drivers by remember(quote.id) { mutableStateOf<List<CustomerDriver>?>(null) }
     var favoriteIds by remember(quote.id) { mutableStateOf<List<String>>(emptyList()) }
@@ -354,16 +414,23 @@ private fun CustomerDispatchRequestSection(
     var savingFavorites by remember(quote.id) { mutableStateOf(false) }
     var favoriteError by remember(quote.id) { mutableStateOf<String?>(null) }
     var selectedDriverId by rememberSaveable(quote.id) { mutableStateOf<String?>(null) }
-    var paymentMethod by rememberSaveable(quote.id) { mutableStateOf<String?>(null) }
+    var profileDriver by remember(quote.id) { mutableStateOf<CustomerDriver?>(null) }
     var driverMenuExpanded by remember(quote.id) { mutableStateOf(false) }
-    var paymentMenuExpanded by remember(quote.id) { mutableStateOf(false) }
     var requestRunning by remember(quote.id) { mutableStateOf(false) }
+    var paymentIntent by remember(quote.id) { mutableStateOf<PaymentIntentDetails?>(null) }
+    var paymentBookingId by rememberSaveable(quote.id) { mutableStateOf<String?>(null) }
     var requestError by remember(quote.id) { mutableStateOf<String?>(null) }
     var idempotencyKey by rememberSaveable(quote.id) { mutableStateOf(UUID.randomUUID().toString()) }
 
     suspend fun loadDirectory() {
         directoryLoading = true
         directoryError = null
+        if (!graph.config.driverProfilesEnabled) {
+            drivers = emptyList()
+            favoriteIds = emptyList()
+            directoryLoading = false
+            return
+        }
         try {
             val savedFavorites = graph.api.listCustomerFavoriteIds()
             val listedDrivers = graph.api.listCustomerDrivers(pickupAt.toString())
@@ -404,16 +471,6 @@ private fun CustomerDispatchRequestSection(
             .thenByDescending { it.available == true }
             .thenBy { it.displayName.lowercase(Locale.getDefault()) },
     )
-    val paymentOptions = buildList {
-        add("cash" to "Cash on arrival")
-        add("cash_app" to "Cash App on arrival")
-        add("venmo" to "Venmo on arrival")
-        add("zelle" to "Zelle on arrival")
-        add("tap_to_pay" to "Tap to Pay on arrival")
-        add("other" to "Other on-arrival payment")
-        if (graph.config.stripePaymentsEnabled) add("card" to "Card through Stripe Checkout")
-    }
-    val selectedPaymentLabel = paymentOptions.firstOrNull { it.first == paymentMethod }?.second
     val quoteIsCurrent = quote.id != null && quote.bookingEligible &&
         quote.fare.total != null && quote.fare.total.isFinite() &&
         (quote.stops.isEmpty() || quote.fare.stopCharge != null) &&
@@ -422,6 +479,9 @@ private fun CustomerDispatchRequestSection(
         } == true
 
     SolidPanel {
+        if (!graph.config.driverProfilesEnabled) {
+            FeatureClosed("Driver selection is closed", "The public driver directory and favorites stay off until their launch gate passes.")
+        } else {
         Text("Choose a driver", style = MaterialTheme.typography.titleLarge)
         Text(
             "Only drivers who chose to appear publicly are listed. Availability is checked for this pickup time.",
@@ -524,6 +584,19 @@ private fun CustomerDispatchRequestSection(
                         Column(modifier = Modifier.weight(1f)) {
                             Text(driver.displayName, style = MaterialTheme.typography.titleMedium)
                             Text(
+                                "${driver.vehicle.color} ${driver.vehicle.make} ${driver.vehicle.model} · from ${driver.hometown}",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Text(
+                                if (driver.ratingCount > 0) "★ ${"%.1f".format(Locale.US, driver.averageRating)} · ${driver.ratingCount} rides rated"
+                                else "New driver · no ratings yet",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                            if (driver.languages.isNotEmpty()) Text("Languages · ${driver.languages.joinToString()}", style = MaterialTheme.typography.bodySmall)
+                            if (driver.drivingStory.isNotBlank()) Text(driver.drivingStory, style = MaterialTheme.typography.bodySmall, maxLines = 3)
+                            Text(
                                 when (driver.available) {
                                     true -> "Available for this pickup time"
                                     false -> "Unavailable for this pickup time"
@@ -532,6 +605,10 @@ private fun CustomerDispatchRequestSection(
                                 style = MaterialTheme.typography.labelMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
+                            TextButton(
+                                onClick = { profileDriver = driver },
+                                modifier = Modifier.height(44.dp),
+                            ) { Text("View driver profile") }
                         }
                         TextButton(
                             onClick = {
@@ -549,54 +626,31 @@ private fun CustomerDispatchRequestSection(
 
         if (savingFavorites) Text("Saving favorite order…", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         favoriteError?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium) }
+        }
 
-        Divider(color = MaterialTheme.colorScheme.outlineVariant)
-        Text("Payment", style = MaterialTheme.typography.titleLarge)
-        androidx.compose.foundation.layout.Box {
-            OutlinedButton(
-                onClick = { paymentMenuExpanded = true },
-                modifier = Modifier.fillMaxWidth().height(48.dp),
-            ) { Text(selectedPaymentLabel ?: "Choose a payment method") }
-            DropdownMenu(expanded = paymentMenuExpanded, onDismissRequest = { paymentMenuExpanded = false }) {
-                paymentOptions.forEach { (value, label) ->
-                    DropdownMenuItem(
-                        text = { Text(label) },
-                        onClick = { paymentMethod = value; paymentMenuExpanded = false; requestError = null },
-                    )
-                }
+        if (!graph.config.bookingRequestsEnabled) {
+            FeatureClosed("Ride requests are closed", "You can review the route and driver options while booking remains disabled.")
+        } else if (!graph.config.stripePaymentsEnabled) {
+            FeatureClosed("In-app card payment is closed", "Ride requests stay unavailable until test-mode card authorization and the payment launch checks are ready.")
+        } else {
+            Divider(color = MaterialTheme.colorScheme.outlineVariant)
+            Text("Pay in Steadlane", style = MaterialTheme.typography.titleLarge)
+            Text(
+                "A test-mode card authorization is placed before the ride goes to drivers. It is not captured until a driver accepts. Weekly rides and off-app payment methods are unavailable.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            if (!quoteIsCurrent) {
+                Text(
+                    "Get a current, complete route estimate before requesting this ride.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
-        }
-        if (paymentMethod == "card") {
-            Text(
-                "Stripe Checkout opens in your browser to place a temporary authorization hold. The charge is captured only if a driver accepts.",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        } else if (paymentMethod != null) {
-            Text(
-                if (paymentMethod == "tap_to_pay") {
-                    "Tap to Pay is handled in the Stripe Dashboard mobile app. Steadlane only records the driver’s confirmation and cannot process or verify that payment."
-                } else {
-                    "Payment is collected on arrival. The driver records receipt; Steadlane does not verify the payment."
-                },
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-        if (!quoteIsCurrent) {
-            Text(
-                "Get a current, complete route estimate before requesting this ride.",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-        requestError?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium) }
-        Button(
+            requestError?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium) }
+            Button(
             onClick = {
-                val selectedPaymentMethod = paymentMethod
-                if (selectedPaymentMethod == null) {
-                    requestError = "Choose how you’ll pay before requesting this ride."
-                } else if (!quoteIsCurrent) {
+                if (!quoteIsCurrent) {
                     requestError = "Get a current, complete route estimate before requesting this ride."
                 } else {
                     requestRunning = true
@@ -606,21 +660,19 @@ private fun CustomerDispatchRequestSection(
                             val booking = graph.api.createBooking(
                                 quoteId = quote.id,
                                 idempotencyKey = idempotencyKey,
-                                paymentMethod = selectedPaymentMethod,
+                                paymentMethod = "card",
                                 requestedDriverId = selectedDriverId,
                             )
                             idempotencyKey = UUID.randomUUID().toString()
-                            if (selectedPaymentMethod == "card") {
-                                try {
-                                    val checkoutUrl = graph.api.createCheckoutSession(booking.id)
-                                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(checkoutUrl)))
-                                } catch (cause: Exception) {
-                                    requestError = "Your ride request was sent, but card authorization could not be opened. Open ride details and refresh; do not send another request."
-                                    onOpenRide(booking.id)
-                                    return@launch
-                                }
+                            paymentBookingId = booking.id
+                            try {
+                                paymentIntent = graph.api.createBookingPaymentIntent(booking.id)
+                                requestError = null
+                            } catch (cause: Exception) {
+                                requestError = "Your ride request was created, but card authorization could not be started. Open its details and retry there; do not send another request."
+                                onOpenRide(booking.id)
+                                return@launch
                             }
-                            onOpenRide(booking.id)
                         } catch (cause: Exception) {
                             requestError = cause.message ?: "The ride request could not be confirmed. Retry this request to safely reuse its request key."
                         } finally {
@@ -629,18 +681,135 @@ private fun CustomerDispatchRequestSection(
                     }
                 }
             },
-            enabled = !requestRunning && quoteIsCurrent && paymentMethod != null,
+            enabled = !requestRunning && paymentIntent == null && paymentBookingId == null && quoteIsCurrent,
             modifier = Modifier.fillMaxWidth().height(52.dp),
-        ) { Text(if (requestRunning) "Sending ride request…" else "Request this ride") }
+            ) { Text(if (requestRunning) "Preparing secure authorization…" else "Request and authorize ride") }
+            paymentBookingId?.let { rideId ->
+                TextButton(onClick = { onOpenRide(rideId) }, modifier = Modifier.height(48.dp)) { Text("Open ride request") }
+            }
+            paymentIntent?.let { details ->
+                Text("Confirm your test card in the secure Stripe sheet.", style = MaterialTheme.typography.bodyMedium)
+                StripePaymentSheet(details) { result ->
+                paymentIntent = null
+                when (result) {
+                    NativePaymentOutcome.Completed -> {
+                        val rideId = paymentBookingId
+                        if (rideId == null) {
+                            requestError = "Payment was confirmed, but the ride request could not be identified. Refresh your rides."
+                        } else {
+                            requestRunning = true
+                            scope.launch {
+                                var authorized = false
+                                var attempts = 0
+                                try {
+                                    while (attempts < 15 && !authorized) {
+                                        attempts += 1
+                                        val refreshed = runCatching { graph.api.listBookings() }.getOrNull()
+                                        if (refreshed?.firstOrNull { it.id == rideId }?.paymentStatus == "authorized") {
+                                            authorized = true
+                                        }
+                                        if (!authorized) kotlinx.coroutines.delay(2_000)
+                                    }
+                                } finally {
+                                    requestRunning = false
+                                }
+                                if (authorized) {
+                                    paymentBookingId = null
+                                } else {
+                                    requestError = "Stripe completed the test authorization. Steadlane is still waiting for its signed payment confirmation; refresh the ride details before trying again."
+                                }
+                                onOpenRide(rideId)
+                            }
+                        }
+                    }
+                    NativePaymentOutcome.Cancelled -> requestError = "Card authorization was canceled. The request is still awaiting payment; open its details to continue."
+                    NativePaymentOutcome.Failed -> requestError = "Card authorization could not be confirmed. Open the ride details to retry safely."
+                }
+                }
+            }
+        }
+    }
+
+    profileDriver?.let { driver ->
+        CustomerDriverProfileDialog(
+            driver = driver,
+            favorite = driver.id in favoriteIds,
+            canChoose = driver.available != false,
+            onDismiss = { profileDriver = null },
+            onChooseDriver = {
+                selectedDriverId = driver.id
+                profileDriver = null
+            },
+            onToggleFavorite = {
+                val next = if (driver.id in favoriteIds) favoriteIds.filterNot { it == driver.id } else favoriteIds + driver.id
+                saveFavorites(next)
+            },
+        )
     }
 }
 
 @Composable
-private fun MetricBlock(label: String, value: String) {
-    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-        Text(label, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        Text(value, style = MaterialTheme.typography.titleLarge)
-    }
+private fun CustomerDriverProfileDialog(
+    driver: CustomerDriver,
+    favorite: Boolean,
+    canChoose: Boolean,
+    onDismiss: () -> Unit,
+    onChooseDriver: () -> Unit,
+    onToggleFavorite: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(driver.displayName) },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text("From ${driver.hometown}", style = MaterialTheme.typography.bodyLarge)
+                Text(
+                    "${driver.vehicle.color} ${driver.vehicle.make} ${driver.vehicle.model}",
+                    style = MaterialTheme.typography.titleMedium,
+                )
+                Text(
+                    if (driver.ratingCount > 0) "★ ${"%.1f".format(Locale.US, driver.averageRating)} · ${driver.ratingCount} passenger ratings"
+                    else "New driver · no ratings yet",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+                if (driver.languages.isNotEmpty()) {
+                    Text("Languages · ${driver.languages.joinToString()}", style = MaterialTheme.typography.bodyMedium)
+                }
+                if (driver.drivingStory.isNotBlank()) {
+                    Text("Why I drive", style = MaterialTheme.typography.labelLarge)
+                    Text(driver.drivingStory, style = MaterialTheme.typography.bodyMedium)
+                }
+                Text(
+                    when (driver.available) {
+                        true -> "Available for this pickup time"
+                        false -> "Unavailable for this pickup time"
+                        null -> "Availability not confirmed"
+                    },
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onChooseDriver, enabled = canChoose, modifier = Modifier.height(48.dp)) {
+                Text("Choose this driver")
+            }
+        },
+        dismissButton = {
+            Row {
+                TextButton(onClick = onToggleFavorite, modifier = Modifier.height(48.dp)) {
+                    Text(if (favorite) "Remove favorite" else "Add favorite")
+                }
+                TextButton(onClick = onDismiss, modifier = Modifier.height(48.dp)) {
+                    Text("Close")
+                }
+            }
+        },
+    )
 }
 
 @Composable
@@ -720,7 +889,7 @@ private fun BookingRow(booking: Booking, onOpen: () -> Unit) {
             "waiting" -> Text("Waiting for the requested driver.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             "fallback" -> Text("The request is being offered to other available drivers.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             "cancelled_no_drivers" -> Text(
-                booking.cancellationReason?.takeIf(String::isNotBlank) ?: "The request was cancelled because no drivers were available.",
+                NO_DRIVER_CANCELLATION_MESSAGE,
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.error,
             )

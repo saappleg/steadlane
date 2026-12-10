@@ -28,8 +28,8 @@
     <link rel="manifest" href="./manifest.webmanifest">
     <link rel="icon" type="image/svg+xml" href="./assets/steadlane-icon.svg">
     <link rel="apple-touch-icon" href="./assets/steadlane-icon.svg">
-    <link rel="stylesheet" href="./src/styles.css?v=13">
-    <script type="module" src="./src/app.js?v=13"></script>
+    <link rel="stylesheet" href="./src/styles.css?v=17">
+    <script type="module" src="./src/app.js?v=16"></script>
   </head>
   <body>
     <a class="skip-link" href="#main-content">Skip to main content</a>
@@ -113,6 +113,62 @@
             <p id="owner-account-status" class="form-status" role="status" aria-live="polite" hidden></p>
             <ul id="owner-account-list" class="owner-account-list" aria-label="Steadlane accounts" aria-busy="false" hidden></ul>
             <button id="owner-account-load-more" class="button button--quiet" type="button" hidden>Load more accounts</button>
+          </div>
+        </details>
+
+        <details id="owner-driver-access-manager" class="owner-account-manager" hidden>
+          <summary>Review driver access requests</summary>
+          <div class="owner-account-manager__body">
+            <p class="owner-account-manager__description">Review requests using the account details already on file. Approval requires you to confirm that license, insurance, and background checks were completed outside Steadlane. This grants app access only; the driver chooses separately whether to appear in the customer directory.</p>
+            <form id="owner-driver-access-search-form" class="owner-driver-access-search">
+              <div class="form-field">
+                <label for="owner-driver-access-search">Name or email</label>
+                <input id="owner-driver-access-search" name="search" type="search" maxlength="120" autocomplete="off" aria-describedby="owner-driver-access-search-help">
+                <p id="owner-driver-access-search-help" class="input-hint">Search requests by part of a name or email address.</p>
+              </div>
+              <div class="form-field">
+                <label for="owner-driver-access-status-filter">Request status</label>
+                <select id="owner-driver-access-status-filter" name="status">
+                  <option value="pending">Pending</option>
+                  <option value="all">All requests</option>
+                  <option value="approved">Approved</option>
+                  <option value="declined">Declined</option>
+                </select>
+              </div>
+              <button id="owner-driver-access-search-button" class="button button--quiet" type="submit">Search requests</button>
+            </form>
+            <p id="owner-driver-access-loading" class="state-message state-message--loading" role="status" hidden>Loading driver access requests…</p>
+            <p id="owner-driver-access-empty" class="state-message" role="status" hidden>No matching driver access requests were found.</p>
+            <p id="owner-driver-access-error" class="state-message state-message--error" role="alert" hidden></p>
+            <p id="owner-driver-access-queue-status" class="form-status" role="status" aria-live="polite" hidden></p>
+            <button id="owner-driver-access-refresh" class="button button--quiet" type="button" hidden>Refresh requests</button>
+            <button id="owner-driver-access-retry" class="button button--quiet" type="button" hidden>Retry loading requests</button>
+            <ul id="owner-driver-access-list" class="owner-driver-access-list" aria-label="Driver access requests" aria-busy="false" hidden></ul>
+            <button id="owner-driver-access-load-more" class="button button--quiet" type="button" hidden>Load more requests</button>
+          </div>
+        </details>
+
+        <details id="owner-support-manager" class="owner-account-manager" hidden>
+          <summary>Review support conversations</summary>
+          <div class="owner-account-manager__body">
+            <p class="owner-account-manager__description">Review open and escalated messages. No response time is promised.</p>
+            <p id="owner-support-loading" class="state-message state-message--loading" role="status" hidden>Loading escalated conversations…</p>
+            <p id="owner-support-empty" class="state-message" hidden>No open or escalated conversations need owner review.</p>
+            <p id="owner-support-error" class="state-message state-message--error" role="alert" hidden></p>
+            <button id="owner-support-refresh" class="button button--quiet" type="button">Refresh support queue</button>
+            <ul id="owner-support-list" class="owner-support-list" aria-label="Open support conversations" aria-busy="false" hidden></ul>
+            <button id="owner-support-load-more" class="button button--quiet" type="button" hidden>Load more conversations</button>
+            <template id="owner-support-row-template">
+              <li class="owner-support-row">
+                <div>
+                  <p data-owner-support-name></p>
+                  <p data-owner-support-email></p>
+                  <p data-owner-support-state></p>
+                  <p data-owner-support-updated></p>
+                </div>
+                <button class="button button--quiet" type="button" data-owner-support-open>Open conversation</button>
+              </li>
+            </template>
           </div>
         </details>
 
@@ -281,6 +337,14 @@
               data-passenger-panel-target="support"
               aria-pressed="false"
             >Support</button>
+            <button
+              id="nav-driver-access"
+              class="local-nav__button"
+              type="button"
+              data-passenger-panel-target="driver-access"
+              aria-pressed="false"
+              hidden
+            >Driver access</button>
           </nav>
           <p id="portal-mode-status" class="form-status" role="status" aria-live="polite" hidden></p>
 
@@ -389,9 +453,10 @@
                   <fieldset class="recurrence-fieldset">
                     <legend>Repeat weekly</legend>
                     <div class="toggle-row">
-                      <input id="repeat-weekly-toggle" name="repeatWeekly" type="checkbox" aria-controls="recurrence-options">
+                      <input id="repeat-weekly-toggle" name="repeatWeekly" type="checkbox" aria-controls="recurrence-options" disabled>
                       <label for="repeat-weekly-toggle">Request this ride on selected weekdays</label>
                     </div>
+                    <p id="weekly-bookings-disabled" class="input-hint">Weekly ride requests are not available in this beta.</p>
                     <div id="recurrence-options" class="recurrence-options" hidden>
                       <fieldset class="weekday-fieldset">
                         <legend>Weekdays</legend>
@@ -527,18 +592,11 @@
                   <p class="quote-note">Fare uses the route and rates returned for this trip. The ride is not confirmed until a driver accepts.</p>
                   <div class="form-field payment-method-field">
                     <label for="payment-method">Payment method</label>
-                    <select id="payment-method" name="paymentMethod" aria-describedby="payment-method-note" aria-required="true">
-                      <option value="">Choose a payment method</option>
-                      <option id="payment-method-card" value="card">Card — held at booking, charged on acceptance</option>
-                      <option value="cash">Cash on arrival</option>
-                      <option value="cash_app">Cash App on arrival</option>
-                      <option value="venmo">Venmo on arrival</option>
-                      <option value="zelle">Zelle on arrival</option>
-                      <option value="tap_to_pay">Tap to Pay in Stripe Dashboard mobile app</option>
-                      <option value="other">Other on-arrival payment</option>
+                    <select id="payment-method" name="paymentMethod" aria-describedby="payment-method-note" aria-required="true" required>
+                      <option id="payment-method-card" value="card">Card · secure in-app payment</option>
                     </select>
                   </div>
-                  <p id="payment-method-note" class="input-hint" role="status" aria-live="polite">Choose how you’ll pay for this ride.</p>
+                  <p id="payment-method-note" class="input-hint" role="status" aria-live="polite">Card payments are closed in this preview. No ride request or payment will be placed.</p>
                   <p id="unpriced-stop-note" class="state-message state-message--warning" hidden>Stop pricing is incomplete. This subtotal is for planning only, and this route cannot be requested yet.</p>
                   <button id="signin-to-request-button" class="button button--primary button--full" type="button" data-action="signin">Sign in to request this ride</button>
                   <button id="request-ride-button" class="button button--primary button--full" type="button" data-action="request-ride" disabled hidden>Request this ride</button>
@@ -546,7 +604,8 @@
                   <p id="request-ride-note" class="input-hint" role="status" aria-live="polite">Choose a payment method before requesting a ride.</p>
                   <section id="customer-driver-preferences" class="customer-driver-preferences" aria-labelledby="customer-driver-preferences-heading" hidden>
                     <h3 id="customer-driver-preferences-heading">Driver preference</h3>
-                    <p class="input-hint">You can request a preferred driver. The request is not a guarantee; dispatch depends on driver availability.</p>
+                    <p class="input-hint">Choose a driver to request first. If they cannot accept, dispatch checks your favorites in order, then other eligible listed drivers. A preference does not guarantee availability.</p>
+                    <p id="customer-driver-directory-disabled" class="state-message" role="status" hidden>The driver directory and favorites are closed in this preview.</p>
                     <p id="customer-drivers-loading" class="state-message state-message--loading" role="status" hidden>Checking opted-in driver profiles…</p>
                     <p id="customer-drivers-empty" class="state-message" hidden>No drivers have opted into the directory for this pickup time.</p>
                     <p id="customer-drivers-error" class="state-message state-message--error" role="alert" hidden></p>
@@ -564,6 +623,7 @@
                       <p id="customer-favorites-error" class="form-error" role="alert" hidden></p>
                       <p id="customer-favorites-status" class="form-status" role="status" aria-live="polite"></p>
                     </section>
+                    <p id="customer-driver-profile-error" class="state-message state-message--error" role="alert" hidden></p>
                   </section>
                 </div>
 
@@ -701,6 +761,20 @@
                   <div><dt>Driver</dt><dd id="ride-tracking-driver"></dd></div>
                   <div><dt>Last updated</dt><dd><time id="ride-tracking-content-updated"></time></dd></div>
                 </dl>
+                <section class="assigned-driver-profile" aria-labelledby="assigned-driver-profile-heading">
+                  <h4 id="assigned-driver-profile-heading">Your driver and vehicle</h4>
+                  <p id="assigned-driver-profile-loading" class="state-message state-message--loading" role="status" hidden>Loading the assigned driver details…</p>
+                  <p id="assigned-driver-profile-error" class="state-message state-message--error" role="alert" hidden></p>
+                  <div id="assigned-driver-profile-content" class="assigned-driver-profile__content" hidden>
+                    <img id="assigned-driver-photo" alt="" loading="lazy" hidden>
+                    <div>
+                      <p id="assigned-driver-name" class="assigned-driver-profile__name"></p>
+                      <p id="assigned-driver-vehicle"></p>
+                      <p id="assigned-driver-plate" class="assigned-driver-profile__plate"></p>
+                    </div>
+                  </div>
+                  <button id="assigned-driver-profile-retry" class="button button--quiet" type="button" hidden>Retry driver details</button>
+                </section>
               </article>
             </section>
 
@@ -744,10 +818,50 @@
                   <p data-history-status></p>
                   <p data-history-total></p>
                   <p data-history-payment></p>
+                  <button class="button button--quiet" type="button" data-history-driver-details hidden>View assigned driver and vehicle</button>
+                  <p data-history-driver-details-status class="form-status" role="status" aria-live="polite" hidden></p>
                   <button class="button button--primary" type="button" data-history-pay hidden>Continue card authorization</button>
                   <p data-history-payment-feedback role="status" aria-live="polite" hidden></p>
                   <button class="button button--quiet history-series-cancel" type="button" data-history-cancel-series hidden>Cancel future weekly requests</button>
                   <p class="history-series-feedback" data-history-series-feedback role="status" aria-live="polite" hidden></p>
+                  <section class="ride-feedback" data-ride-feedback hidden aria-label="Rate your completed ride">
+                    <p class="ride-feedback__heading">How was your ride?</p>
+                    <form data-rating-form>
+                      <fieldset class="rating-fieldset">
+                        <legend>Rate your driver from one to five stars</legend>
+                        <div class="rating-options">
+                          <label><input type="radio" name="stars" value="1" aria-label="1 star" required><span aria-hidden="true">★</span></label>
+                          <label><input type="radio" name="stars" value="2" aria-label="2 stars"><span aria-hidden="true">★</span></label>
+                          <label><input type="radio" name="stars" value="3" aria-label="3 stars"><span aria-hidden="true">★</span></label>
+                          <label><input type="radio" name="stars" value="4" aria-label="4 stars"><span aria-hidden="true">★</span></label>
+                          <label><input type="radio" name="stars" value="5" aria-label="5 stars"><span aria-hidden="true">★</span></label>
+                        </div>
+                      </fieldset>
+                      <label class="form-field" data-rating-comment-field>
+                        <span>Private comment <span class="optional-label">Optional</span></span>
+                        <textarea name="comment" rows="3" maxlength="1000" placeholder="What should your driver know?"></textarea>
+                      </label>
+                      <p class="input-hint">Your rating contributes to the public average. Your comment is shown only to this driver.</p>
+                      <p data-rating-error class="form-error" role="alert" hidden></p>
+                      <p data-rating-status class="form-status" role="status" aria-live="polite" hidden></p>
+                      <button class="button button--quiet" type="submit" data-rating-submit>Send rating</button>
+                    </form>
+                  </section>
+                  <section class="ride-tip" data-ride-tip hidden aria-label="Optional tip for your completed ride">
+                    <p class="ride-tip__heading">Leave an optional tip</p>
+                    <p class="input-hint">This option appears after the ride is complete. The full tip goes to your driver.</p>
+                    <button class="button button--quiet" type="button" data-tip-open>Choose a tip</button>
+                    <form data-tip-form hidden>
+                      <label class="form-field">
+                        <span>Tip amount (USD)</span>
+                        <input name="amount" type="number" min="0.50" max="100.00" step="0.50" inputmode="decimal" required>
+                      </label>
+                      <p class="input-hint">Choose from $0.50 to $100.00. This is a separate optional payment.</p>
+                      <button class="button button--primary" type="submit" data-tip-submit>Continue to card details</button>
+                    </form>
+                    <p data-tip-status class="form-status" role="status" aria-live="polite" hidden></p>
+                    <p data-tip-error class="form-error" role="alert" hidden></p>
+                  </section>
                 </div>
               </li>
             </template>
@@ -761,6 +875,33 @@
                 <p class="intro__copy">Send a message about your account or a ride.</p>
               </div>
             </div>
+
+            <section class="support-assistant" aria-labelledby="support-assistant-heading">
+              <div class="section-heading">
+                <div>
+                  <p class="step-label">Support</p>
+                  <h3 id="support-assistant-heading">Ask Steadlane</h3>
+                </div>
+              </div>
+              <p id="support-assistant-disabled" class="state-message" role="status">Support is not available in this preview. If someone is in immediate danger, call 911.</p>
+              <a id="support-emergency-call" class="button button--quiet" href="tel:911">Call 911 for an emergency</a>
+              <p id="support-assistant-loading" class="state-message state-message--loading" role="status" hidden>Loading your support conversation…</p>
+              <p id="support-assistant-error" class="state-message state-message--error" role="alert" hidden></p>
+              <ol id="support-assistant-messages" class="support-assistant__messages" aria-label="Support conversation" aria-live="polite" hidden></ol>
+              <p id="support-assistant-escalation" class="state-message" role="status" hidden>Your conversation was sent to the Steadlane owner. No response time is promised.</p>
+              <div class="request-actions">
+                <button id="support-assistant-retry" class="button button--quiet" type="button" hidden>Retry loading conversation</button>
+                <button id="support-assistant-new" class="button button--quiet" type="button" hidden>Start a new conversation</button>
+              </div>
+              <form id="support-assistant-form" class="support-assistant__form" hidden>
+                <label class="form-field" for="support-assistant-message">Message</label>
+                <textarea id="support-assistant-message" name="message" rows="3" maxlength="2000" required aria-describedby="support-assistant-disclosure"></textarea>
+                <p id="support-assistant-disclosure" class="input-hint">An automated assistant may help. If it cannot, your message can be sent to the Steadlane owner. Do not include passwords or card details.</p>
+                <p id="support-assistant-status" class="form-status" role="status" aria-live="polite" hidden></p>
+                <p id="support-assistant-submit-error" class="form-error" role="alert" hidden></p>
+                <button id="support-assistant-send" class="button button--primary" type="submit">Send message</button>
+              </form>
+            </section>
 
             <section id="support-history-section" class="support-history-section" aria-labelledby="support-history-heading">
               <div class="section-heading">
@@ -839,6 +980,32 @@
               </form>
             </section>
           </section>
+
+          <section id="passenger-driver-access-panel" class="passenger-panel passenger-driver-access-panel" data-passenger-panel="driver-access" aria-labelledby="driver-access-heading" hidden>
+            <div class="view-intro">
+              <div>
+                <p class="eyebrow">Driver access</p>
+                <h2 id="driver-access-heading">Request access to drive</h2>
+                <p class="intro__copy">Use the name, email, and phone number already on your account. No extra application details or documents are collected here.</p>
+              </div>
+            </div>
+            <p class="driver-access-policy">A Steadlane owner reviews each request and confirms required license, insurance, and background checks outside the app. Approval grants access to driver mode; it does not certify or display that you are vetted. Listing in the customer directory is a separate choice you can make from driver mode.</p>
+            <p id="driver-access-application-loading" class="state-message state-message--loading" role="status" hidden>Loading your driver access request…</p>
+            <p id="driver-access-application-error" class="state-message state-message--error" role="alert" hidden></p>
+            <button id="driver-access-application-retry" class="button button--quiet" type="button" hidden>Retry loading request</button>
+            <p id="driver-access-request-state" class="driver-access-request-state" role="status" aria-live="polite" hidden></p>
+            <section class="driver-access-history" aria-labelledby="driver-access-history-heading">
+              <h3 id="driver-access-history-heading">Request history</h3>
+              <ol id="driver-access-history-list" class="driver-access-history-list" aria-label="Driver access request history" hidden></ol>
+              <p id="driver-access-history-empty" class="state-message" hidden>No request activity yet.</p>
+              <p id="driver-access-history-more" class="input-hint" hidden>Showing the latest 40 updates.</p>
+            </section>
+            <p id="driver-access-application-submit-loading" class="form-status" role="status" aria-live="polite" hidden>Sending your request…</p>
+            <p id="driver-access-application-submit-error" class="form-error" role="alert" hidden></p>
+            <p id="driver-access-application-submit-status" class="form-status" role="status" aria-live="polite" hidden></p>
+            <button id="driver-access-application-submit" class="button button--primary" type="button" hidden>Request driver access</button>
+            <button id="driver-access-refresh-account" class="button button--quiet" type="button" hidden>Refresh account access</button>
+          </section>
         </section>
 
         <section id="driver-view" class="app-view driver-view" data-view="driver" aria-labelledby="driver-heading" hidden>
@@ -858,7 +1025,8 @@
                 <h2 id="driver-directory-heading">Let customers request you</h2>
               </div>
             </div>
-            <p class="input-hint">Opt in to appear as a preferred driver when a customer checks a pickup time. This does not guarantee a ride.</p>
+            <p class="input-hint">Build a profile customers can review before they request you. Listing is optional and does not guarantee a ride. Your license plate is shown only to the passenger assigned to your ride.</p>
+            <p id="driver-profile-disabled" class="state-message" role="status" hidden>Driver profiles are closed in this preview.</p>
             <p id="driver-directory-loading" class="state-message state-message--loading" role="status" hidden>Loading your directory profile…</p>
             <p id="driver-directory-error" class="state-message state-message--error" role="alert" hidden></p>
             <button id="driver-directory-retry" class="button button--quiet" type="button" hidden>Retry loading profile</button>
@@ -870,6 +1038,49 @@
               <div class="form-field">
                 <label for="driver-directory-name">Name customers will see</label>
                 <input id="driver-directory-name" name="displayName" type="text" minlength="2" maxlength="120" autocomplete="name" disabled>
+              </div>
+              <div class="driver-profile-fields">
+                <div class="form-field">
+                  <label for="driver-hometown">Hometown</label>
+                  <input id="driver-hometown" name="hometown" type="text" maxlength="100" autocomplete="address-level2" placeholder="City and state only">
+                  <p class="input-hint">Enter a hometown, not a street address.</p>
+                </div>
+                <div class="form-field">
+                  <label for="driver-languages">Languages</label>
+                  <input id="driver-languages" name="languages" type="text" maxlength="240" autocomplete="off" placeholder="English, Spanish">
+                  <p class="input-hint">Separate languages with commas.</p>
+                </div>
+                <div class="form-field">
+                  <label for="driver-vehicle-make">Vehicle make</label>
+                  <input id="driver-vehicle-make" name="vehicleMake" type="text" maxlength="80" autocomplete="off" placeholder="Make">
+                </div>
+                <div class="form-field">
+                  <label for="driver-vehicle-model">Vehicle model</label>
+                  <input id="driver-vehicle-model" name="vehicleModel" type="text" maxlength="80" autocomplete="off" placeholder="Model">
+                </div>
+                <div class="form-field">
+                  <label for="driver-vehicle-color">Vehicle color</label>
+                  <input id="driver-vehicle-color" name="vehicleColor" type="text" maxlength="40" autocomplete="off" placeholder="Color">
+                </div>
+                <div class="form-field">
+                  <label for="driver-license-plate">License plate</label>
+                  <input id="driver-license-plate" name="licensePlate" type="text" maxlength="20" autocomplete="off" aria-describedby="driver-plate-help">
+                  <p id="driver-plate-help" class="input-hint">Shown only to the passenger assigned to your ride.</p>
+                </div>
+                <div class="form-field driver-profile-fields__story">
+                  <label for="driver-story">What you’re driving for</label>
+                  <textarea id="driver-story" name="drivingStory" rows="3" maxlength="500" placeholder="Share what motivates you to drive."></textarea>
+                  <p class="input-hint">This story is public when your profile is listed. Do not include a home address or sensitive details.</p>
+                </div>
+                <div class="form-field driver-profile-fields__photo">
+                  <label for="driver-profile-photo">Profile photo <span class="optional-label">Optional</span></label>
+                  <input id="driver-profile-photo" name="photo" type="file" accept="image/jpeg,image/png,image/webp" aria-describedby="driver-photo-help">
+                  <p id="driver-photo-help" class="input-hint">JPEG, PNG, or WebP up to 2 MB after processing. The app removes image metadata. Your photo is stored privately and shown only to the passenger assigned to your ride.</p>
+                  <p id="driver-profile-photo-existing" class="form-status" role="status" hidden></p>
+                  <button id="driver-profile-photo-remove" class="button button--quiet" type="button" hidden>Remove profile photo</button>
+                  <p id="driver-profile-photo-status" class="form-status" role="status" aria-live="polite" hidden></p>
+                  <p id="driver-profile-photo-error" class="form-error" role="alert" hidden></p>
+                </div>
               </div>
               <p id="driver-directory-save-error" class="form-error" role="alert" hidden></p>
               <p id="driver-directory-status" class="form-status" role="status" aria-live="polite"></p>
@@ -884,9 +1095,10 @@
                 <h2 id="driver-direct-distance-heading">Distance to pickup</h2>
               </div>
             </div>
-            <p>Share a one-time location fix on this device to see approximate direct distances to waiting pickups. The fix stays on this page and is not sent to Steadlane.</p>
-            <button id="driver-distance-button" class="button button--quiet" type="button">Check distance to waiting pickups</button>
-            <p id="driver-distance-status" class="form-status" role="status" aria-live="polite">Location has not been requested.</p>
+            <p>For a route estimate, the browser asks before reading one current location. When this feature is enabled, that point is sent through Steadlane to Geoapify for an eligible pickup’s road distance and ETA. It is not saved as ride tracking. The web app does not keep monitoring your location in the background.</p>
+            <p class="input-hint">The Android reservation monitor is separate and opt-in. When available, it requires location and notification permission and shows an ongoing notification with a Stop action. This web app never runs that monitor.</p>
+            <button id="driver-distance-button" class="button button--quiet" type="button" disabled>Allow one-time location for route estimates</button>
+            <p id="driver-distance-status" class="form-status" role="status" aria-live="polite">Pickup route estimates are not available in this preview.</p>
           </section>
 
           <section class="driver-queue" aria-labelledby="driver-queue-heading">
@@ -973,6 +1185,30 @@
             </section>
           </section>
 
+          <section id="driver-feedback-section" class="driver-feedback-section" aria-labelledby="driver-feedback-heading">
+            <div class="section-heading">
+              <div>
+                <p class="step-label">Passenger feedback</p>
+                <h2 id="driver-feedback-heading">Ratings and comments</h2>
+                <p id="driver-feedback-summary" class="input-hint"></p>
+              </div>
+              <button id="driver-feedback-refresh" class="button button--quiet" type="button">Refresh feedback</button>
+            </div>
+            <p id="driver-feedback-disabled" class="state-message" role="status">Ratings and comments are not available in this preview.</p>
+            <p id="driver-feedback-loading" class="state-message state-message--loading" role="status" hidden>Loading feedback…</p>
+            <p id="driver-feedback-empty" class="state-message" hidden>No passenger comments yet.</p>
+            <p id="driver-feedback-error" class="state-message state-message--error" role="alert" hidden></p>
+            <ul id="driver-feedback-list" class="driver-feedback-list" aria-label="Private passenger comments" hidden></ul>
+            <button id="driver-feedback-load-more" class="button button--quiet" type="button" hidden>Load more feedback</button>
+            <template id="driver-feedback-item-template">
+              <li class="driver-feedback-item">
+                <p data-driver-feedback-rating></p>
+                <p data-driver-feedback-comment></p>
+                <time data-driver-feedback-time></time>
+              </li>
+            </template>
+          </section>
+
           <section class="driver-availability" aria-labelledby="availability-heading">
             <div class="section-heading">
               <div>
@@ -1017,8 +1253,12 @@
                     <dd data-request-total></dd>
                   </div>
                   <div class="request-detail request-detail--pickup-distance">
-                    <dt>Direct distance to pickup</dt>
+                    <dt>Road distance to pickup</dt>
                     <dd data-driver-direct-distance>Use the one-time location check to calculate.</dd>
+                  </div>
+                  <div class="request-detail request-detail--pickup-distance">
+                    <dt>Estimated drive to pickup</dt>
+                    <dd data-driver-pickup-eta>Use the one-time location check to calculate.</dd>
                   </div>
                   <div class="request-detail request-detail--pickup">
                     <dt>Pickup</dt>
@@ -1045,11 +1285,15 @@
                     <dd data-request-payment></dd>
                   </div>
                 </dl>
+                <button class="button button--quiet" type="button" data-driver-route-estimate hidden>Estimate road distance + ETA</button>
+                <p class="form-status" data-driver-route-status role="status" aria-live="polite" hidden></p>
+                <div class="map-shell driver-request-map-shell" data-driver-request-map-shell hidden>
+                  <div data-driver-offer-route-map class="route-map driver-request-map" role="region" aria-label="Road route from your current location to the pickup"></div>
+                </div>
                 <p class="request-feedback" data-request-feedback role="status" aria-live="polite" hidden></p>
                 <div class="request-actions">
                   <button class="button button--primary" type="button" data-action="accept">Accept ride</button>
                   <button class="button button--quiet" type="button" data-action="decline">Decline</button>
-                  <button class="button button--primary" type="button" data-action="mark-payment-received" hidden>Mark payment received</button>
                   <button class="button button--primary" type="button" data-driver-lifecycle data-booking-id hidden>Update ride status</button>
                 </div>
                 <p class="driver-lifecycle-loading" data-driver-lifecycle-loading role="status" aria-live="polite" hidden>Updating ride status…</p>
@@ -1085,10 +1329,41 @@
                   <option value="driver">Driver + passenger</option>
                 </select>
               </div>
+              <fieldset class="owner-account-row__attestation" data-owner-account-attestation hidden>
+                <legend>Required before driver access</legend>
+                <label>
+                  <input type="checkbox" data-owner-account-checks-attested>
+                  <span>I confirm the off-app license, insurance, and background checks are complete.</span>
+                </label>
+              </fieldset>
               <button class="button button--quiet" type="button" data-owner-account-save>Save access</button>
             </div>
             <p class="owner-account-row__error form-error" data-owner-account-row-error role="alert" hidden></p>
             <p class="owner-account-row__status form-status" data-owner-account-row-status role="status" aria-live="polite" hidden></p>
+          </li>
+        </template>
+        <template id="owner-driver-access-row-template">
+          <li class="owner-driver-access-row" data-application-id>
+            <div class="owner-driver-access-row__identity">
+              <p class="owner-driver-access-row__name" data-driver-access-name></p>
+              <p class="owner-driver-access-row__email" data-driver-access-email></p>
+              <p class="owner-driver-access-row__verification" data-driver-access-verification></p>
+              <p class="owner-driver-access-row__submitted">Submitted <time data-driver-access-submitted></time></p>
+            </div>
+            <p class="owner-driver-access-row__state" data-driver-access-row-state></p>
+            <fieldset class="owner-driver-access-row__attestation" data-driver-access-attestation hidden>
+              <legend>Required before approval</legend>
+              <label>
+                <input type="checkbox" data-driver-access-checks-attested>
+                <span>I confirm the applicant’s off-app license, insurance, and background checks are complete.</span>
+              </label>
+            </fieldset>
+            <div class="owner-driver-access-row__actions" data-driver-access-actions>
+              <button class="button button--primary" type="button" data-driver-access-decision="approved">Approve and grant driver access</button>
+              <button class="button button--quiet" type="button" data-driver-access-decision="declined">Decline request</button>
+            </div>
+            <p class="owner-driver-access-row__error form-error" data-driver-access-row-error role="alert" hidden></p>
+            <p class="owner-driver-access-row__status form-status" data-driver-access-row-status role="status" aria-live="polite" hidden></p>
           </li>
         </template>
         <dialog id="driver-offer-dialog" class="driver-offer-dialog" aria-labelledby="driver-offer-heading" aria-describedby="driver-offer-copy">
@@ -1103,12 +1378,103 @@
             </div>
           </div>
         </dialog>
+
+        <dialog id="customer-driver-profile-dialog" class="driver-profile-dialog" aria-labelledby="customer-driver-profile-heading">
+          <div class="driver-profile-dialog__content">
+            <p class="step-label">Driver profile</p>
+            <h2 id="customer-driver-profile-heading"></h2>
+            <p id="customer-driver-profile-rating" class="driver-profile-rating"></p>
+            <dl class="driver-profile-details">
+              <div><dt>Vehicle</dt><dd id="customer-driver-profile-vehicle"></dd></div>
+              <div><dt>From</dt><dd id="customer-driver-profile-hometown"></dd></div>
+              <div><dt>Languages</dt><dd id="customer-driver-profile-languages"></dd></div>
+              <div><dt>Why they drive</dt><dd id="customer-driver-profile-story"></dd></div>
+            </dl>
+            <p id="customer-driver-profile-photo-note" class="input-hint" hidden>A driver photo is shown after a driver is assigned to your ride.</p>
+            <p id="customer-driver-profile-selection-note" class="input-hint" hidden></p>
+            <div class="driver-profile-dialog__actions">
+              <button id="customer-driver-profile-select" class="button button--primary" type="button">Request this driver first</button>
+              <button id="customer-driver-profile-favorite" class="button button--quiet" type="button">Add to favorites</button>
+            </div>
+            <button id="customer-driver-profile-close" class="button button--quiet" type="button">Close profile</button>
+          </div>
+        </dialog>
+
+        <dialog id="assigned-driver-profile-dialog" class="driver-profile-dialog" aria-labelledby="assigned-driver-dialog-heading">
+          <div class="driver-profile-dialog__content">
+            <p class="step-label">Your assigned driver</p>
+            <h2 id="assigned-driver-dialog-heading">Driver and vehicle</h2>
+            <p id="assigned-driver-dialog-loading" class="state-message state-message--loading" role="status" hidden>Loading assigned driver details…</p>
+            <p id="assigned-driver-dialog-error" class="state-message state-message--error" role="alert" hidden></p>
+            <div id="assigned-driver-dialog-content" class="assigned-driver-profile__content" hidden>
+              <img id="assigned-driver-dialog-photo" alt="" loading="lazy" hidden>
+              <div>
+                <p id="assigned-driver-dialog-name" class="assigned-driver-profile__name"></p>
+                <p id="assigned-driver-dialog-vehicle"></p>
+                <p id="assigned-driver-dialog-plate" class="assigned-driver-profile__plate"></p>
+              </div>
+            </div>
+            <dl id="assigned-driver-dialog-details" class="driver-profile-details" hidden>
+              <div><dt>From</dt><dd id="assigned-driver-dialog-hometown"></dd></div>
+              <div><dt>Languages</dt><dd id="assigned-driver-dialog-languages"></dd></div>
+              <div><dt>Why they drive</dt><dd id="assigned-driver-dialog-story"></dd></div>
+            </dl>
+            <button id="assigned-driver-dialog-retry" class="button button--quiet" type="button" hidden>Retry driver details</button>
+            <button id="assigned-driver-dialog-close" class="button button--quiet" type="button">Close details</button>
+          </div>
+        </dialog>
+
+        <dialog id="payment-dialog" class="payment-dialog" aria-labelledby="payment-heading" aria-describedby="payment-description">
+          <div class="payment-dialog__content">
+            <p class="step-label">Stripe test payment</p>
+            <h2 id="payment-heading">Confirm card</h2>
+            <p id="payment-description">Your card details go directly to Stripe. Steadlane does not receive your full card number.</p>
+            <p id="payment-amount" class="payment-dialog__amount"></p>
+            <form id="payment-form">
+              <div id="payment-element" class="payment-element" aria-label="Card payment details"></div>
+              <p id="payment-status" class="form-status" role="status" aria-live="polite" hidden></p>
+              <p id="payment-error" class="form-error" role="alert" hidden></p>
+              <div class="request-actions">
+                <button id="payment-submit" class="button button--primary" type="submit" disabled>Confirm test payment</button>
+                <button id="payment-cancel" class="button button--quiet" type="button">Close</button>
+              </div>
+            </form>
+          </div>
+        </dialog>
+
+        <dialog id="owner-support-dialog" class="owner-support-dialog" aria-labelledby="owner-support-dialog-heading">
+          <div class="owner-support-dialog__content">
+            <p class="step-label">Owner support</p>
+            <h2 id="owner-support-dialog-heading">Support conversation</h2>
+            <p id="owner-support-dialog-user"></p>
+            <p id="owner-support-dialog-loading" class="state-message state-message--loading" role="status" hidden>Loading conversation…</p>
+            <p id="owner-support-dialog-error" class="form-error" role="alert" hidden></p>
+            <button id="owner-support-dialog-retry" class="button button--quiet" type="button" hidden>Retry loading conversation</button>
+            <p id="owner-support-dialog-status" class="form-status" role="status" aria-live="polite" hidden></p>
+            <ol id="owner-support-dialog-messages" class="support-assistant__messages" aria-label="Support conversation" hidden></ol>
+            <form id="owner-support-reply-form" class="support-assistant__form" hidden>
+              <label class="form-field" for="owner-support-reply">Reply</label>
+              <textarea id="owner-support-reply" name="message" rows="4" maxlength="2000" required></textarea>
+              <p id="owner-support-reply-error" class="form-error" role="alert" hidden></p>
+              <p id="owner-support-reply-status" class="form-status" role="status" aria-live="polite" hidden></p>
+              <div class="request-actions">
+                <button id="owner-support-send-reply" class="button button--primary" type="submit">Send reply</button>
+                <button id="owner-support-resolve" class="button button--quiet" type="button">Resolve conversation</button>
+              </div>
+            </form>
+            <button id="owner-support-dialog-close" class="button button--quiet" type="button">Close</button>
+          </div>
+        </dialog>
       </main>
 
       <footer class="site-footer">
         <div class="site-footer__inner">
           <p>Steadlane</p>
           <p>Passenger and driver beta</p>
+          <nav class="site-footer__links" aria-label="Legal information">
+            <a href="/privacy">Privacy</a>
+            <a href="/terms">Terms</a>
+          </nav>
         </div>
       </footer>
     </div>

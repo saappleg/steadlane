@@ -26,8 +26,8 @@ android {
         applicationId = "now.steadlane.app"
         minSdk = 26
         targetSdk = 36
-        versionCode = 5
-        versionName = "0.1.0-beta.5"
+        versionCode = 6
+        versionName = "0.1.0-beta.6"
     }
 
     buildFeatures {
@@ -80,6 +80,9 @@ dependencies {
     implementation("io.ktor:ktor-client-content-negotiation:3.6.0")
     implementation("io.ktor:ktor-serialization-kotlinx-json:3.6.0")
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.11.0")
+    implementation("com.stripe:stripe-android:24.1.0")
+    implementation("androidx.exifinterface:exifinterface:1.4.2")
 
+    testImplementation("junit:junit:4.13.2")
     debugImplementation("androidx.compose.ui:ui-tooling:1.13.1")
 }

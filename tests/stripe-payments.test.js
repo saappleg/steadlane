@@ -191,26 +191,25 @@ test("cancel releases only an open manual test authorization", async (t) => {
   assert.deepEqual(methods, ["GET", "POST"]);
 });
 
-test("booking API sends selected methods and records driver-reported arrival receipts", async (t) => {
+test("booking API blocks off-app payments and weekly rides before network access", async (t) => {
   const originalWindow = globalThis.window;
   globalThis.window = { location: { origin: ORIGIN } };
   t.after(() => {
     if (originalWindow === undefined) delete globalThis.window;
     else globalThis.window = originalWindow;
   });
-  const requests = [];
-  installFetchMock(t, async (input, init = {}) => {
-    requests.push({ url: new URL(input), init });
-    return new Response(JSON.stringify({ booking: { id: BOOKING_ID, payment_method: "tap_to_pay", payment_status: "received" } }), {
-      status: 200,
-      headers: { "content-type": "application/json" },
-    });
+  let fetchCalls = 0;
+  installFetchMock(t, async () => {
+    fetchCalls += 1;
+    throw new Error("The disabled payment flow must not reach the network.");
   });
 
   const api = createBookingApi({ getAccessToken: async () => "signed-in-token" });
-  await api.createBooking({ quoteId: BOOKING_ID, idempotencyKey: PAYMENT_ATTEMPT_ID, paymentMethod: "tap_to_pay" });
-  await api.markPaymentReceived({ bookingId: BOOKING_ID });
-  await api.createRecurringBooking({
+  await assert.rejects(
+    () => api.createBooking({ quoteId: BOOKING_ID, idempotencyKey: PAYMENT_ATTEMPT_ID, paymentMethod: "tap_to_pay" }),
+    /in-app card checkout/,
+  );
+  await assert.rejects(() => api.createRecurringBooking({
     quoteId: BOOKING_ID,
     idempotencyKey: PAYMENT_ATTEMPT_ID,
     weekdays: [1],
@@ -218,21 +217,6 @@ test("booking API sends selected methods and records driver-reported arrival rec
     endDate: "2027-01-25",
     pickupTime: "09:00",
     paymentMethod: "venmo",
-  });
-
-  assert.deepEqual(JSON.parse(requests[0].init.body), {
-    quoteId: BOOKING_ID,
-    idempotencyKey: PAYMENT_ATTEMPT_ID,
-    paymentMethod: "tap_to_pay",
-  });
-  assert.equal(requests[1].url.pathname, "/api/bookings/" + BOOKING_ID + "/payment-received");
-  assert.deepEqual(JSON.parse(requests[2].init.body), {
-    quoteId: BOOKING_ID,
-    idempotencyKey: PAYMENT_ATTEMPT_ID,
-    weekdays: [1],
-    startDate: "2027-01-04",
-    endDate: "2027-01-25",
-    pickupTime: "09:00",
-    paymentMethod: "venmo",
-  });
+  }), /Weekly ride requests are unavailable/);
+  assert.equal(fetchCalls, 0);
 });

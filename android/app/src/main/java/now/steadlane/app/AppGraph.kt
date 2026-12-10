@@ -48,7 +48,7 @@ class AppGraph private constructor(
                     }
                 }
                 supabase.auth.awaitInitialization()
-                AppGraph(config, SteadlaneApi(client, supabase), supabase, client)
+                AppGraph(config, SteadlaneApi(client, supabase, config.supabaseUrl), supabase, client)
             } catch (error: Throwable) {
                 client.close()
                 throw error

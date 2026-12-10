@@ -12,6 +12,12 @@ data class WorkerConfig(
     val driverTrackingEnabled: Boolean = false,
     val driverEarningsEnabled: Boolean = false,
     val supportTicketsEnabled: Boolean = false,
+    val driverProfilesEnabled: Boolean = false,
+    val driverRouteEstimatesEnabled: Boolean = false,
+    val driverFeedbackEnabled: Boolean = false,
+    val driverTipsEnabled: Boolean = false,
+    val weeklyBookingsEnabled: Boolean = false,
+    val supportAssistantEnabled: Boolean = false,
 )
 
 data class Profile(
@@ -84,6 +90,16 @@ data class Booking(
     val dispatchStatus: String? = null,
     val dispatchMessage: String? = null,
     val cancellationReason: String? = null,
+    val distanceMiles: Double? = null,
+    val durationMinutes: Double? = null,
+    val hasRated: Boolean = false,
+    val myRatingStars: Int? = null,
+)
+
+data class DriverVehicle(
+    val make: String,
+    val model: String,
+    val color: String,
 )
 
 data class CustomerDriver(
@@ -92,11 +108,123 @@ data class CustomerDriver(
     val available: Boolean?,
     val isFavorite: Boolean,
     val favoritePosition: Int?,
+    val hometown: String,
+    val languages: List<String>,
+    val vehicle: DriverVehicle,
+    val drivingStory: String,
+    val averageRating: Double,
+    val ratingCount: Int,
+    val hasPhoto: Boolean,
 )
 
 data class DriverDirectoryProfile(
     val visible: Boolean,
     val displayName: String,
+    val hometown: String,
+    val languages: List<String>,
+    val vehicle: DriverVehicle,
+    val drivingStory: String,
+    val licensePlate: String,
+    val photoAvailable: Boolean,
+    val photoUrl: String? = null,
+)
+
+data class DriverPhotoUpload(
+    val photoId: String,
+    val url: String,
+    val contentType: String,
+    val headers: Map<String, String>,
+    val expiresAt: String,
+)
+
+data class DriverRouteEstimate(
+    val distanceMeters: Double,
+    val durationSeconds: Long,
+    val geometry: RouteGeometry?,
+)
+
+data class DriverFeedback(
+    val bookingId: String,
+    val stars: Int,
+    val comment: String?,
+    val createdAt: String,
+    val pickupLabel: String?,
+    val destinationLabel: String?,
+)
+
+data class DriverFeedbackSummary(
+    val feedback: List<DriverFeedback>,
+    val nextCursor: String?,
+)
+
+data class RideRating(
+    val stars: Int,
+    val comment: String?,
+    val createdAt: String,
+)
+
+data class RideTip(
+    val id: String?,
+    val status: String,
+    val amountCents: Int?,
+    val currency: String,
+)
+
+data class PaymentIntentDetails(
+    val paymentIntentId: String,
+    val clientSecret: String,
+    val publishableKey: String,
+    val amountCents: Int,
+    val currency: String,
+    val testMode: Boolean,
+    val tipId: String? = null,
+)
+
+data class SupportAssistantReply(
+    val conversationId: String,
+    val reply: String,
+    val escalated: Boolean,
+    val ticketId: String?,
+    val emergency: Boolean,
+    val alertDeliveryStatus: String,
+)
+
+data class SupportConversationMessage(
+    val id: String,
+    val sender: String,
+    val message: String,
+    val createdAt: String,
+)
+
+data class SupportConversation(
+    val id: String,
+    val status: String,
+    val bookingId: String?,
+    val updatedAt: String,
+    val escalated: Boolean,
+    val messages: List<SupportConversationMessage>,
+)
+
+data class AdminSupportConversationSummary(
+    val id: String,
+    val status: String,
+    val bookingId: String?,
+    val fullName: String?,
+    val email: String?,
+    val createdAt: String,
+    val updatedAt: String,
+    val lastActivityAt: String,
+)
+
+data class AdminTipReconciliation(
+    val bookingId: String,
+    val paymentAttemptId: String,
+    val paymentIntentId: String?,
+    val transferId: String?,
+    val amountCents: Long,
+    val status: String,
+    val lastError: String?,
+    val updatedAt: String,
 )
 
 data class AdminAccount(
@@ -116,6 +244,51 @@ data class AdminAccountCursor(
 data class AdminAccountsPage(
     val accounts: List<AdminAccount>,
     val nextCursor: AdminAccountCursor?,
+)
+
+data class DriverAccessApplicationEvent(
+    val status: String,
+    val submissionNumber: Int,
+    val createdAt: String,
+    val checksAttested: Boolean,
+    val attestedAt: String?,
+)
+
+data class MyDriverAccessApplication(
+    val id: String,
+    val status: String,
+    val submittedAt: String,
+    val reviewedAt: String?,
+    val submissionCount: Int,
+    val checksAttested: Boolean,
+    val attestedAt: String?,
+    val history: List<DriverAccessApplicationEvent>,
+    val historyHasMore: Boolean,
+)
+
+data class DriverAccessApplicationCursor(
+    val submittedAt: String,
+    val id: String,
+)
+
+data class AdminDriverAccessApplication(
+    val id: String,
+    val accountId: String,
+    val email: String?,
+    val fullName: String?,
+    val status: String,
+    val submittedAt: String,
+    val reviewedAt: String?,
+    val emailConfirmedAt: String?,
+    val createdAt: String,
+    val checksAttested: Boolean,
+    val attestedAt: String?,
+    val attestedBy: String?,
+)
+
+data class AdminDriverAccessApplicationsPage(
+    val applications: List<AdminDriverAccessApplication>,
+    val nextCursor: DriverAccessApplicationCursor?,
 )
 
 data class RateSchedule(
@@ -183,6 +356,25 @@ data class EarningsRow(
 data class DriverEarnings(
     val summary: EarningsSummary,
     val activity: List<EarningsRow>,
+    val transferredTips: TransferredTipEarnings? = null,
+)
+
+data class TransferredTipEarnings(
+    val summary: TransferredTipSummary,
+    val activity: List<TransferredTipRow>,
+)
+
+data class TransferredTipSummary(
+    val currency: String,
+    val tipCount: Int,
+    val transferredTipCents: Long,
+)
+
+data class TransferredTipRow(
+    val bookingId: String,
+    val amountCents: Long,
+    val currency: String,
+    val transferredAt: String,
 )
 
 data class SupportTicket(

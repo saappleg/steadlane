@@ -1,18 +1,19 @@
-const CACHE_NAME = "steadlane-shell-v8";
+const CACHE_NAME = "steadlane-shell-v13";
 const APP_SHELL = [
   "/",
   "/index.html",
-  "/src/styles.css?v=13",
-  "/src/app.js?v=13",
+  "/privacy",
+  "/terms",
+  "/src/styles.css?v=17",
+  "/src/app.js?v=16",
   "/src/auth.js",
-  "/src/booking-api.js?v=12",
+  "/src/booking-api.js?v=14",
   "/src/map.js",
   "/src/pricing.js",
   "/manifest.webmanifest",
   "/assets/steadlane-icon.svg",
 ];
 const SHELL_PATHS = new Set(APP_SHELL.map((path) => new URL(path, self.location.origin).pathname));
-
 self.addEventListener("install", (event) => {
   event.waitUntil(
     caches.open(CACHE_NAME)
@@ -41,7 +42,9 @@ self.addEventListener("fetch", (event) => {
 
   const url = new URL(request.url);
   if (url.pathname === "/api" || url.pathname.startsWith("/api/")) return;
-  if (url.origin !== self.location.origin || !SHELL_PATHS.has(url.pathname)) return;
+  if (url.origin !== self.location.origin) return;
+
+  if (!SHELL_PATHS.has(url.pathname)) return;
 
   if (request.mode === "navigate") {
     event.respondWith((async () => {

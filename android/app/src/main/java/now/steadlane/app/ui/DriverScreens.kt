@@ -8,6 +8,9 @@ import android.app.TimePickerDialog
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Matrix
 import android.location.Location
 import android.location.LocationListener
 import android.location.LocationManager
@@ -27,6 +30,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.Divider
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -38,6 +42,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -47,16 +52,21 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
+import androidx.exifinterface.media.ExifInterface
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import java.time.LocalTime
 import java.time.Instant
 import java.util.Locale
+import java.io.ByteArrayOutputStream
+import java.io.ByteArrayInputStream
+import java.io.InputStream
 import kotlin.coroutines.resume
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
@@ -71,13 +81,20 @@ import now.steadlane.app.data.AvailabilityWindow
 import now.steadlane.app.data.Booking
 import now.steadlane.app.data.DriverDirectoryProfile
 import now.steadlane.app.data.DriverEarnings
+import now.steadlane.app.data.DriverRouteEstimate
+import now.steadlane.app.data.MapLocation
+import now.steadlane.app.data.PlaceSuggestion
 import now.steadlane.app.data.RateSchedule
+import now.steadlane.app.location.DriverReservationMonitorService
+import now.steadlane.app.location.DriverReservationPreferences
 import now.steadlane.app.R
 import now.steadlane.app.ui.components.EmptyMessage
 import now.steadlane.app.ui.components.ErrorMessage
 import now.steadlane.app.ui.components.FeatureClosed
 import now.steadlane.app.ui.components.LoadingMessage
 import now.steadlane.app.ui.components.RoutePreview
+import now.steadlane.app.ui.components.RideMetricWell
+import now.steadlane.app.ui.components.AddressLookup
 import now.steadlane.app.ui.components.ScreenContent
 import now.steadlane.app.ui.components.ScreenHeading
 import now.steadlane.app.ui.components.SolidPanel
@@ -91,18 +108,12 @@ private data class EditableWindow(
 )
 
 @Composable
-internal fun DriverQueueScreen(graph: AppGraph, onOpenRide: (String) -> Unit) {
-    if (!graph.config.bookingRequestsEnabled) {
-        ScreenContent(modifier = Modifier.verticalScroll(rememberScrollState())) {
-            ScreenHeading("Driver", "Ride requests", "Review available offers and pickup details.")
-            FeatureClosed(
-                title = "Ride requests are closed",
-                detail = "Offers will appear here after the booking launch checks are complete.",
-            )
-        }
-        return
-    }
-
+internal fun DriverQueueScreen(
+    graph: AppGraph,
+    profileId: String,
+    onOpenRide: (String) -> Unit,
+    onOpenDriverProfile: () -> Unit = {},
+) {
     val backdropBlurEnabled = rememberBackdropBlurEnabled()
     var bookings by remember { mutableStateOf<List<Booking>?>(null) }
     var loading by remember { mutableStateOf(true) }
@@ -113,9 +124,13 @@ internal fun DriverQueueScreen(graph: AppGraph, onOpenRide: (String) -> Unit) {
     var location by remember { mutableStateOf<Location?>(null) }
     var locationBusy by remember { mutableStateOf(false) }
     var locationError by remember { mutableStateOf<String?>(null) }
+    val routeEstimates = remember { mutableStateMapOf<String, DriverRouteEstimate>() }
+    val routeEstimateErrors = remember { mutableStateMapOf<String, String>() }
+    val routeEstimateBusy = remember { mutableStateMapOf<String, Boolean>() }
     val offersToReview = remember { mutableStateListOf<Booking>() }
     val seenOfferIds = remember { mutableSetOf<String>() }
     var completedInitialLoad by remember { mutableStateOf(false) }
+    var lastAutoEstimateLocationTime by remember(profileId) { mutableStateOf(0L) }
     val lifecycleOwner = LocalLifecycleOwner.current
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -216,13 +231,59 @@ internal fun DriverQueueScreen(graph: AppGraph, onOpenRide: (String) -> Unit) {
         if (location?.time == fix.time) locationError = "This location fix expired. Refresh it before using pickup distances."
     }
 
+    val pendingRouteOffers = bookings.orEmpty()
+        .filter { it.isOwnRequest == false && it.status in setOf("pending", "requested") }
+        .sortedBy { it.id }
+    LaunchedEffect(location?.time, pendingRouteOffers.map { it.id }, graph.config.driverRouteEstimatesEnabled, graph.config.bookingRequestsEnabled) {
+        val fix = location ?: return@LaunchedEffect
+        if (!graph.config.bookingRequestsEnabled || !graph.config.driverRouteEstimatesEnabled || !hasFreshQueueLocation(fix) ||
+            ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED
+        ) return@LaunchedEffect
+
+        val locationChanged = lastAutoEstimateLocationTime != fix.time
+        for (offer in pendingRouteOffers) {
+            if (!locationChanged && (routeEstimates.containsKey(offer.id) || routeEstimateErrors.containsKey(offer.id))) continue
+            if (routeEstimateBusy[offer.id] == true) continue
+            routeEstimateBusy[offer.id] = true
+            routeEstimateErrors.remove(offer.id)
+            try {
+                val estimate = graph.api.getDriverRouteEstimate(
+                    offer.id,
+                    MapLocation(fix.latitude, fix.longitude),
+                )
+                routeEstimates[offer.id] = estimate
+                DriverOfferNotifications.post(context, offer, estimate, onlyAlertOnce = true)
+            } catch (cause: CancellationException) {
+                throw cause
+            } catch (cause: Exception) {
+                routeEstimateErrors[offer.id] = cause.message ?: "The road estimate is unavailable. Open the request to try again."
+            } finally {
+                routeEstimateBusy[offer.id] = false
+            }
+        }
+        lastAutoEstimateLocationTime = fix.time
+    }
+
     ScreenContent(modifier = Modifier.verticalScroll(rememberScrollState())) {
-        ScreenHeading("Driver", "Ride requests", "Review offers, pickup distance, and your next rides.")
+        ScreenHeading("Driver", "Your next ride", "Review offers, passenger route details, and upcoming reservations.")
+        if (graph.config.driverProfilesEnabled) {
+            TextButton(onClick = onOpenDriverProfile, modifier = Modifier.height(48.dp)) {
+                Text("Edit driver profile")
+            }
+        }
+        if (!graph.config.bookingRequestsEnabled) {
+            FeatureClosed(
+                title = "Ride requests are closed",
+                detail = "Offers will appear here after the booking launch checks are complete.",
+            )
+        }
+        DriverReservationPanel(graph, profileId, bookings.orEmpty(), location)
+        if (graph.config.bookingRequestsEnabled) {
         TextButton(onClick = ::refresh, enabled = !refreshInProgress, modifier = Modifier.height(48.dp)) {
             Text(if (refreshInProgress) "Refreshing queue…" else "Refresh queue")
         }
         Text(
-            "Queue refreshes while this screen is open. Pickup distance is calculated on this device and is never sent to Steadlane.",
+            "Queue refreshes while this screen is open. Straight-line distance stays on this device. With precise location allowed and road estimates open, new offers use one fresh location to calculate the road distance and ETA; Steadlane and Geoapify do not save that point.",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -295,7 +356,36 @@ internal fun DriverQueueScreen(graph: AppGraph, onOpenRide: (String) -> Unit) {
                 booking = booking,
                 directDistanceMeters = location?.let { directDistanceMeters(it, booking) },
                 hasLocationFix = location != null,
+                routeEstimate = routeEstimates[booking.id],
+                routeEstimateLoading = routeEstimateBusy[booking.id] == true,
+                routeEstimateError = routeEstimateErrors[booking.id],
+                routeEstimateEnabled = graph.config.driverRouteEstimatesEnabled,
                 working = workingId == booking.id,
+                onEstimateRoute = {
+                    val fix = location
+                    if (fix == null || !hasFreshQueueLocation(fix)) {
+                        routeEstimateErrors[booking.id] = "Check pickup distances first for a fresh location fix. With road estimates open, new offers use that fix for a temporary approach route."
+                    } else if (ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
+                        routeEstimateErrors[booking.id] = "Precise location permission is required before requesting a road route. The straight-line estimate still works on this device."
+                    } else if (!graph.config.driverRouteEstimatesEnabled) {
+                        routeEstimateErrors[booking.id] = "Road estimates are unavailable while their launch gate is closed."
+                    } else {
+                        routeEstimateBusy[booking.id] = true
+                        routeEstimateErrors.remove(booking.id)
+                        scope.launch {
+                            try {
+                                routeEstimates[booking.id] = graph.api.getDriverRouteEstimate(
+                                    booking.id,
+                                    MapLocation(fix.latitude, fix.longitude),
+                                )
+                            } catch (cause: Exception) {
+                                routeEstimateErrors[booking.id] = cause.message ?: "The road estimate is unavailable."
+                            } finally {
+                                routeEstimateBusy[booking.id] = false
+                            }
+                        }
+                    }
+                },
                 onAction = { decision ->
                     if (!graph.config.bookingRequestsEnabled) return@DriverQueueRow
                     if (decision == "accept" && booking.paymentMethod == "card" && !graph.config.stripePaymentsEnabled) return@DriverQueueRow
@@ -314,9 +404,24 @@ internal fun DriverQueueScreen(graph: AppGraph, onOpenRide: (String) -> Unit) {
                 onOpen = { onOpenRide(booking.id) },
             )
         }
+        }
     }
 
-    offersToReview.firstOrNull()?.let { offer ->
+    offersToReview.firstOrNull()?.takeIf { graph.config.bookingRequestsEnabled }?.let { offer ->
+        val pickupRoute = routeEstimates[offer.id]
+        val pickupRouteValue = pickupRoute?.let { formatDistance(it.distanceMeters) }
+            ?: when {
+                routeEstimateBusy[offer.id] == true -> "Calculating…"
+                !graph.config.driverRouteEstimatesEnabled -> "Unavailable"
+                routeEstimateErrors[offer.id] != null -> "Unavailable"
+                else -> "Not estimated"
+            }
+        val pickupRouteDetail = pickupRoute?.let { formatEta(it.durationSeconds) }
+            ?: routeEstimateErrors[offer.id]
+            ?: location?.let { fix ->
+                directDistanceMeters(fix, offer)?.let { "${formatDistance(it.toDouble())} straight-line on device" }
+            }
+            ?: if (routeEstimateBusy[offer.id] == true) "Waiting for road route" else "Road route unavailable"
         AlertDialog(
             onDismissRequest = { offersToReview.removeAt(0) },
             containerColor = MaterialTheme.colorScheme.surface.copy(
@@ -324,14 +429,63 @@ internal fun DriverQueueScreen(graph: AppGraph, onOpenRide: (String) -> Unit) {
             ),
             title = { Text("New ride request") },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
                     ApplyDialogBackdropBlur(backdropBlurEnabled)
-                    Text("${offer.pickupLabel} → ${offer.destinationLabel}", style = MaterialTheme.typography.titleMedium)
-                    Text(formatRideTime(offer.pickupAt), style = MaterialTheme.typography.bodyMedium)
-                    location?.let { fix ->
-                        directDistanceMeters(fix, offer)?.let { distance ->
-                            Text("${formatDistance(distance.toDouble())} · straight-line", style = MaterialTheme.typography.bodyMedium)
-                        }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        RideMetricWell(
+                            label = "Gross fare",
+                            value = offer.fareTotalCents?.let { formatMoneyCents(it, offer.currency) } ?: "Unavailable",
+                            modifier = Modifier.weight(1f),
+                        )
+                        RideMetricWell(
+                            label = "Road to pickup",
+                            value = pickupRouteValue,
+                            supportingText = pickupRouteDetail,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        RideMetricWell(
+                            label = "Passenger trip",
+                            value = offer.distanceMiles?.let { "%.1f mi".format(Locale.US, it) } ?: "Unavailable",
+                            supportingText = offer.durationMinutes?.let { "${it.toInt()} min" } ?: "Time unavailable",
+                            modifier = Modifier.weight(1f),
+                        )
+                        RideMetricWell(
+                            label = "Pickup time",
+                            value = formatRideTime(offer.pickupAt),
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                    pickupRoute?.geometry?.let { geometry ->
+                        Text("Road to pickup", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        RoutePreview(
+                            geometry = geometry,
+                            mapDescription = "Road route from the driver's current location to ${offer.pickupLabel}",
+                            heightDp = 112,
+                        )
+                    }
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text("Pickup", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(offer.pickupLabel, style = MaterialTheme.typography.bodyMedium)
+                        Text("Drop-off", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(offer.destinationLabel, style = MaterialTheme.typography.bodyMedium)
+                        Text(formatRideTime(offer.pickupAt), style = MaterialTheme.typography.bodyMedium)
+                    }
+                    if (pickupRoute == null) {
+                        Text(
+                            when {
+                                !graph.config.driverRouteEstimatesEnabled -> "Road distance and ETA are closed."
+                                routeEstimateBusy[offer.id] == true -> "Calculating road distance and ETA…"
+                                routeEstimateErrors[offer.id] != null -> routeEstimateErrors[offer.id].orEmpty()
+                                else -> "Road distance and ETA are not available yet."
+                            },
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
                     }
                     Text("Open the request to review its details and respond.", style = MaterialTheme.typography.bodyMedium)
                 }
@@ -348,88 +502,389 @@ internal fun DriverQueueScreen(graph: AppGraph, onOpenRide: (String) -> Unit) {
 }
 
 @Composable
+private fun DriverReservationPanel(
+    graph: AppGraph,
+    profileId: String,
+    bookings: List<Booking>,
+    currentLocation: Location?,
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var homeBase by remember(profileId) { mutableStateOf(DriverReservationPreferences.loadHomeBase(context, profileId)) }
+    var monitorActive by remember(profileId) { mutableStateOf(DriverReservationMonitorService.isMonitoring(context, profileId)) }
+    var arrivalBufferMinutes by remember(profileId) {
+        mutableStateOf(DriverReservationPreferences.arrivalBufferMinutes(context, profileId))
+    }
+    var busy by remember(profileId) { mutableStateOf(false) }
+    var message by remember(profileId) { mutableStateOf<String?>(null) }
+    var error by remember(profileId) { mutableStateOf<String?>(null) }
+    val estimates = remember(profileId) { mutableStateMapOf<String, DriverRouteEstimate>() }
+    val estimateErrors = remember(profileId) { mutableStateMapOf<String, String>() }
+    val estimateBusy = remember(profileId) { mutableStateMapOf<String, Boolean>() }
+
+    fun startWithLocation() {
+        if (!graph.config.driverRouteEstimatesEnabled) {
+            error = "Reservation monitoring stays unavailable while road estimates are closed."
+            return
+        }
+        scope.launch {
+            busy = true
+            error = null
+            try {
+                val fix = requestQueueLocation(context) ?: currentLocation?.takeIf(::hasFreshQueueLocation)
+                    ?: throw IllegalStateException("A fresh precise location could not be read. Turn on device location and try again.")
+                if (ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
+                    throw IllegalStateException("Precise location is required for reservation arrival estimates.")
+                }
+                DriverReservationMonitorService.start(context, fix, profileId)
+                monitorActive = true
+                message = "Reservation monitoring is on. Stop it from this screen or the persistent notification."
+            } catch (cause: Exception) {
+                error = cause.message ?: "Reservation monitoring could not start."
+            } finally {
+                busy = false
+            }
+        }
+    }
+
+    val monitorPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions(),
+    ) { results ->
+        val fineGranted = results[Manifest.permission.ACCESS_FINE_LOCATION] == true ||
+            ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        val notificationsGranted = Build.VERSION.SDK_INT < 33 ||
+            results[Manifest.permission.POST_NOTIFICATIONS] == true ||
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+        if (fineGranted && notificationsGranted) startWithLocation()
+        else error = "Precise location and notifications are required for reservation monitoring. No monitoring was started."
+    }
+
+    LaunchedEffect(context, profileId) {
+        while (true) {
+            monitorActive = DriverReservationMonitorService.isMonitoring(context, profileId)
+            delay(3_000)
+        }
+    }
+
+    val reservations = bookings.asSequence()
+        .filter { it.isOwnRequest == false && it.status in setOf("assigned", "driver_en_route", "arrived") }
+        .mapNotNull { booking ->
+            val pickupAt = booking.pickupAt?.let { runCatching { Instant.parse(it) }.getOrNull() } ?: return@mapNotNull null
+            if (!pickupAt.isAfter(Instant.now())) return@mapNotNull null
+            booking to pickupAt
+        }
+        .sortedBy { it.second }
+        .take(10)
+        .toList()
+
+    LaunchedEffect(
+        homeBase?.latitude,
+        homeBase?.longitude,
+        reservations.map { it.first.id to it.second.epochSecond },
+        graph.config.driverRouteEstimatesEnabled,
+    ) {
+        val base = homeBase ?: return@LaunchedEffect
+        if (!graph.config.driverRouteEstimatesEnabled) return@LaunchedEffect
+        for ((booking, _) in reservations) {
+            if (estimates.containsKey(booking.id) || estimateBusy[booking.id] == true) continue
+            estimateBusy[booking.id] = true
+            estimateErrors.remove(booking.id)
+            try {
+                estimates[booking.id] = graph.api.getDriverRouteEstimate(
+                    booking.id,
+                    MapLocation(base.latitude, base.longitude),
+                )
+            } catch (cause: CancellationException) {
+                throw cause
+            } catch (cause: Exception) {
+                estimateErrors[booking.id] = cause.message ?: "The route from home could not be estimated."
+            } finally {
+                estimateBusy.remove(booking.id)
+            }
+        }
+    }
+
+    SolidPanel {
+        Text("Reservation planner", style = MaterialTheme.typography.titleLarge)
+        Text(
+            "Set a home base on this phone, compare the road to your next pickup, and optionally monitor your route while you are away.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        homeBase?.let { base ->
+            Text("Saved home base", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(base.label, style = MaterialTheme.typography.bodyLarge)
+            TextButton(
+                onClick = {
+                    DriverReservationPreferences.clearHomeBase(context, profileId)
+                    homeBase = null
+                    estimates.clear()
+                    estimateErrors.clear()
+                    message = "Home base removed from this phone."
+                },
+                modifier = Modifier.height(44.dp),
+            ) { Text("Remove home base") }
+        }
+        AddressLookup(
+            label = "Home base",
+            onSearch = graph.api::searchAddresses,
+            onSelectionChanged = { place ->
+                if (place != null) {
+                    if (homeBase?.latitude != place.latitude || homeBase?.longitude != place.longitude) {
+                        estimates.clear()
+                        estimateErrors.clear()
+                    }
+                    runCatching { DriverReservationPreferences.saveHomeBase(context, profileId, place) }
+                        .onSuccess { savedBase ->
+                            homeBase = savedBase
+                            message = "Home base encrypted on this phone. It is not uploaded with your driver profile."
+                            error = null
+                        }
+                        .onFailure { cause ->
+                            message = null
+                            error = cause.message ?: "Home base could not be saved securely on this phone."
+                        }
+                }
+            },
+        )
+        Text(
+            "Address search sends the search text to Steadlane to find a match. The selected home location stays on this phone. For assigned reservations, its coordinates go once to Steadlane and Geoapify to calculate the road route; that route request does not save them.",
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        if (!graph.config.driverRouteEstimatesEnabled) {
+            FeatureClosed("Road estimates are closed", "Home-base and reservation road estimates stay unavailable until the route-estimate gate passes.")
+        }
+        Text("Upcoming reservations", style = MaterialTheme.typography.titleMedium)
+        if (reservations.isEmpty()) {
+            EmptyMessage("No upcoming assigned reservations", "Accepted reservations will appear here with their pickup time and route details.")
+        } else {
+            reservations.forEachIndexed { index, (booking, pickupAt) ->
+                Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                    Text(formatRideTime(pickupAt.toString()), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                    Text(booking.pickupLabel, style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        "Passenger route · ${booking.distanceMiles?.let { "%.1f mi".format(Locale.US, it) } ?: "distance unavailable"} · ${booking.durationMinutes?.let { "${it.toInt()} min" } ?: "time unavailable"}",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        Column {
+                            Text("Home to pickup", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(estimates[booking.id]?.let { "${formatDistance(it.distanceMeters)} · ${formatEta(it.durationSeconds)}" } ?: "Not estimated", style = MaterialTheme.typography.titleMedium)
+                        }
+                        OutlinedButton(
+                            enabled = !busy && estimateBusy[booking.id] != true && graph.config.driverRouteEstimatesEnabled && homeBase != null,
+                            onClick = {
+                                val base = homeBase ?: return@OutlinedButton
+                                estimateBusy[booking.id] = true
+                                estimateErrors.remove(booking.id)
+                                scope.launch {
+                                    try {
+                                        estimates[booking.id] = graph.api.getDriverRouteEstimate(
+                                            booking.id,
+                                            MapLocation(base.latitude, base.longitude),
+                                        )
+                                    } catch (cause: Exception) {
+                                        estimateErrors[booking.id] = cause.message ?: "The route from home could not be estimated."
+                                    } finally {
+                                        estimateBusy.remove(booking.id)
+                                    }
+                                }
+                            },
+                            modifier = Modifier.height(48.dp),
+                        ) { Text(if (estimateBusy[booking.id] == true) "Calculating…" else "Route from home") }
+                    }
+                    estimates[booking.id]?.geometry?.let { geometry ->
+                        RoutePreview(geometry, "Road from your saved home base to this reservation pickup", heightDp = 132)
+                    }
+                    estimateErrors[booking.id]?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium) }
+                }
+                if (index != reservations.lastIndex) Divider(color = MaterialTheme.colorScheme.outlineVariant)
+            }
+        }
+        Divider(color = MaterialTheme.colorScheme.outlineVariant)
+        Text("Monitor while driving elsewhere", style = MaterialTheme.typography.titleMedium)
+        Text("Arrival warning cushion", style = MaterialTheme.typography.titleMedium)
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            DriverReservationPreferences.ARRIVAL_BUFFER_OPTIONS_MINUTES.forEach { minutes ->
+                FilterChip(
+                    selected = arrivalBufferMinutes == minutes,
+                    onClick = {
+                        DriverReservationPreferences.saveArrivalBufferMinutes(context, profileId, minutes)
+                        arrivalBufferMinutes = minutes
+                    },
+                    label = { Text("$minutes min") },
+                )
+            }
+        }
+        Text(
+            "When you drive for another app, start this monitor to check assigned reservations in the next 24 hours every five minutes and after you move about 1 km. It warns when the estimated drive plus $arrivalBufferMinutes minutes reaches the pickup time. Steadlane cannot tell whether you are driving for Uber or another app. Traffic can change; keep using your navigation app.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        if (!graph.config.driverRouteEstimatesEnabled) {
+            Text("Monitoring is unavailable until road estimates are enabled.", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        } else if (monitorActive || DriverReservationMonitorService.isMonitoring(context, profileId)) {
+            OutlinedButton(
+                onClick = {
+                    DriverReservationMonitorService.stop(context, profileId)
+                    monitorActive = false
+                    message = "Reservation monitoring stopped."
+                },
+                modifier = Modifier.fillMaxWidth().height(48.dp),
+            ) { Text("Stop reservation monitoring") }
+        } else {
+            Button(
+                onClick = {
+                    val required = buildList {
+                        add(Manifest.permission.ACCESS_FINE_LOCATION)
+                        if (Build.VERSION.SDK_INT >= 33) add(Manifest.permission.POST_NOTIFICATIONS)
+                    }
+                    val missing = required.filter { ContextCompat.checkSelfPermission(context, it) != PackageManager.PERMISSION_GRANTED }
+                    if (missing.isEmpty()) startWithLocation() else monitorPermissionLauncher.launch(missing.toTypedArray())
+                },
+                enabled = !busy,
+                modifier = Modifier.fillMaxWidth().height(52.dp),
+            ) { Text(if (busy) "Starting monitor…" else "Start monitoring while driving elsewhere") }
+        }
+        message?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary) }
+        error?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error) }
+        Text("A persistent Android notification stays visible while monitoring is on. Location runs in the foreground and may use extra battery. Stop it at any time. Monitoring stops if you sign out or lose driver access. Location is not written to passenger ride tracking.", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
+@Composable
 private fun DriverQueueRow(
     graph: AppGraph,
     booking: Booking,
     directDistanceMeters: Float?,
     hasLocationFix: Boolean,
+    routeEstimate: DriverRouteEstimate?,
+    routeEstimateLoading: Boolean,
+    routeEstimateError: String?,
+    routeEstimateEnabled: Boolean,
     working: Boolean,
+    onEstimateRoute: () -> Unit,
     onAction: (String) -> Unit,
     onOpen: () -> Unit,
 ) {
     val pending = booking.status == "pending" || booking.status == "requested"
     val cardAcceptanceClosed = booking.paymentMethod == "card" && !graph.config.stripePaymentsEnabled
+    var detailsExpanded by remember(booking.id) { mutableStateOf(false) }
     SolidPanel {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text("Gross fare", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Text(
-                    booking.fareTotalCents?.let { formatMoneyCents(it, booking.currency) } ?: "Fare unavailable",
-                    style = MaterialTheme.typography.displaySmall,
-                    color = if (booking.fareTotalCents == null) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.primary,
-                )
-            }
-            Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text("To pickup", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Text(
-                    directDistanceMeters?.let { formatDistance(it.toDouble()) } ?: "—",
-                    style = MaterialTheme.typography.titleLarge,
-                )
-            }
-        }
         booking.routeGeometry?.let { geometry ->
             RoutePreview(
                 geometry = geometry,
                 mapDescription = "Route preview from ${booking.pickupLabel.take(100)} to ${booking.destinationLabel.take(100)}",
-                heightDp = 124,
+                heightDp = 152,
             )
         } ?: Text(
             "Route preview unavailable for this request.",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
+
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            RideMetricWell(
+                label = "Gross fare",
+                value = booking.fareTotalCents?.let { formatMoneyCents(it, booking.currency) } ?: "Unavailable",
+                modifier = Modifier.weight(1f),
+            )
+            RideMetricWell(
+                label = "Road to pickup",
+                value = routeEstimate?.let { formatDistance(it.distanceMeters) }
+                    ?: if (routeEstimateLoading) "Calculating…" else "Not estimated",
+                supportingText = routeEstimate?.let { formatEta(it.durationSeconds) }
+                    ?: routeEstimateError?.takeIf(String::isNotBlank)
+                    ?: "Road miles and ETA",
+                modifier = Modifier.weight(1f),
+            )
+        }
         if (directDistanceMeters != null) {
-            Text("Straight-line distance · not road distance or ETA", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text("${formatDistance(directDistanceMeters.toDouble())} straight-line to pickup · calculated on this device", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         } else if (booking.routeGeometry == null) {
-            Text("Pickup distance is unavailable for this request.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text("Pickup coordinates are unavailable, so distance cannot be estimated.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         } else if (hasLocationFix) {
             Text("The location fix is too old. Refresh it to see distance.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        } else {
+            Text("Check pickup distances for an on-device estimate.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
 
-        Divider(color = MaterialTheme.colorScheme.outlineVariant)
+        if (routeEstimate?.geometry != null) {
+            RoutePreview(
+                geometry = routeEstimate.geometry,
+                mapDescription = "Road route from the driver's current location to the pickup",
+                heightDp = 132,
+            )
+        }
+        OutlinedButton(
+            onClick = onEstimateRoute,
+            enabled = !routeEstimateLoading && routeEstimateEnabled,
+            modifier = Modifier.fillMaxWidth().height(48.dp),
+        ) {
+            Text(when {
+                routeEstimateLoading -> "Calculating road route…"
+                !routeEstimateEnabled -> "Road estimate unavailable"
+                routeEstimate != null -> "Refresh road distance and ETA"
+                else -> "Get road distance and ETA"
+            })
+        }
+        if (!routeEstimateEnabled) {
+            Text("Road estimates stay off until the server launch gate is enabled.", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        routeEstimateError?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error) }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            RideMetricWell(
+                label = "Passenger trip",
+                value = booking.distanceMiles?.let { "%.1f mi".format(Locale.US, it) } ?: "Unavailable",
+                supportingText = booking.durationMinutes?.let { "${it.toInt()} min" } ?: "Time unavailable",
+                modifier = Modifier.weight(1f),
+            )
+            RideMetricWell(
+                label = "Pickup time",
+                value = formatRideTime(booking.pickupAt),
+                supportingText = "${booking.passengerCount} passenger${if (booking.passengerCount == 1) "" else "s"} · ${paymentStatusLabel(booking.paymentStatus)}",
+                modifier = Modifier.weight(1f),
+            )
+        }
+
         Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
             Text("Pickup", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Text(booking.pickupLabel, style = MaterialTheme.typography.titleMedium)
+            Text(
+                booking.pickupLabel,
+                style = MaterialTheme.typography.bodyLarge,
+                maxLines = if (detailsExpanded) Int.MAX_VALUE else 2,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
-        Divider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f))
         Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
             Text("Drop-off", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Text(booking.destinationLabel, style = MaterialTheme.typography.titleMedium)
+            Text(
+                booking.destinationLabel,
+                style = MaterialTheme.typography.bodyLarge,
+                maxLines = if (detailsExpanded) Int.MAX_VALUE else 2,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
 
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text("Pickup time", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Text(formatRideTime(booking.pickupAt), style = MaterialTheme.typography.titleMedium)
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            Text("Request status", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(statusLabel(booking.status), style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
+        }
+        TextButton(
+            onClick = { detailsExpanded = !detailsExpanded },
+            modifier = Modifier.height(48.dp),
+        ) { Text(if (detailsExpanded) "Hide request details" else "More request details") }
+        if (detailsExpanded) {
+            booking.requestedDriverName?.let { Text("Requested driver · $it", style = MaterialTheme.typography.bodyMedium) }
+            booking.driverName?.let { Text("Driver · $it", style = MaterialTheme.typography.bodyMedium) }
+            when (booking.dispatchStatus) {
+                "waiting" -> Text("Waiting for the requested driver.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                "fallback" -> Text("This request is open to other available drivers.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
-            Text(statusLabel(booking.status), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+            booking.dispatchMessage?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant) }
         }
-        Text("${booking.passengerCount} passengers · ${paymentStatusLabel(booking.paymentStatus)}", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        booking.requestedDriverName?.let { Text("Requested driver · $it", style = MaterialTheme.typography.bodyMedium) }
-        booking.driverName?.let { Text("Driver · $it", style = MaterialTheme.typography.bodyMedium) }
-        when (booking.dispatchStatus) {
-            "waiting" -> Text("Waiting for the requested driver.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            "fallback" -> Text("This request is open to other available drivers.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-        booking.dispatchMessage?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant) }
         if (cardAcceptanceClosed) {
             Text(
                 "Card capture is unavailable while the payment gate is closed.",
@@ -564,7 +1019,12 @@ private object DriverOfferNotifications {
     private const val CHANNEL_ID = "steadlane_driver_offers"
     private const val CHANNEL_NAME = "New driver requests"
 
-    fun post(context: Context, booking: Booking) {
+    fun post(
+        context: Context,
+        booking: Booking,
+        pickupRoute: DriverRouteEstimate? = null,
+        onlyAlertOnce: Boolean = false,
+    ) {
         if (Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) return
         val manager = context.getSystemService(NotificationManager::class.java)
         if (!manager.areNotificationsEnabled()) return
@@ -580,7 +1040,10 @@ private object DriverOfferNotifications {
             Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
-        val detail = "${booking.pickupLabel} → ${booking.destinationLabel} · ${formatRideTime(booking.pickupAt)}"
+        val approach = pickupRoute?.let { "Pickup ${formatDistance(it.distanceMeters)} · ${formatEta(it.durationSeconds)}" }
+        val trip = booking.distanceMiles?.let { "Trip %.1f mi".format(Locale.US, it) }
+        val fare = booking.fareTotalCents?.let { formatMoneyCents(it, booking.currency) }
+        val detail = listOfNotNull(approach, trip, fare, formatRideTime(booking.pickupAt)).joinToString(" · ")
         val notification = NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_steadlane)
             .setContentTitle("New ride request")
@@ -588,6 +1051,7 @@ private object DriverOfferNotifications {
             .setStyle(NotificationCompat.BigTextStyle().bigText("$detail. Open Steadlane to review and respond."))
             .setCategory(NotificationCompat.CATEGORY_EVENT)
             .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+            .setOnlyAlertOnce(onlyAlertOnce)
             .setAutoCancel(true)
             .setContentIntent(openApp)
             .build()
@@ -800,6 +1264,34 @@ internal fun DriverEarningsScreen(graph: AppGraph) {
                     Text("Provisional beta records", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.tertiary)
                 }
             }
+            result.transferredTips?.let { tips ->
+                SolidPanel {
+                    Text("Transferred tips", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                    Text(
+                        formatMoneyCents(tips.summary.transferredTipCents, tips.summary.currency),
+                        style = MaterialTheme.typography.headlineMedium,
+                    )
+                    Text("${tips.summary.tipCount} confirmed Stripe transfers", style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        "Sent to your connected payout account. Bank payout timing is separate.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    if (tips.activity.isEmpty()) {
+                        Text("No tips transferred yet.", style = MaterialTheme.typography.bodyMedium)
+                    } else {
+                        tips.activity.forEach { tip ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text(formatRideTime(tip.transferredAt), style = MaterialTheme.typography.bodyMedium)
+                                Text(formatMoneyCents(tip.amountCents, tip.currency), style = MaterialTheme.typography.labelLarge)
+                            }
+                        }
+                    }
+                }
+            }
             if (result.activity.isEmpty()) {
                 EmptyMessage("No completed rides yet", "Completed fare records will appear here.")
             }
@@ -822,14 +1314,49 @@ internal fun DriverEarningsScreen(graph: AppGraph) {
 
 @Composable
 internal fun DriverDirectoryEditor(graph: AppGraph) {
+    if (!graph.config.driverProfilesEnabled) {
+        FeatureClosed("Driver profiles are closed", "Profile publishing and photo upload stay unavailable until their launch gate passes.")
+        return
+    }
     var profile by remember { mutableStateOf<DriverDirectoryProfile?>(null) }
     var visible by remember { mutableStateOf(false) }
     var displayName by remember { mutableStateOf("") }
+    var hometown by remember { mutableStateOf("") }
+    var languages by remember { mutableStateOf("") }
+    var vehicleMake by remember { mutableStateOf("") }
+    var vehicleModel by remember { mutableStateOf("") }
+    var vehicleColor by remember { mutableStateOf("") }
+    var licensePlate by remember { mutableStateOf("") }
+    var drivingStory by remember { mutableStateOf("") }
     var loading by remember { mutableStateOf(true) }
     var saving by remember { mutableStateOf(false) }
+    var photoSaving by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var message by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
+    val context = LocalContext.current
+    val photoPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        photoSaving = true
+        error = null
+        scope.launch {
+            try {
+                val contentType = context.contentResolver.getType(uri)
+                    ?.lowercase()?.takeIf { it in setOf("image/jpeg", "image/png", "image/webp") }
+                    ?: throw IllegalArgumentException("Choose a JPEG, PNG, or WebP image.")
+                val bytes = context.contentResolver.openInputStream(uri)?.use { input ->
+                    readBoundedImage(input, 15 * 1024 * 1024)
+                } ?: throw IllegalArgumentException("The selected image could not be opened.")
+                val normalized = normalizeDriverPhoto(bytes)
+                profile = graph.api.uploadDriverPhoto("image/jpeg", normalized)
+                message = "Private driver photo uploaded. Passengers can see it after you are assigned to their ride."
+            } catch (cause: Exception) {
+                error = cause.message ?: "The driver photo could not be uploaded."
+            } finally {
+                photoSaving = false
+            }
+        }
+    }
 
     fun load() {
         loading = true
@@ -840,6 +1367,13 @@ internal fun DriverDirectoryEditor(graph: AppGraph) {
                 profile = saved
                 visible = saved.visible
                 displayName = saved.displayName
+                hometown = saved.hometown
+                languages = saved.languages.joinToString(", ")
+                vehicleMake = saved.vehicle.make
+                vehicleModel = saved.vehicle.model
+                vehicleColor = saved.vehicle.color
+                licensePlate = saved.licensePlate
+                drivingStory = saved.drivingStory
             } catch (cause: Exception) {
                 error = cause.message ?: "Your public driver profile could not be loaded."
             } finally {
@@ -852,7 +1386,7 @@ internal fun DriverDirectoryEditor(graph: AppGraph) {
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text("Public driver profile", style = MaterialTheme.typography.titleLarge)
         Text(
-            "Customers see your display name only when you turn on the public listing. Your email and account name are not shown in driver search.",
+            "Your listing shows your hometown, languages, vehicle, story, and average rating. Your plate and photo are shared only with the passenger after you are assigned.",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -868,6 +1402,53 @@ internal fun DriverDirectoryEditor(graph: AppGraph) {
                 singleLine = true,
                 enabled = !saving,
             )
+            OutlinedTextField(
+                value = hometown,
+                onValueChange = { hometown = it.take(100); message = null; error = null },
+                modifier = Modifier.fillMaxWidth(),
+                label = { Text("Hometown") },
+                supportingText = { Text("City or hometown only; no street address") },
+                singleLine = true,
+                enabled = !saving,
+            )
+            OutlinedTextField(
+                value = languages,
+                onValueChange = { languages = it.take(520); message = null; error = null },
+                modifier = Modifier.fillMaxWidth(),
+                label = { Text("Languages") },
+                supportingText = { Text("Separate languages with commas") },
+                singleLine = true,
+                enabled = !saving,
+            )
+            Text("Vehicle shown to assigned passengers", style = MaterialTheme.typography.titleMedium)
+            OutlinedTextField(vehicleMake, { vehicleMake = it.take(80); message = null }, Modifier.fillMaxWidth(), label = { Text("Make") }, singleLine = true, enabled = !saving)
+            OutlinedTextField(vehicleModel, { vehicleModel = it.take(80); message = null }, Modifier.fillMaxWidth(), label = { Text("Model") }, singleLine = true, enabled = !saving)
+            OutlinedTextField(vehicleColor, { vehicleColor = it.take(80); message = null }, Modifier.fillMaxWidth(), label = { Text("Color") }, singleLine = true, enabled = !saving)
+            OutlinedTextField(
+                value = licensePlate,
+                onValueChange = { licensePlate = it.filterNot(Char::isISOControl).take(16).uppercase(); message = null; error = null },
+                modifier = Modifier.fillMaxWidth(),
+                label = { Text("License plate") },
+                supportingText = { Text("Visible only after assignment to a passenger") },
+                singleLine = true,
+                enabled = !saving,
+            )
+            OutlinedTextField(
+                value = drivingStory,
+                onValueChange = { drivingStory = it.take(500); message = null; error = null },
+                modifier = Modifier.fillMaxWidth(),
+                label = { Text("Why you drive") },
+                supportingText = { Text("${drivingStory.length} / 500 · optional") },
+                minLines = 3,
+                enabled = !saving,
+            )
+            Text("Driver photo", style = MaterialTheme.typography.titleMedium)
+            Text("The photo is stored privately and is available to a passenger only after assignment.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            OutlinedButton(
+                onClick = { photoPicker.launch("image/*") },
+                enabled = !photoSaving && !saving,
+                modifier = Modifier.fillMaxWidth().height(48.dp),
+            ) { Text(if (photoSaving) "Uploading private photo…" else if (profile?.photoAvailable == true) "Replace driver photo" else "Add driver photo") }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Checkbox(
                     checked = visible,
@@ -888,10 +1469,28 @@ internal fun DriverDirectoryEditor(graph: AppGraph) {
                         message = null
                         scope.launch {
                             try {
-                                val saved = graph.api.saveDriverDirectoryProfile(visible, trimmed)
+                                val saved = graph.api.saveDriverDirectoryProfile(
+                                    DriverDirectoryProfile(
+                                        visible = visible,
+                                        displayName = trimmed,
+                                        hometown = hometown.trim(),
+                                        languages = languages.split(',').map(String::trim).filter(String::isNotEmpty),
+                                        vehicle = now.steadlane.app.data.DriverVehicle(vehicleMake, vehicleModel, vehicleColor),
+                                        drivingStory = drivingStory,
+                                        licensePlate = licensePlate,
+                                        photoAvailable = profile?.photoAvailable == true,
+                                    ),
+                                )
                                 profile = saved
                                 visible = saved.visible
                                 displayName = saved.displayName
+                                hometown = saved.hometown
+                                languages = saved.languages.joinToString(", ")
+                                vehicleMake = saved.vehicle.make
+                                vehicleModel = saved.vehicle.model
+                                vehicleColor = saved.vehicle.color
+                                licensePlate = saved.licensePlate
+                                drivingStory = saved.drivingStory
                                 message = if (saved.visible) "Your public driver listing is saved." else "Your public driver listing is off."
                             } catch (cause: Exception) {
                                 error = cause.message ?: "Your public driver profile could not be saved."
@@ -904,7 +1503,158 @@ internal fun DriverDirectoryEditor(graph: AppGraph) {
                 enabled = profile != null && !saving,
                 modifier = Modifier.fillMaxWidth().height(48.dp),
             ) { Text(if (saving) "Saving listing…" else "Save public profile") }
+            DriverFeedbackPanel(graph)
         }
+    }
+}
+
+@Composable
+private fun DriverFeedbackPanel(graph: AppGraph) {
+    if (!graph.config.driverFeedbackEnabled) {
+        FeatureClosed("Driver feedback is closed", "Ratings and private comments appear here after their launch gate passes.")
+        return
+    }
+    var feedback by remember { mutableStateOf<now.steadlane.app.data.DriverFeedbackSummary?>(null) }
+    var loading by remember { mutableStateOf(true) }
+    var loadingMore by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var retryingMore by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    fun refresh() {
+        loading = true
+        error = null
+        retryingMore = false
+        scope.launch {
+            try {
+                feedback = graph.api.getDriverFeedback()
+            } catch (cause: Exception) {
+                error = cause.message ?: "Driver feedback could not be loaded."
+            } finally {
+                loading = false
+            }
+        }
+    }
+
+    fun loadMore() {
+        val cursor = feedback?.nextCursor ?: return
+        if (loading || loadingMore) return
+        loadingMore = true
+        error = null
+        retryingMore = true
+        scope.launch {
+            try {
+                val page = graph.api.getDriverFeedback(cursor)
+                val previous = feedback?.feedback.orEmpty()
+                feedback = now.steadlane.app.data.DriverFeedbackSummary(
+                    (previous + page.feedback).distinctBy { it.bookingId },
+                    page.nextCursor,
+                )
+                retryingMore = false
+            } catch (cause: Exception) {
+                error = cause.message ?: "Older driver feedback could not be loaded."
+            } finally {
+                loadingMore = false
+            }
+        }
+    }
+    LaunchedEffect(graph.api) { refresh() }
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Divider(color = MaterialTheme.colorScheme.outlineVariant)
+        Text("Passenger feedback", style = MaterialTheme.typography.titleLarge)
+        Text("Star ratings are public. Written comments are private to you.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        TextButton(onClick = ::refresh, enabled = !loading && !loadingMore, modifier = Modifier.height(44.dp)) { Text(if (loading) "Refreshing…" else "Refresh feedback") }
+        if (loading && feedback == null) LoadingMessage("Loading driver feedback…")
+        error?.let { ErrorMessage(it) { if (retryingMore) loadMore() else refresh() } }
+        val rows = feedback?.feedback.orEmpty()
+        if (!loading && error == null && rows.isEmpty()) EmptyMessage("No ratings yet", "Completed passenger rides with a rating will appear here.")
+        rows.forEachIndexed { index, row ->
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text("${"★".repeat(row.stars)}${"☆".repeat(5 - row.stars)} · ${formatRideTime(row.createdAt)}", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
+                row.comment?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
+            }
+            if (index != rows.lastIndex) Divider(color = MaterialTheme.colorScheme.outlineVariant)
+        }
+        if (loadingMore) LoadingMessage("Loading older feedback…")
+        if (feedback?.nextCursor != null) {
+            OutlinedButton(
+                onClick = ::loadMore,
+                enabled = !loading && !loadingMore,
+                modifier = Modifier.fillMaxWidth().height(48.dp),
+            ) { Text(if (loadingMore) "Loading feedback…" else "Load more feedback") }
+        }
+    }
+}
+
+private fun readBoundedImage(input: InputStream, maxBytes: Int): ByteArray {
+    val output = ByteArrayOutputStream(minOf(maxBytes, 64 * 1024))
+    val buffer = ByteArray(8 * 1024)
+    var total = 0
+    while (true) {
+        val read = input.read(buffer)
+        if (read < 0) break
+        if (read == 0) continue
+        total += read
+        require(total <= maxBytes) { "Choose an image smaller than 15 MB." }
+        output.write(buffer, 0, read)
+    }
+    require(total > 0) { "The selected photo is empty." }
+    return output.toByteArray()
+}
+
+private fun normalizeDriverPhoto(bytes: ByteArray): ByteArray {
+    require(bytes.size in 1..(15 * 1024 * 1024)) { "Choose an image smaller than 15 MB." }
+    val orientation = runCatching {
+        ExifInterface(ByteArrayInputStream(bytes)).getAttributeInt(
+            ExifInterface.TAG_ORIENTATION,
+            ExifInterface.ORIENTATION_NORMAL,
+        )
+    }.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+    require(bounds.outWidth in 1..50_000 && bounds.outHeight in 1..50_000) { "The selected image could not be decoded." }
+    val options = BitmapFactory.Options().apply {
+        inSampleSize = 1
+        while (maxOf(bounds.outWidth / inSampleSize, bounds.outHeight / inSampleSize) > 2_000) inSampleSize *= 2
+        inPreferredConfig = Bitmap.Config.ARGB_8888
+    }
+    val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
+        ?: throw IllegalArgumentException("The selected image could not be decoded.")
+    val rotation = when (orientation) {
+        ExifInterface.ORIENTATION_ROTATE_90, ExifInterface.ORIENTATION_TRANSPOSE -> 90f
+        ExifInterface.ORIENTATION_ROTATE_180, ExifInterface.ORIENTATION_FLIP_VERTICAL -> 180f
+        ExifInterface.ORIENTATION_ROTATE_270, ExifInterface.ORIENTATION_TRANSVERSE -> 270f
+        else -> 0f
+    }
+    val mirrored = orientation in setOf(
+        ExifInterface.ORIENTATION_FLIP_HORIZONTAL,
+        ExifInterface.ORIENTATION_FLIP_VERTICAL,
+        ExifInterface.ORIENTATION_TRANSPOSE,
+        ExifInterface.ORIENTATION_TRANSVERSE,
+    )
+    val transform = Matrix().apply {
+        if (rotation != 0f) postRotate(rotation)
+        if (mirrored) postScale(-1f, 1f)
+    }
+    val oriented = if (rotation != 0f || mirrored) {
+        Bitmap.createBitmap(decoded, 0, 0, decoded.width, decoded.height, transform, true)
+    } else decoded
+    if (oriented !== decoded) decoded.recycle()
+    val maxDimension = maxOf(oriented.width, oriented.height)
+    val normalized = if (maxDimension > 1_600) {
+        val scale = 1_600f / maxDimension
+        Bitmap.createScaledBitmap(oriented, (oriented.width * scale).toInt().coerceAtLeast(1), (oriented.height * scale).toInt().coerceAtLeast(1), true)
+            .also { if (it !== oriented) oriented.recycle() }
+    } else oriented
+    try {
+        for (quality in listOf(90, 82, 74, 66, 58)) {
+            val output = ByteArrayOutputStream()
+            normalized.compress(Bitmap.CompressFormat.JPEG, quality, output)
+            val result = output.toByteArray()
+            if (result.size in 1..(2 * 1024 * 1024)) return result
+        }
+        throw IllegalArgumentException("The driver photo could not be compressed below 2 MB.")
+    } finally {
+        normalized.recycle()
     }
 }
 

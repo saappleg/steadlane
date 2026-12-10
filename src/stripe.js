@@ -1,5 +1,6 @@
 const STRIPE_API_ORIGIN = "https://api.stripe.com";
 const STRIPE_CHECKOUT_HOST = "checkout.stripe.com";
+const STRIPE_CONNECT_HOSTS = new Set(["connect.stripe.com", "account.stripe.com"]);
 const WEBHOOK_TOLERANCE_SECONDS = 300;
 const STRIPE_REQUEST_TIMEOUT_MS = 15_000;
 
@@ -69,6 +70,229 @@ async function stripeRequest(env, path, { method = "GET", body, idempotencyKey }
     throw new Error("Stripe could not complete the payment request.");
   }
   return payload;
+}
+
+function uuid(value) {
+  return typeof value === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value);
+}
+
+function validatePaymentIntent(paymentIntent, { expectedId = null, amountCents, captureMethod }) {
+  if (
+    !isPlainObject(paymentIntent) ||
+    typeof paymentIntent.id !== "string" || !/^pi_[A-Za-z0-9]+$/.test(paymentIntent.id) ||
+    (expectedId !== null && paymentIntent.id !== expectedId) ||
+    typeof paymentIntent.client_secret !== "string" ||
+    !paymentIntent.client_secret.startsWith(`${paymentIntent.id}_secret_`) ||
+    paymentIntent.livemode !== false ||
+    paymentIntent.currency !== "usd" ||
+    paymentIntent.amount !== amountCents ||
+    paymentIntent.capture_method !== captureMethod
+  ) {
+    throw new Error("Stripe returned a payment outside the expected test authorization.");
+  }
+  return paymentIntent;
+}
+
+function validateStripeTestPublishableKey(value) {
+  const key = typeof value === "string" ? value.trim() : "";
+  if (!/^pk_test_[A-Za-z0-9_]{20,}$/.test(key)) {
+    throw new Error("Stripe test publishable key is not configured.");
+  }
+  return key;
+}
+
+/** Create a card-only test-mode manual authorization for an in-app ride payment sheet. */
+export async function createStripeRidePaymentIntent(env, { paymentAttemptId, bookingId, amountCents }) {
+  if (!uuid(paymentAttemptId) || !uuid(bookingId) || !Number.isSafeInteger(amountCents) || amountCents < 1 || amountCents > 500_000) {
+    throw new Error("Ride payment details are invalid.");
+  }
+  const body = new URLSearchParams({
+    amount: String(amountCents),
+    currency: "usd",
+    "payment_method_types[0]": "card",
+    capture_method: "manual",
+    "metadata[steadlane_payment_attempt_id]": paymentAttemptId,
+    "metadata[steadlane_booking_id]": bookingId,
+    "metadata[payment_attempt_id]": paymentAttemptId,
+    "metadata[booking_id]": bookingId,
+  });
+  const paymentIntent = validatePaymentIntent(await stripeRequest(env, "/v1/payment_intents", {
+    method: "POST",
+    body,
+    idempotencyKey: `steadlane-ride-${paymentAttemptId}`,
+  }), { amountCents, captureMethod: "manual" });
+  return {
+    paymentIntentId: paymentIntent.id,
+    clientSecret: paymentIntent.client_secret,
+    amountCents,
+    currency: "usd",
+  };
+}
+
+/** Retrieve an existing test-mode manual authorization for PaymentSheet reuse. */
+export async function retrieveStripeRidePaymentIntent(env, paymentIntentId, amountCents) {
+  if (typeof paymentIntentId !== "string" || !/^pi_[A-Za-z0-9]+$/.test(paymentIntentId) || !Number.isSafeInteger(amountCents)) {
+    throw new Error("Ride payment details are invalid.");
+  }
+  const paymentIntent = await stripeRequest(env, `/v1/payment_intents/${encodeURIComponent(paymentIntentId)}`);
+  const validated = validatePaymentIntent(paymentIntent, {
+    expectedId: paymentIntentId,
+    amountCents,
+    captureMethod: "manual",
+  });
+  if (!["requires_payment_method", "requires_confirmation", "requires_action", "requires_capture"].includes(validated.status)) {
+    throw new Error("The saved ride payment is no longer available for confirmation.");
+  }
+  return {
+    paymentIntentId: validated.id,
+    clientSecret: validated.client_secret,
+    amountCents,
+    currency: "usd",
+  };
+}
+
+/** Create a card-only, test-mode, automatically captured post-ride tip intent. */
+export async function createStripeTipPaymentIntent(env, { tipId, paymentAttemptId, bookingId, amountCents }) {
+  if (!uuid(tipId) || !uuid(paymentAttemptId) || !uuid(bookingId) || !Number.isSafeInteger(amountCents) || amountCents < 50 || amountCents > 10_000) {
+    throw new Error("Tip payment details are invalid.");
+  }
+  const body = new URLSearchParams({
+    amount: String(amountCents),
+    currency: "usd",
+    "payment_method_types[0]": "card",
+    capture_method: "automatic",
+    "metadata[steadlane_tip_id]": tipId,
+    "metadata[steadlane_tip_attempt_id]": paymentAttemptId,
+    "metadata[steadlane_booking_id]": bookingId,
+  });
+  const paymentIntent = validatePaymentIntent(await stripeRequest(env, "/v1/payment_intents", {
+    method: "POST",
+    body,
+    idempotencyKey: `steadlane-tip-${paymentAttemptId}`,
+  }), { amountCents, captureMethod: "automatic" });
+  return {
+    paymentIntentId: paymentIntent.id,
+    clientSecret: paymentIntent.client_secret,
+    amountCents,
+    currency: "usd",
+  };
+}
+
+export async function retrieveStripeTipPaymentIntent(env, paymentIntentId, amountCents) {
+  if (typeof paymentIntentId !== "string" || !/^pi_[A-Za-z0-9]+$/.test(paymentIntentId) || !Number.isSafeInteger(amountCents)) {
+    throw new Error("Tip payment details are invalid.");
+  }
+  const paymentIntent = await stripeRequest(env, `/v1/payment_intents/${encodeURIComponent(paymentIntentId)}`);
+  const validated = validatePaymentIntent(paymentIntent, {
+    expectedId: paymentIntentId,
+    amountCents,
+    captureMethod: "automatic",
+  });
+  if (!["requires_payment_method", "requires_confirmation", "requires_action", "processing", "succeeded"].includes(validated.status)) {
+    throw new Error("The saved tip payment is no longer available for confirmation.");
+  }
+  return {
+    paymentIntentId: validated.id,
+    clientSecret: validated.client_secret,
+    amountCents,
+    currency: "usd",
+  };
+}
+
+/** Create a Connect transfer idempotently after Stripe confirms the tip charge. */
+export async function createStripeTipTransfer(env, { paymentAttemptId, bookingId, connectedAccountId, amountCents }) {
+  if (
+    !uuid(paymentAttemptId) || !uuid(bookingId) ||
+    typeof connectedAccountId !== "string" || !/^acct_[A-Za-z0-9]+$/.test(connectedAccountId) ||
+    !Number.isSafeInteger(amountCents) || amountCents < 50 || amountCents > 10_000
+  ) throw new Error("Tip transfer details are invalid.");
+  const body = new URLSearchParams({
+    amount: String(amountCents),
+    currency: "usd",
+    destination: connectedAccountId,
+    transfer_group: `steadlane-${bookingId}`,
+    "metadata[steadlane_tip_attempt_id]": paymentAttemptId,
+    "metadata[steadlane_booking_id]": bookingId,
+  });
+  const transfer = await stripeRequest(env, "/v1/transfers", {
+    method: "POST",
+    body,
+    idempotencyKey: `steadlane-tip-transfer-${paymentAttemptId}`,
+  });
+  if (
+    !isPlainObject(transfer) || typeof transfer.id !== "string" || !/^tr_[A-Za-z0-9]+$/.test(transfer.id) ||
+    transfer.livemode !== false || transfer.amount !== amountCents || transfer.currency !== "usd" ||
+    transfer.destination !== connectedAccountId
+  ) throw new Error("Stripe did not confirm the full test-mode driver tip transfer.");
+  return { transferId: transfer.id, amountCents, currency: "usd" };
+}
+
+export async function createStripeConnectAccount(env, { driverId, email }) {
+  if (!uuid(driverId) || typeof email !== "string" || email.length < 3 || email.length > 320) {
+    throw new Error("Driver Connect account details are invalid.");
+  }
+  const body = new URLSearchParams({
+    type: "express",
+    country: "US",
+    email,
+    business_type: "individual",
+    "capabilities[transfers][requested]": "true",
+    "metadata[steadlane_driver_id]": driverId,
+  });
+  const account = await stripeRequest(env, "/v1/accounts", {
+    method: "POST",
+    body,
+    idempotencyKey: `steadlane-connect-${driverId}`,
+  });
+  if (!isPlainObject(account) || typeof account.id !== "string" || !/^acct_[A-Za-z0-9]+$/.test(account.id) || account.livemode !== false) {
+    throw new Error("Stripe did not return a test-mode Connect account.");
+  }
+  return {
+    accountId: account.id,
+    detailsSubmitted: account.details_submitted === true,
+    payoutsEnabled: account.payouts_enabled === true,
+    transfersActive: account.capabilities?.transfers === "active",
+  };
+}
+
+export async function createStripeConnectOnboardingLink(env, { accountId, refreshUrl, returnUrl }) {
+  if (typeof accountId !== "string" || !/^acct_[A-Za-z0-9]+$/.test(accountId)) throw new Error("Stripe Connect account ID is invalid.");
+  const urls = [refreshUrl, returnUrl].map((value) => {
+    let url;
+    try { url = new URL(value); } catch { throw new Error("Stripe Connect return addresses are invalid."); }
+    if (!new Set(["https:", "http:"]).has(url.protocol) || url.username || url.password ||
+      (url.protocol === "http:" && !["localhost", "127.0.0.1"].includes(url.hostname))) {
+      throw new Error("Stripe Connect return addresses are invalid.");
+    }
+    return url.href;
+  });
+  const body = new URLSearchParams({
+    account: accountId,
+    type: "account_onboarding",
+    refresh_url: urls[0],
+    return_url: urls[1],
+  });
+  const link = await stripeRequest(env, "/v1/account_links", { method: "POST", body });
+  let url;
+  try { url = new URL(link.url); } catch { throw new Error("Stripe returned an invalid Connect onboarding URL."); }
+  if (url.protocol !== "https:" || !STRIPE_CONNECT_HOSTS.has(url.hostname) || url.username || url.password || !Number.isInteger(link.expires_at)) {
+    throw new Error("Stripe returned an invalid Connect onboarding URL.");
+  }
+  return { url: url.href, expiresAt: new Date(link.expires_at * 1000).toISOString() };
+}
+
+export async function retrieveStripeConnectAccount(env, accountId) {
+  if (typeof accountId !== "string" || !/^acct_[A-Za-z0-9]+$/.test(accountId)) throw new Error("Stripe Connect account ID is invalid.");
+  const account = await stripeRequest(env, `/v1/accounts/${encodeURIComponent(accountId)}`);
+  if (!isPlainObject(account) || account.id !== accountId || account.livemode !== false) {
+    throw new Error("Stripe returned an account outside the expected test environment.");
+  }
+  return {
+    accountId,
+    detailsSubmitted: account.details_submitted === true,
+    payoutsEnabled: account.payouts_enabled === true,
+    transfersActive: account.capabilities?.transfers === "active",
+  };
 }
 
 function validateCheckoutInput(input) {

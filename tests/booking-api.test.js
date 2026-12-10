@@ -218,6 +218,12 @@ test("booking API supports driver preferences, directory opt-in, owner rates, an
         available: true,
         isFavorite: true,
         favoritePosition: 1,
+        hometown: "Cincinnati, Ohio",
+        languages: ["English"],
+        vehicle: { make: "Honda", model: "Accord", color: "Blue" },
+        drivingStory: "Saving for nursing school.",
+        hasPhoto: true,
+        rating: { average: 4.5, count: 2 },
       }] });
     }
     if (url.pathname === "/api/customer/favorites") {
@@ -225,7 +231,11 @@ test("booking API supports driver preferences, directory opt-in, owner rates, an
       return jsonResponse({ driverIds: [DRIVER_ID] });
     }
     if (url.pathname === "/api/driver/directory-profile") {
-      return jsonResponse({ profile: { visible: true, displayName: "Driver Example" } });
+      return jsonResponse({ profile: {
+        visible: true, displayName: "Driver Example", hometown: "Cincinnati, Ohio", languages: ["English"],
+        vehicle: { make: "Honda", model: "Accord", color: "Blue" }, drivingStory: "Saving for nursing school.",
+        licensePlate: "ABC1234", photoAvailable: false,
+      } });
     }
     if (url.pathname === "/api/admin/rates") {
       return jsonResponse({ currency: "USD", provisional: true, rates: body.rates });
@@ -249,7 +259,11 @@ test("booking API supports driver preferences, directory opt-in, owner rates, an
   const favorites = await api.getCustomerFavorites();
   const savedFavorites = await api.updateCustomerFavorites({ driverIds: [DRIVER_ID] });
   const driverProfile = await api.getDriverDirectoryProfile();
-  const updatedProfile = await api.updateDriverDirectoryProfile({ visible: true, displayName: " Driver Example " });
+  const updatedProfile = await api.updateDriverDirectoryProfile({
+    visible: true, displayName: " Driver Example ", hometown: " Cincinnati, Ohio ", languages: ["English"],
+    vehicle: { make: "Honda", model: "Accord", color: "Blue" }, drivingStory: " Saving for nursing school. ",
+    licensePlate: "abc1234",
+  });
   const rates = {
     baseFare: 3.5,
     perMile: 2.1,
@@ -262,7 +276,7 @@ test("booking API supports driver preferences, directory opt-in, owner rates, an
   const booking = await api.createBooking({
     quoteId: "quote-test",
     idempotencyKey: "idem-test",
-    paymentMethod: "cash",
+    paymentMethod: "card",
     requestedDriverId: DRIVER_ID,
   });
 
@@ -273,11 +287,21 @@ test("booking API supports driver preferences, directory opt-in, owner rates, an
     available: true,
     isFavorite: true,
     favoritePosition: 1,
+    hometown: "Cincinnati, Ohio",
+    languages: ["English"],
+    vehicle: { make: "Honda", model: "Accord", color: "Blue" },
+    drivingStory: "Saving for nursing school.",
+    hasPhoto: true,
+    rating: { average: 4.5, count: 2 },
   });
   assert.deepEqual(favorites, { driverIds: [DRIVER_ID] });
   assert.deepEqual(savedFavorites, { driverIds: [DRIVER_ID] });
   assert.equal(driverProfile.profile.visible, true);
-  assert.deepEqual(updatedProfile.profile, { visible: true, displayName: "Driver Example" });
+  assert.deepEqual(updatedProfile.profile, {
+    visible: true, displayName: "Driver Example", hometown: "Cincinnati, Ohio", languages: ["English"],
+    vehicle: { make: "Honda", model: "Accord", color: "Blue" }, drivingStory: "Saving for nursing school.",
+    licensePlate: "ABC1234", photoAvailable: false, photoUrl: null,
+  });
   assert.deepEqual(rateResult.rates, rates);
   assert.equal(booking.booking.requestedDriverName, "Driver Example");
   assert.equal(booking.booking.dispatchStatus, "waiting");
@@ -298,12 +322,17 @@ test("booking API supports driver preferences, directory opt-in, owner rates, an
   assert.deepEqual(requests.find(({ path, method }) => path === "/api/driver/directory-profile" && method === "PATCH").body, {
     visible: true,
     displayName: "Driver Example",
+    hometown: "Cincinnati, Ohio",
+    languages: ["English"],
+    vehicle: { make: "Honda", model: "Accord", color: "Blue" },
+    drivingStory: "Saving for nursing school.",
+    licensePlate: "ABC1234",
   });
   assert.deepEqual(requests.find(({ path }) => path === "/api/admin/rates").body, { rates });
   assert.deepEqual(requests.find(({ path }) => path === "/api/bookings").body, {
     quoteId: "quote-test",
     idempotencyKey: "idem-test",
-    paymentMethod: "cash",
+    paymentMethod: "card",
     requestedDriverId: DRIVER_ID,
   });
 });
@@ -313,22 +342,20 @@ test("booking API validates favorite bounds, directory names, and driver identif
   installFetchMock(t, async () => jsonResponse({ driverIds: [] }));
   const api = createBookingApi({ getAccessToken: async () => "android-test-token" });
   await assert.rejects(() => api.updateCustomerFavorites({ driverIds: [DRIVER_ID, DRIVER_ID] }), /unique driver profiles/);
-  await assert.rejects(() => api.updateDriverDirectoryProfile({ visible: true, displayName: " " }), /2 and 120 characters/);
-  await assert.rejects(() => api.createBooking({ quoteId: "q", idempotencyKey: "i", paymentMethod: "cash", requestedDriverId: "bad" }), /valid preferred driver/);
+  await assert.rejects(() => api.updateDriverDirectoryProfile({
+    visible: true, displayName: " ", hometown: "Cincinnati", languages: ["English"],
+    vehicle: { make: "Honda", model: "Accord", color: "Blue" }, drivingStory: "", licensePlate: "ABC1234",
+  }), /display name/);
+  await assert.rejects(() => api.createBooking({ quoteId: "q", idempotencyKey: "i", paymentMethod: "cash", requestedDriverId: DRIVER_ID }), /in-app card checkout/);
+  await assert.rejects(() => api.createBooking({ quoteId: "q", idempotencyKey: "i", paymentMethod: "card", requestedDriverId: "bad" }), /valid preferred driver/);
 });
 
-test("booking API forwards selected recurring drivers and omits an empty preference", async (t) => {
+test("booking API blocks weekly ride requests before network access", async (t) => {
   installBrowserWindow(t);
-  const requests = [];
-  installFetchMock(t, async (input, init = {}) => {
-    const url = new URL(input);
-    requests.push({ path: url.pathname, body: init.body ? JSON.parse(init.body) : null });
-    assert.equal(new Headers(init.headers).get("authorization"), "Bearer android-test-token");
-    assert.equal(url.pathname, "/api/recurring-bookings");
-    return jsonResponse({
-      series: { id: EVENT_ID, status: "active", weekdays: [1, 3] },
-      bookings: [{ id: BOOKING_ID, status: "pending" }],
-    }, 201);
+  let fetchCalls = 0;
+  installFetchMock(t, async () => {
+    fetchCalls += 1;
+    throw new Error("Weekly requests must be blocked before network access.");
   });
 
   const api = createBookingApi({ getAccessToken: async () => "android-test-token" });
@@ -341,19 +368,12 @@ test("booking API forwards selected recurring drivers and omits an empty prefere
     pickupTime: "09:00",
     paymentMethod: "cash",
   };
-  const requested = await api.createRecurringBooking({ ...input, requestedDriverId: DRIVER_ID });
-  const unrestricted = await api.createRecurringBooking(input);
   await assert.rejects(
-    () => api.createRecurringBooking({ ...input, requestedDriverId: "not-a-uuid" }),
-    /valid preferred driver/,
+    () => api.createRecurringBooking({ ...input, requestedDriverId: DRIVER_ID }),
+    /Weekly ride requests are unavailable/,
   );
-
-  assert.equal(requested.bookings[0].id, BOOKING_ID);
-  assert.equal(unrestricted.series.id, EVENT_ID);
-  assert.deepEqual(requests.map(({ path, body }) => [path, body]), [
-    ["/api/recurring-bookings", { ...input, requestedDriverId: DRIVER_ID }],
-    ["/api/recurring-bookings", input],
-  ]);
+  await assert.rejects(() => api.createRecurringBooking(input), /Weekly ride requests are unavailable/);
+  assert.equal(fetchCalls, 0);
 });
 
 test("booking API lists owner accounts and changes passenger or combined driver access", async (t) => {
@@ -391,7 +411,7 @@ test("booking API lists owner accounts and changes passenger or combined driver 
     }
     if (url.pathname === "/api/admin/accounts/" + BOOKING_ID + "/role") {
       assert.equal((init.method || "GET"), "PATCH");
-      assert.deepEqual(body, { role: "driver" });
+      assert.deepEqual(body, { role: "driver", checksAttested: true });
       return jsonResponse({ account: driverAccount });
     }
     assert.fail("Unexpected request: " + url.pathname);
@@ -399,7 +419,7 @@ test("booking API lists owner accounts and changes passenger or combined driver 
 
   const api = createBookingApi({ getAccessToken: async () => "android-test-token" });
   const page = await api.listAdminAccounts({ search: " driver% name ", cursor });
-  const updated = await api.updateAdminAccountRole({ accountId: BOOKING_ID, role: "driver" });
+  const updated = await api.updateAdminAccountRole({ accountId: BOOKING_ID, role: "driver", checksAttested: true });
 
   assert.deepEqual(page, { accounts: [passengerAccount, unconfirmedAccount], nextCursor: null });
   assert.equal(updated.account.role, "driver");
@@ -417,6 +437,10 @@ test("booking API lists owner accounts and changes passenger or combined driver 
   await assert.rejects(
     () => api.updateAdminAccountRole({ accountId: BOOKING_ID, role: "both" }),
     /passenger-only or driver and passenger access/,
+  );
+  await assert.rejects(
+    () => api.updateAdminAccountRole({ accountId: BOOKING_ID, role: "driver" }),
+    /license, insurance, and background checks are complete/,
   );
   await assert.rejects(
     () => api.listAdminAccounts({ search: "x".repeat(121) }),
@@ -455,4 +479,344 @@ test("booking API rejects malformed account pages and role updates", async (t) =
     () => api.updateAdminAccountRole({ accountId: BOOKING_ID, role: "passenger" }),
     /could not be confirmed/,
   );
+});
+
+test("booking API submits and reads driver access, then owner-lists and attests review decisions", async (t) => {
+  installBrowserWindow(t);
+  const requests = [];
+  const application = {
+    id: EVENT_ID,
+    status: "pending",
+    submittedAt: "2026-12-08T10:00:00.000Z",
+    reviewedAt: null,
+    submissionCount: 2,
+    checksAttested: false,
+    attestedAt: null,
+    history: [
+      {
+        status: "submitted",
+        submissionNumber: 1,
+        createdAt: "2026-12-07T10:00:00.000Z",
+        checksAttested: false,
+        attestedAt: null,
+      },
+      {
+        status: "declined",
+        submissionNumber: 1,
+        createdAt: "2026-12-07T12:00:00.000Z",
+        checksAttested: false,
+        attestedAt: null,
+      },
+      {
+        status: "submitted",
+        submissionNumber: 2,
+        createdAt: "2026-12-08T10:00:00.000Z",
+        checksAttested: false,
+        attestedAt: null,
+      },
+    ],
+    historyHasMore: false,
+  };
+  const pendingItem = {
+    id: EVENT_ID,
+    accountId: DRIVER_ID,
+    email: "driver@example.test",
+    fullName: "Driver Example",
+    status: "pending",
+    submittedAt: application.submittedAt,
+    reviewedAt: null,
+    emailConfirmedAt: "2026-12-01T10:00:00.000Z",
+    createdAt: "2026-11-30T10:00:00.000Z",
+    checksAttested: false,
+    attestedAt: null,
+    attestedBy: null,
+  };
+  const approvedItem = {
+    ...pendingItem,
+    status: "approved",
+    reviewedAt: "2026-12-09T10:00:00.000Z",
+    checksAttested: true,
+    attestedAt: "2026-12-09T10:00:00.000Z",
+    attestedBy: BOOKING_ID,
+  };
+  const cursor = { submittedAt: "2026-01-01T00:00:00.000Z", id: DRIVER_ID };
+  installFetchMock(t, async (input, init = {}) => {
+    const url = new URL(input);
+    const body = init.body ? JSON.parse(init.body) : null;
+    const method = init.method || "GET";
+    requests.push({ path: url.pathname, search: url.search, method, body });
+    assert.equal(url.origin, ORIGIN);
+    assert.equal(new Headers(init.headers).get("authorization"), "Bearer android-test-token");
+    if (url.pathname === "/api/driver-access-application" && method === "GET") {
+      return jsonResponse({ application });
+    }
+    if (url.pathname === "/api/driver-access-application" && method === "POST") {
+      return jsonResponse({ application }, 201);
+    }
+    if (url.pathname === "/api/admin/driver-access-applications") {
+      assert.equal(url.searchParams.get("status"), "pending");
+      assert.equal(url.searchParams.get("search"), "driver% name");
+      assert.equal(url.searchParams.get("afterSubmittedAt"), cursor.submittedAt);
+      assert.equal(url.searchParams.get("afterId"), cursor.id);
+      return jsonResponse({ applications: [pendingItem], nextCursor: null });
+    }
+    if (url.pathname === "/api/admin/driver-access-applications/" + EVENT_ID) {
+      assert.equal(method, "PATCH");
+      assert.deepEqual(body, { decision: "approved", checksAttested: true });
+      return jsonResponse({ application: approvedItem });
+    }
+    assert.fail("Unexpected request: " + method + " " + url.pathname);
+  });
+
+  const api = createBookingApi({ getAccessToken: async () => "android-test-token" });
+  assert.deepEqual(await api.getMyDriverAccessApplication(), { application });
+  assert.deepEqual(await api.submitDriverAccessApplication(), { application });
+  const page = await api.listAdminDriverAccessApplications({ search: " driver% name ", cursor });
+  const reviewed = await api.reviewAdminDriverAccessApplication({
+    applicationId: EVENT_ID,
+    decision: "approved",
+    checksAttested: true,
+  });
+
+  assert.deepEqual(page, { applications: [pendingItem], nextCursor: null });
+  assert.deepEqual(reviewed.application, approvedItem);
+  assert.deepEqual(requests.map(({ path, method }) => [path, method]), [
+    ["/api/driver-access-application", "GET"],
+    ["/api/driver-access-application", "POST"],
+    ["/api/admin/driver-access-applications", "GET"],
+    ["/api/admin/driver-access-applications/" + EVENT_ID, "PATCH"],
+  ]);
+  assert.deepEqual(requests[1].body, {});
+  assert.equal(requests[2].search.includes("afterSubmittedAt"), true);
+  assert.equal(requests[2].search.includes("afterId=" + DRIVER_ID), true);
+  assert.deepEqual(reviewed.application, approvedItem);
+});
+
+test("booking API validates driver access review attestation, page cursors, and response shape", async (t) => {
+  installBrowserWindow(t);
+  let responsePayload = { applications: [], nextCursor: null };
+  installFetchMock(t, async () => jsonResponse(responsePayload));
+  const api = createBookingApi({ getAccessToken: async () => "android-test-token" });
+
+  await assert.rejects(
+    () => api.reviewAdminDriverAccessApplication({ applicationId: EVENT_ID, decision: "approved" }),
+    /license, insurance, and background checks are complete/,
+  );
+  await assert.rejects(
+    () => api.reviewAdminDriverAccessApplication({ applicationId: EVENT_ID, decision: "declined", checksAttested: true }),
+    /declined request cannot include an approval attestation/,
+  );
+  await assert.rejects(
+    () => api.listAdminDriverAccessApplications({ status: "other" }),
+    /valid driver access status/,
+  );
+  await assert.rejects(
+    () => api.listAdminDriverAccessApplications({ search: "x".repeat(121) }),
+    /up to 120 letters or numbers/,
+  );
+  await assert.rejects(
+    () => api.listAdminDriverAccessApplications({ cursor: { submittedAt: "bad", id: DRIVER_ID } }),
+    /cursor is invalid/,
+  );
+
+  responsePayload = {
+    applications: [{
+      id: EVENT_ID,
+      accountId: DRIVER_ID,
+      email: "driver@example.test",
+      fullName: "Driver Example",
+      status: "approved",
+      submittedAt: "2026-12-08T10:00:00.000Z",
+      reviewedAt: "2026-12-09T10:00:00.000Z",
+      emailConfirmedAt: "2026-12-01T10:00:00.000Z",
+      createdAt: "2026-11-30T10:00:00.000Z",
+      checksAttested: false,
+      attestedAt: null,
+      attestedBy: null,
+    }],
+    nextCursor: null,
+  };
+  await assert.rejects(() => api.listAdminDriverAccessApplications(), /invalid details/);
+});
+
+test("booking API normalizes native test payments, private ratings, driver routes, and support messages", async (t) => {
+  installBrowserWindow(t);
+  const publishableKey = "pk_test_steadlane_test_worker_publishable_key_001";
+  const paymentIntentId = "pi_steadlaneapi001";
+  const clientSecret = `${paymentIntentId}_secret_api001`;
+  const feedbackCreatedAt = "2026-12-09T18:00:00.000Z";
+  const supportUpdatedAt = "2026-12-09T18:01:00.000Z";
+  const calls = [];
+  let feedbackCalls = 0;
+  let supportListCalls = 0;
+  installFetchMock(t, async (input, init = {}) => {
+    const url = new URL(input);
+    const body = init.body ? JSON.parse(init.body) : null;
+    calls.push({ path: url.pathname, search: url.search, method: init.method || "GET", body });
+    assert.equal(new Headers(init.headers).get("authorization"), "Bearer android-test-token");
+    if (url.pathname === `/api/bookings/${BOOKING_ID}/payment-intent`) {
+      return jsonResponse({ payment: {
+        paymentIntentId, clientSecret, publishableKey, amountCents: 2_800, currency: "usd", testMode: true,
+      } }, 201);
+    }
+    if (url.pathname === `/api/bookings/${BOOKING_ID}/tip-payment-intent`) {
+      assert.deepEqual(body, { amountCents: 500 });
+      return jsonResponse({ payment: {
+        paymentIntentId, clientSecret, publishableKey, amountCents: 500, currency: "usd", testMode: true,
+        tipId: EVENT_ID,
+      } }, 201);
+    }
+    if (url.pathname === `/api/bookings/${BOOKING_ID}/rating`) {
+      assert.deepEqual(body, { stars: 4, comment: "Thanks!" });
+      return jsonResponse({ rating: { stars: 4, createdAt: "2026-12-09T18:00:00.000Z" } }, 201);
+    }
+    if (url.pathname === "/api/driver/route-estimate") {
+      assert.deepEqual(body, { bookingId: BOOKING_ID, origin: { latitude: 39.1, longitude: -84.5 } });
+      return jsonResponse({ route: {
+        distanceMeters: 4_800, durationSeconds: 421,
+        geometry: { type: "LineString", coordinates: [[-84.5, 39.1], [-84.4, 39.2]] },
+      } });
+    }
+    if (url.pathname === "/api/driver/feedback") {
+      feedbackCalls += 1;
+      if (feedbackCalls === 1) {
+        assert.equal(url.search, "");
+        return jsonResponse({ feedback: [{
+          bookingId: BOOKING_ID, stars: 4, comment: "Thanks!", createdAt: feedbackCreatedAt,
+        }], nextCursor: { createdAt: feedbackCreatedAt, bookingId: DRIVER_ID } });
+      }
+      assert.deepEqual([...url.searchParams.entries()], [
+        ["cursorCreatedAt", feedbackCreatedAt], ["cursorBookingId", DRIVER_ID],
+      ]);
+      return jsonResponse({ feedback: [{
+        bookingId: EVENT_ID, stars: 5, comment: null, createdAt: feedbackCreatedAt,
+      }], nextCursor: null });
+    }
+    if (url.pathname === "/api/admin/support/conversations") {
+      supportListCalls += 1;
+      assert.equal(url.searchParams.get("status"), "all");
+      if (supportListCalls === 1) {
+        assert.deepEqual([...url.searchParams.entries()], [["status", "all"]]);
+        return jsonResponse({ conversations: [{
+          id: TICKET_ID, status: "open", bookingId: null,
+          user: { id: DRIVER_ID, fullName: "Passenger Example", email: "passenger@example.test" },
+          createdAt: feedbackCreatedAt, updatedAt: supportUpdatedAt, lastActivityAt: supportUpdatedAt,
+        }], nextCursor: { updatedAt: supportUpdatedAt, id: TICKET_ID } });
+      }
+      assert.deepEqual([...url.searchParams.entries()], [
+        ["status", "all"], ["before", supportUpdatedAt], ["beforeId", TICKET_ID],
+      ]);
+      return jsonResponse({ conversations: [{
+        id: BOOKING_ID, status: "escalated", bookingId: null,
+        user: { id: DRIVER_ID, fullName: "Passenger Example", email: "passenger@example.test" },
+        createdAt: feedbackCreatedAt, updatedAt: supportUpdatedAt, lastActivityAt: supportUpdatedAt,
+      }], nextCursor: null });
+    }
+    if (url.pathname === "/api/support/assistant") {
+      assert.equal(body.messageId, EVENT_ID);
+      return jsonResponse({
+        conversationId: TICKET_ID,
+        reply: "I saved this for support review.",
+        escalated: true,
+        ticketId: TICKET_ID,
+        emergency: false,
+        alertDeliveryStatus: "accepted",
+      }, 201);
+    }
+    if (url.pathname === `/api/support/conversations/${TICKET_ID}`) {
+      return jsonResponse({ conversation: {
+        id: TICKET_ID, status: "escalated", bookingId: BOOKING_ID,
+        createdAt: "2026-12-09T18:00:00.000Z", updatedAt: "2026-12-09T18:01:00.000Z",
+        messages: [{ id: EVENT_ID, sender: "user", message: "Help", createdAt: "2026-12-09T18:00:00.000Z" }],
+      } });
+    }
+    assert.fail(`Unexpected API path: ${url.pathname}`);
+  });
+  const api = createBookingApi({ getAccessToken: async () => "android-test-token" });
+  const ridePayment = await api.createBookingPaymentIntent({ bookingId: BOOKING_ID });
+  const tipPayment = await api.createTipPaymentIntent({ bookingId: BOOKING_ID, amountCents: 500 });
+  const rating = await api.submitRideRating({ bookingId: BOOKING_ID, stars: 4, comment: " Thanks!\r\n " });
+  const route = await api.getDriverRouteEstimate({ bookingId: BOOKING_ID, origin: { latitude: 39.1, longitude: -84.5 } });
+  const feedback = await api.getDriverFeedback();
+  const olderFeedback = await api.getDriverFeedback({ cursor: feedback.nextCursor });
+  const supportQueue = await api.listAdminSupportConversations({ status: "all" });
+  const olderSupportQueue = await api.listAdminSupportConversations({ status: "all", before: supportQueue.nextCursor });
+  const support = await api.askSupportAssistant({ messageId: EVENT_ID, message: "Help" });
+  const conversation = await api.getSupportConversation({ conversationId: TICKET_ID });
+  assert.equal(ridePayment.payment.testMode, true);
+  assert.equal(tipPayment.payment.tipId, EVENT_ID);
+  assert.deepEqual(rating, { rating: { stars: 4, createdAt: "2026-12-09T18:00:00.000Z" } });
+  assert.deepEqual(route.route.geometry.coordinates, [[-84.5, 39.1], [-84.4, 39.2]]);
+  assert.equal(feedback.feedback[0].comment, "Thanks!");
+  assert.deepEqual(feedback.nextCursor, { createdAt: feedbackCreatedAt, bookingId: DRIVER_ID });
+  assert.equal(olderFeedback.feedback[0].bookingId, EVENT_ID);
+  assert.equal(olderFeedback.nextCursor, null);
+  assert.deepEqual(supportQueue.nextCursor, { updatedAt: supportUpdatedAt, id: TICKET_ID });
+  assert.equal(olderSupportQueue.conversations[0].id, BOOKING_ID);
+  assert.equal(olderSupportQueue.nextCursor, null);
+  assert.equal(support.escalated, true);
+  assert.equal(support.alertDeliveryStatus, "accepted");
+  assert.equal(conversation.conversation.status, "escalated");
+  assert.deepEqual(calls.map(({ path, method }) => [path, method]), [
+    [`/api/bookings/${BOOKING_ID}/payment-intent`, "POST"],
+    [`/api/bookings/${BOOKING_ID}/tip-payment-intent`, "POST"],
+    [`/api/bookings/${BOOKING_ID}/rating`, "POST"],
+    ["/api/driver/route-estimate", "POST"],
+    ["/api/driver/feedback", "GET"],
+    ["/api/driver/feedback", "GET"],
+    ["/api/admin/support/conversations", "GET"],
+    ["/api/admin/support/conversations", "GET"],
+    ["/api/support/assistant", "POST"],
+    [`/api/support/conversations/${TICKET_ID}`, "GET"],
+  ]);
+});
+
+test("booking API rejects unknown support alert delivery states", async (t) => {
+  installBrowserWindow(t);
+  installFetchMock(t, async () => jsonResponse({
+    conversationId: TICKET_ID,
+    reply: "A support response.",
+    escalated: true,
+    ticketId: TICKET_ID,
+    emergency: false,
+    alertDeliveryStatus: "sent",
+  }, 201));
+  const api = createBookingApi({ getAccessToken: async () => "android-test-token" });
+  await assert.rejects(
+    () => api.askSupportAssistant({ messageId: EVENT_ID, message: "Help" }),
+    /invalid response/,
+  );
+});
+
+test("booking API rejects partial and malformed tuple cursors before network access", async (t) => {
+  installBrowserWindow(t);
+  let fetchCalls = 0;
+  installFetchMock(t, async () => {
+    fetchCalls += 1;
+    return jsonResponse({ feedback: [], conversations: [], nextCursor: null });
+  });
+  const api = createBookingApi({ getAccessToken: async () => "android-test-token" });
+  await assert.rejects(() => api.getDriverFeedback({ cursor: { createdAt: "2026-12-09T18:00:00.000Z" } }), /position is invalid/);
+  await assert.rejects(() => api.getDriverFeedback({ cursor: { createdAt: "invalid", bookingId: BOOKING_ID } }), /position is invalid/);
+  await assert.rejects(() => api.listAdminSupportConversations({
+    before: { updatedAt: "2026-12-09T18:00:00.000Z" },
+  }), /valid support queue filter/);
+  await assert.rejects(() => api.listAdminSupportConversations({
+    before: { updatedAt: "2026-12-09T18:00:00.000Z", id: "not-a-uuid" },
+  }), /valid support queue filter/);
+  assert.equal(fetchCalls, 0);
+});
+
+test("booking API enforces card-only single ride requests before network access", async (t) => {
+  installBrowserWindow(t);
+  let fetchCalls = 0;
+  installFetchMock(t, async () => {
+    fetchCalls += 1;
+    return jsonResponse({ booking: { id: BOOKING_ID, status: "pending" } }, 201);
+  });
+  const api = createBookingApi({ getAccessToken: async () => "android-test-token" });
+  await assert.rejects(() => api.createBooking({
+    quoteId: BOOKING_ID, idempotencyKey: EVENT_ID, paymentMethod: "cash",
+  }), /in-app card checkout/);
+  assert.equal(fetchCalls, 0);
 });

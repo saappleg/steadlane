@@ -1,15 +1,18 @@
 package now.steadlane.app.ui.components
 
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -22,6 +25,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -32,12 +36,18 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 import now.steadlane.app.data.PlaceSuggestion
 
+internal enum class AddressEndpoint {
+    PICKUP,
+    DESTINATION,
+}
+
 @Composable
 internal fun AddressLookup(
     label: String,
     onSearch: suspend (String) -> List<PlaceSuggestion>,
     onSelectionChanged: (PlaceSuggestion?) -> Unit,
     modifier: Modifier = Modifier,
+    endpoint: AddressEndpoint? = null,
 ) {
     var query by rememberSaveable(label) { mutableStateOf("") }
     var selected by remember(label) { mutableStateOf<PlaceSuggestion?>(null) }
@@ -46,45 +56,66 @@ internal fun AddressLookup(
     var error by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
 
-    Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-            OutlinedTextField(
-                value = query,
-                onValueChange = { value ->
-                    query = value.take(160)
-                    selected = null
-                    suggestions = emptyList()
-                    error = null
-                    onSelectionChanged(null)
-                },
-                label = { Text(label) },
-                modifier = Modifier.weight(1f),
-                singleLine = true,
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                enabled = !loading,
-            )
-            Button(
-                onClick = {
-                    error = null
-                    loading = true
-                    scope.launch {
-                        try {
-                            suggestions = onSearch(query)
-                            if (suggestions.isEmpty()) error = "No matching locations. Add a city or state and search again."
-                        } catch (cause: Exception) {
-                            error = cause.message ?: "Location search is unavailable. Try again."
-                            suggestions = emptyList()
-                        } finally {
-                            loading = false
-                        }
-                    }
-                },
-                modifier = Modifier.padding(top = 8.dp).heightIn(min = 48.dp),
-                enabled = query.trim().length >= 2 && !loading,
-            ) {
-                Text(if (loading) "Searching" else "Search")
+    fun search() {
+        val searchText = query.trim()
+        if (searchText.length < 2 || loading) return
+        error = null
+        loading = true
+        scope.launch {
+            try {
+                suggestions = onSearch(searchText)
+                if (suggestions.isEmpty()) error = "No matching locations. Add a city or state and search again."
+            } catch (cause: Exception) {
+                error = cause.message ?: "Location search is unavailable. Try again."
+                suggestions = emptyList()
+            } finally {
+                loading = false
             }
         }
+    }
+
+    Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        OutlinedTextField(
+            value = query,
+            onValueChange = { value ->
+                query = value.take(160)
+                selected = null
+                suggestions = emptyList()
+                error = null
+                onSelectionChanged(null)
+            },
+            label = {
+                Row(horizontalArrangement = Arrangement.spacedBy(7.dp), verticalAlignment = Alignment.CenterVertically) {
+                    if (endpoint != null) {
+                        Surface(
+                            modifier = Modifier.size(10.dp),
+                            shape = CircleShape,
+                            color = if (endpoint == AddressEndpoint.PICKUP) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surface,
+                            border = if (endpoint == AddressEndpoint.DESTINATION) {
+                                BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary)
+                            } else null,
+                        ) {}
+                    }
+                    Text(label)
+                }
+            },
+            trailingIcon = {
+                TextButton(
+                    onClick = ::search,
+                    modifier = Modifier.heightIn(min = 48.dp).semantics {
+                        contentDescription = "Search $label locations"
+                    },
+                    enabled = query.trim().length >= 2 && !loading,
+                ) {
+                    Text(if (loading) "Searching" else "Search")
+                }
+            },
+            modifier = Modifier.fillMaxWidth(),
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+            keyboardActions = KeyboardActions(onSearch = { search() }),
+            enabled = !loading,
+        )
         selected?.let { place ->
             Surface(
                 color = MaterialTheme.colorScheme.secondaryContainer,
@@ -117,6 +148,7 @@ internal fun AddressLookup(
                     Surface(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .heightIn(min = 48.dp)
                             .semantics {
                                 role = Role.Button
                                 contentDescription = "Choose ${place.label}"

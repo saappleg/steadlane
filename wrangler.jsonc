@@ -11,8 +11,17 @@
     "RIDE_LIFECYCLE_ENABLED": "false",
     "DRIVER_TRACKING_ENABLED": "false",
     "DRIVER_EARNINGS_ENABLED": "false",
-    "SUPPORT_TICKETS_ENABLED": "false"
+    "SUPPORT_TICKETS_ENABLED": "false",
+    "DRIVER_PROFILES_ENABLED": "false",
+    "DRIVER_ROUTE_ESTIMATES_ENABLED": "false",
+    "DRIVER_FEEDBACK_ENABLED": "false",
+    "STRIPE_TIPS_ENABLED": "false",
+    "STRIPE_TIP_SETTLEMENT_ENABLED": "false",
+    "WEEKLY_BOOKINGS_ENABLED": "false",
+    "SUPPORT_AI_ENABLED": "false"
   },
+  "triggers": { "crons": ["*/5 * * * *"] },
+  "ai": { "binding": "AI" },
   "ratelimits": [
     {
       "name": "ADDRESS_RATE_LIMITER",
@@ -44,7 +53,14 @@
       "RIDE_LIFECYCLE_ENABLED": "false",
       "DRIVER_TRACKING_ENABLED": "false",
       "DRIVER_EARNINGS_ENABLED": "false",
-      "SUPPORT_TICKETS_ENABLED": "false"
+      "SUPPORT_TICKETS_ENABLED": "false",
+      "DRIVER_PROFILES_ENABLED": "false",
+      "DRIVER_ROUTE_ESTIMATES_ENABLED": "false",
+      "DRIVER_FEEDBACK_ENABLED": "false",
+      "STRIPE_TIPS_ENABLED": "false",
+      "STRIPE_TIP_SETTLEMENT_ENABLED": "false",
+      "WEEKLY_BOOKINGS_ENABLED": "false",
+      "SUPPORT_AI_ENABLED": "false"
     },
     "ratelimits": [
       {

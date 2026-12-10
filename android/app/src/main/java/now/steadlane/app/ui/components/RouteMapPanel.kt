@@ -128,7 +128,7 @@ internal fun RouteMapPanel(
             .fillMaxWidth()
             .height(heightDp.dp)
             .clip(RoundedCornerShape(22.dp))
-            .semantics { contentDescription = mapDescription },
+            .semantics { contentDescription = "$mapDescription Pickup is marked with a circle; the destination is marked with a square." },
     ) {
         Canvas(
             modifier = Modifier
@@ -174,10 +174,24 @@ internal fun RouteMapPanel(
 
             val first = toScreen(currentPlan.route.first())
             val last = toScreen(currentPlan.route.last())
-            drawCircle(Color.White, 7.dp.toPx(), first)
-            drawCircle(colorScheme.primary, 5.dp.toPx(), first)
-            drawCircle(colorScheme.primary, 7.dp.toPx(), last)
-            drawCircle(Color.White, 4.dp.toPx(), last)
+            drawCircle(Color.White, 9.dp.toPx(), first)
+            drawCircle(colorScheme.primary, 6.dp.toPx(), first)
+            val destinationSize = 18.dp.toPx()
+            val destinationInset = destinationSize / 2f
+            drawRoundRect(
+                color = Color.White,
+                topLeft = Offset(last.x - destinationInset, last.y - destinationInset),
+                size = androidx.compose.ui.geometry.Size(destinationSize, destinationSize),
+                cornerRadius = androidx.compose.ui.geometry.CornerRadius(4.dp.toPx()),
+            )
+            val destinationInnerSize = 12.dp.toPx()
+            val destinationInnerInset = destinationInnerSize / 2f
+            drawRoundRect(
+                color = colorScheme.primary,
+                topLeft = Offset(last.x - destinationInnerInset, last.y - destinationInnerInset),
+                size = androidx.compose.ui.geometry.Size(destinationInnerSize, destinationInnerSize),
+                cornerRadius = androidx.compose.ui.geometry.CornerRadius(2.dp.toPx()),
+            )
             currentPlan.stops.forEachIndexed { index, point ->
                 val position = toScreen(point)
                 drawCircle(Color.White, 8.dp.toPx(), position)
@@ -294,8 +308,22 @@ internal fun RoutePreview(
             val end = toPreviewOffset(points.last())
             drawCircle(colorScheme.surface, 9.dp.toPx(), start)
             drawCircle(colorScheme.tertiary, 6.dp.toPx(), start)
-            drawCircle(colorScheme.surface, 9.dp.toPx(), end)
-            drawCircle(colorScheme.primary, 6.dp.toPx(), end)
+            val destinationSize = 18.dp.toPx()
+            val destinationInset = destinationSize / 2f
+            drawRoundRect(
+                color = colorScheme.surface,
+                topLeft = Offset(end.x - destinationInset, end.y - destinationInset),
+                size = androidx.compose.ui.geometry.Size(destinationSize, destinationSize),
+                cornerRadius = androidx.compose.ui.geometry.CornerRadius(4.dp.toPx()),
+            )
+            val destinationInnerSize = 12.dp.toPx()
+            val destinationInnerInset = destinationInnerSize / 2f
+            drawRoundRect(
+                color = colorScheme.primary,
+                topLeft = Offset(end.x - destinationInnerInset, end.y - destinationInnerInset),
+                size = androidx.compose.ui.geometry.Size(destinationInnerSize, destinationInnerSize),
+                cornerRadius = androidx.compose.ui.geometry.CornerRadius(2.dp.toPx()),
+            )
         }
         if (route == null) {
             Surface(

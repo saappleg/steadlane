@@ -56,6 +56,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -77,6 +78,7 @@ import io.github.jan.supabase.auth.status.SessionStatus
 import kotlinx.coroutines.launch
 import now.steadlane.app.AppGraph
 import now.steadlane.app.location.DriverLocationService
+import now.steadlane.app.location.DriverReservationMonitorService
 import now.steadlane.app.data.Profile
 import now.steadlane.app.ui.components.BrandLockup
 import java.util.function.Consumer
@@ -191,8 +193,28 @@ object SteadlaneApp {
     @Composable
     fun Root(graph: AppGraph, modifier: Modifier = Modifier) {
         val sessionStatus by graph.supabase.auth.sessionStatus.collectAsState()
+        var showSignIn by rememberSaveable { mutableStateOf(false) }
+        LaunchedEffect(sessionStatus) {
+            if (sessionStatus is SessionStatus.Authenticated) showSignIn = false
+        }
         if (sessionStatus !is SessionStatus.Authenticated) {
-            AuthenticationScreen(graph, modifier)
+            if (showSignIn) {
+                AuthenticationScreen(graph, modifier) { showSignIn = false }
+            } else {
+                Scaffold(
+                    modifier = modifier.fillMaxSize(),
+                    contentWindowInsets = WindowInsets.safeDrawing,
+                    containerColor = MaterialTheme.colorScheme.background,
+                ) { innerPadding ->
+                    PassengerPlanScreen(
+                        graph = graph,
+                        onOpenRide = {},
+                        guestMode = true,
+                        onSignIn = { showSignIn = true },
+                        modifier = Modifier.fillMaxSize().padding(innerPadding),
+                    )
+                }
+            }
             return
         }
 
@@ -513,10 +535,20 @@ private fun SignedInShell(
                             )
                         } else {
                             when (selected) {
-                                AppTab.PLAN -> PassengerPlanScreen(graph) { bookingId -> openBookingId = bookingId }
+                                AppTab.PLAN -> PassengerPlanScreen(
+                                    graph = graph,
+                                    onOpenRide = { bookingId -> openBookingId = bookingId },
+                                )
                                 AppTab.RIDES -> PassengerRidesScreen(graph) { bookingId -> openBookingId = bookingId }
                                 AppTab.SUPPORT -> SupportScreen(graph, bookingId = null)
-                                AppTab.QUEUE -> DriverQueueScreen(graph) { bookingId -> openBookingId = bookingId }
+                                AppTab.QUEUE -> key(profile.id) {
+                                    DriverQueueScreen(
+                                        graph = graph,
+                                        profileId = profile.id,
+                                        onOpenRide = { bookingId -> openBookingId = bookingId },
+                                        onOpenDriverProfile = { selectedTabName = AppTab.ACCOUNT.name },
+                                    )
+                                }
                                 AppTab.AVAILABILITY -> DriverAvailabilityScreen(graph)
                                 AppTab.EARNINGS -> DriverEarningsScreen(graph)
                                 AppTab.ACCOUNT -> AccountScreen(
@@ -526,6 +558,7 @@ private fun SignedInShell(
                                     refreshing = refreshing,
                                     onSignOut = {
                                         signOutScope.launch {
+                                            DriverReservationMonitorService.stop(context, profile.id)
                                             val cleared = DriverLocationService.stopWithClear(context, graph.api)
                                             if (!cleared) {
                                                 Toast.makeText(

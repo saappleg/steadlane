@@ -6,6 +6,13 @@ const PAYMENT_STATUSES = new Set([
   "authorization_failed", "authorization_expired", "due_on_arrival", "received", "paid",
   "partially_refunded", "refunded", "reconciliation_required", "cancelled",
 ]);
+const DRIVER_ACCESS_APPLICATION_STATUSES = new Set(["pending", "approved", "declined"]);
+const DRIVER_ACCESS_APPLICATION_DECISIONS = new Set(["approved", "declined"]);
+const TIP_STATUSES = new Set(["pending", "transfer_pending", "transferred", "failed", "refunded", "reconciliation_required"]);
+const SUPPORT_CONVERSATION_STATUSES = new Set(["open", "escalated", "resolved"]);
+const SUPPORT_ALERT_DELIVERY_STATUSES = new Set([
+  "not_required", "accepted", "already_accepted", "pending", "not_configured", "failed", "unknown",
+]);
 
 function apiError(payload, status) {
   const message = payload?.error?.message || payload?.message || payload?.error;
@@ -97,6 +104,133 @@ function normalizeAdminAccountPage(payload) {
   return { accounts, nextCursor };
 }
 
+function normalizeDriverAccessHistoryEvent(event, submissionCount) {
+  if (
+    !event || typeof event !== "object" || Array.isArray(event) ||
+    !["submitted", "approved", "declined"].includes(event.status) ||
+    !Number.isInteger(event.submissionNumber) ||
+    event.submissionNumber < 1 || event.submissionNumber > submissionCount ||
+    typeof event.createdAt !== "string" || !Number.isFinite(Date.parse(event.createdAt)) ||
+    typeof event.checksAttested !== "boolean" ||
+    !(event.attestedAt === null || (
+      typeof event.attestedAt === "string" && Number.isFinite(Date.parse(event.attestedAt))
+    )) ||
+    event.checksAttested !== (event.status === "approved") ||
+    event.checksAttested !== (event.attestedAt !== null)
+  ) return null;
+  return {
+    status: event.status,
+    submissionNumber: event.submissionNumber,
+    createdAt: event.createdAt,
+    checksAttested: event.checksAttested,
+    attestedAt: event.attestedAt,
+  };
+}
+
+function normalizeMyDriverAccessApplication(application) {
+  if (application === null) return null;
+  if (
+    !application || typeof application !== "object" || Array.isArray(application) ||
+    !isUuid(application.id) ||
+    !DRIVER_ACCESS_APPLICATION_STATUSES.has(application.status) ||
+    typeof application.submittedAt !== "string" || !Number.isFinite(Date.parse(application.submittedAt)) ||
+    !(application.reviewedAt === null || (
+      typeof application.reviewedAt === "string" && Number.isFinite(Date.parse(application.reviewedAt))
+    )) ||
+    !Number.isInteger(application.submissionCount) || application.submissionCount < 1 ||
+    application.submissionCount > 1_000_000 ||
+    typeof application.checksAttested !== "boolean" ||
+    !(application.attestedAt === null || (
+      typeof application.attestedAt === "string" && Number.isFinite(Date.parse(application.attestedAt))
+    )) ||
+    application.checksAttested !== (application.status === "approved") ||
+    application.checksAttested !== (application.attestedAt !== null) ||
+    !Array.isArray(application.history) || application.history.length > 40 ||
+    typeof application.historyHasMore !== "boolean"
+  ) return null;
+  const history = application.history.map((event) =>
+    normalizeDriverAccessHistoryEvent(event, application.submissionCount));
+  if (history.some((event) => event === null)) return null;
+  return {
+    id: application.id,
+    status: application.status,
+    submittedAt: application.submittedAt,
+    reviewedAt: application.reviewedAt,
+    submissionCount: application.submissionCount,
+    checksAttested: application.checksAttested,
+    attestedAt: application.attestedAt,
+    history,
+    historyHasMore: application.historyHasMore,
+  };
+}
+
+function normalizeAdminDriverAccessApplication(application) {
+  if (
+    !application || typeof application !== "object" || Array.isArray(application) ||
+    !isUuid(application.id) || !isUuid(application.accountId) ||
+    !(application.email === null || (
+      typeof application.email === "string" && application.email.length > 0 && application.email.length <= 320
+    )) ||
+    !(application.fullName === null || (
+      typeof application.fullName === "string" && application.fullName.length >= 2 && application.fullName.length <= 120
+    )) ||
+    !DRIVER_ACCESS_APPLICATION_STATUSES.has(application.status) ||
+    typeof application.submittedAt !== "string" || !Number.isFinite(Date.parse(application.submittedAt)) ||
+    !(application.reviewedAt === null || (
+      typeof application.reviewedAt === "string" && Number.isFinite(Date.parse(application.reviewedAt))
+    )) ||
+    !(application.emailConfirmedAt === null || (
+      typeof application.emailConfirmedAt === "string" && Number.isFinite(Date.parse(application.emailConfirmedAt))
+    )) ||
+    typeof application.createdAt !== "string" || !Number.isFinite(Date.parse(application.createdAt)) ||
+    typeof application.checksAttested !== "boolean" ||
+    !(application.attestedAt === null || (
+      typeof application.attestedAt === "string" && Number.isFinite(Date.parse(application.attestedAt))
+    )) ||
+    !(application.attestedBy === null || isUuid(application.attestedBy)) ||
+    application.checksAttested !== (application.status === "approved") ||
+    application.checksAttested !== (application.attestedAt !== null) ||
+    application.checksAttested !== (application.attestedBy !== null)
+  ) return null;
+  return {
+    id: application.id,
+    accountId: application.accountId,
+    email: application.email,
+    fullName: application.fullName,
+    status: application.status,
+    submittedAt: application.submittedAt,
+    reviewedAt: application.reviewedAt,
+    emailConfirmedAt: application.emailConfirmedAt,
+    createdAt: application.createdAt,
+    checksAttested: application.checksAttested,
+    attestedAt: application.attestedAt,
+    attestedBy: application.attestedBy,
+  };
+}
+
+function normalizeAdminDriverAccessApplicationPage(payload) {
+  if (
+    !payload || typeof payload !== "object" || Array.isArray(payload) ||
+    !Array.isArray(payload.applications) || payload.applications.length > 25
+  ) return null;
+  const applications = payload.applications.map(normalizeAdminDriverAccessApplication);
+  if (
+    applications.some((application) => application === null) ||
+    new Set(applications.map(({ id }) => id)).size !== applications.length
+  ) return null;
+  let nextCursor = null;
+  if (payload.nextCursor !== null) {
+    const cursor = payload.nextCursor;
+    if (
+      !cursor || typeof cursor !== "object" || Array.isArray(cursor) ||
+      typeof cursor.submittedAt !== "string" || !Number.isFinite(Date.parse(cursor.submittedAt)) ||
+      !isUuid(cursor.id)
+    ) return null;
+    nextCursor = { submittedAt: cursor.submittedAt, id: cursor.id };
+  }
+  return { applications, nextCursor };
+}
+
 function normalizeBooking(row) {
   if (!row || typeof row !== "object") return null;
   const fareTotalCents = row.fare_total_cents;
@@ -172,6 +306,10 @@ function normalizeBooking(row) {
     passengerName: row.passenger_name ?? row.passengerName ?? null,
     passengerPhone: row.passenger_phone ?? row.passengerPhone ?? null,
     routeGeometry: row.route_geometry ?? row.routeGeometry ?? null,
+    hasRated: row.hasRated === true,
+    myRatingStars: Number.isInteger(row.myRatingStars) && row.myRatingStars >= 1 && row.myRatingStars <= 5
+      ? row.myRatingStars
+      : null,
   };
 }
 
@@ -191,7 +329,15 @@ function normalizeCustomerDrivers(payload) {
       !(driver.favoritePosition === null || (
         Number.isInteger(driver.favoritePosition) && driver.favoritePosition >= 1 && driver.favoritePosition <= 20
       )) ||
-      (driver.isFavorite !== (driver.favoritePosition !== null))
+      (driver.isFavorite !== (driver.favoritePosition !== null)) ||
+      typeof driver.hometown !== "string" || driver.hometown.length > 100 ||
+      !Array.isArray(driver.languages) || driver.languages.length < 1 || driver.languages.length > 10 ||
+      driver.languages.some((language) => typeof language !== "string" || language.length < 1 || language.length > 40) ||
+      !driver.vehicle || typeof driver.vehicle !== "object" || Array.isArray(driver.vehicle) ||
+      ["make", "model", "color"].some((key) => typeof driver.vehicle[key] !== "string" || driver.vehicle[key].length < 1 || driver.vehicle[key].length > 80) ||
+      typeof driver.drivingStory !== "string" || driver.drivingStory.length > 500 || typeof driver.hasPhoto !== "boolean" ||
+      !driver.rating || typeof driver.rating !== "object" || !Number.isFinite(driver.rating.average) ||
+      driver.rating.average < 0 || driver.rating.average > 5 || !Number.isSafeInteger(driver.rating.count) || driver.rating.count < 0
     ) return null;
     return {
       id: driver.id,
@@ -199,6 +345,12 @@ function normalizeCustomerDrivers(payload) {
       available: driver.available,
       isFavorite: driver.isFavorite,
       favoritePosition: driver.favoritePosition,
+      hometown: driver.hometown,
+      languages: [...driver.languages],
+      vehicle: { make: driver.vehicle.make, model: driver.vehicle.model, color: driver.vehicle.color },
+      drivingStory: driver.drivingStory,
+      hasPhoto: driver.hasPhoto,
+      rating: { average: driver.rating.average, count: driver.rating.count },
     };
   });
   if (normalized.some((driver) => driver === null)) return null;
@@ -228,9 +380,42 @@ function normalizeDirectoryProfile(payload) {
     typeof profile.visible !== "boolean" ||
     !(typeof profile.displayName === "string" || (!profile.visible && profile.displayName == null)) ||
     profile.displayName?.length > 120 ||
-    (profile.visible && profile.displayName.trim().length < 2)
+    (profile.visible && profile.displayName.trim().length < 2) ||
+    !(profile.hometown === null || (typeof profile.hometown === "string" && profile.hometown.length <= 100)) ||
+    !Array.isArray(profile.languages) || profile.languages.length > 10 ||
+    profile.languages.some((language) => typeof language !== "string" || language.length < 1 || language.length > 40) ||
+    !profile.vehicle || typeof profile.vehicle !== "object" || Array.isArray(profile.vehicle) ||
+    ["make", "model", "color"].some((key) => !(profile.vehicle[key] === null || (typeof profile.vehicle[key] === "string" && profile.vehicle[key].length <= 80))) ||
+    !(profile.drivingStory === null || (typeof profile.drivingStory === "string" && profile.drivingStory.length <= 500)) ||
+    !(profile.licensePlate === null || (typeof profile.licensePlate === "string" && profile.licensePlate.length <= 20)) ||
+    typeof profile.photoAvailable !== "boolean" ||
+    !(profile.photoUrl === undefined || profile.photoUrl === null || isSafeDriverPhotoUrl(profile.photoUrl))
   ) return null;
-  return { visible: profile.visible, displayName: profile.displayName || "" };
+  return {
+    visible: profile.visible,
+    displayName: profile.displayName || "",
+    hometown: profile.hometown || "",
+    languages: [...profile.languages],
+    vehicle: { make: profile.vehicle.make || "", model: profile.vehicle.model || "", color: profile.vehicle.color || "" },
+    drivingStory: profile.drivingStory || "",
+    licensePlate: profile.licensePlate || "",
+    photoAvailable: profile.photoAvailable,
+    photoUrl: profile.photoUrl || null,
+  };
+}
+
+function isSafeDriverPhotoUrl(value, upload = false) {
+  try {
+    const url = new URL(value);
+    const expectedPath = upload
+      ? "/storage/v1/object/upload/sign/driver-profile-private/"
+      : "/storage/v1/object/sign/driver-profile-private/";
+    return url.protocol === "https:" && url.hostname.endsWith(".supabase.co") &&
+      url.pathname.includes(expectedPath) && url.searchParams.has("token") &&
+      !url.username && !url.password && !url.hash;
+  } catch {
+    return false;
+  }
 }
 
 function normalizeRatesResponse(payload) {
@@ -400,6 +585,119 @@ function normalizeAvailability(availability) {
   }));
 }
 
+function normalizePaymentIntent(payload, { tip = false } = {}) {
+  const payment = payload?.payment;
+  if (!payment || typeof payment !== "object" || Array.isArray(payment) ||
+    typeof payment.paymentIntentId !== "string" || !/^pi_[A-Za-z0-9]+$/.test(payment.paymentIntentId) ||
+    typeof payment.clientSecret !== "string" || !payment.clientSecret.startsWith(`${payment.paymentIntentId}_secret_`) ||
+    typeof payment.publishableKey !== "string" || !/^pk_test_[A-Za-z0-9_]{20,}$/.test(payment.publishableKey) ||
+    !Number.isSafeInteger(payment.amountCents) || payment.amountCents < 1 || payment.amountCents > 500_000 ||
+    payment.currency !== "usd" || payment.testMode !== true ||
+    (tip && (!isUuid(payment.tipId) || payment.amountCents < 50 || payment.amountCents > 10_000)) ||
+    (!tip && payment.tipId !== undefined)
+  ) return null;
+  return {
+    paymentIntentId: payment.paymentIntentId,
+    clientSecret: payment.clientSecret,
+    publishableKey: payment.publishableKey,
+    amountCents: payment.amountCents,
+    currency: "usd",
+    testMode: true,
+    ...(tip ? { tipId: payment.tipId } : {}),
+  };
+}
+
+function normalizeDriverRoute(payload) {
+  const route = payload?.route;
+  const geometry = route?.geometry;
+  if (!route || typeof route !== "object" || !Number.isFinite(route.distanceMeters) || route.distanceMeters < 0 ||
+    route.distanceMeters > 4_100_000 || !Number.isInteger(route.durationSeconds) || route.durationSeconds < 0 ||
+    route.durationSeconds > 86_400 || geometry?.type !== "LineString" || !Array.isArray(geometry.coordinates) ||
+    geometry.coordinates.length < 2 || geometry.coordinates.length > 10_000 ||
+    geometry.coordinates.some((point) => !Array.isArray(point) || point.length < 2 ||
+      !validCoordinate(Number(point[1]), Number(point[0])))) return null;
+  return {
+    distanceMeters: route.distanceMeters,
+    durationSeconds: route.durationSeconds,
+    geometry: { type: "LineString", coordinates: geometry.coordinates.map((point) => [Number(point[0]), Number(point[1])]) },
+  };
+}
+
+function normalizeDriverFeedback(payload) {
+  if (!Array.isArray(payload?.feedback) || payload.feedback.length > 50) return null;
+  let nextCursor = null;
+  if (payload.nextCursor !== null) {
+    const cursor = payload.nextCursor;
+    if (!cursor || typeof cursor !== "object" || Array.isArray(cursor) ||
+      typeof cursor.createdAt !== "string" || cursor.createdAt.length > 64 ||
+      !Number.isFinite(Date.parse(cursor.createdAt)) || !isUuid(cursor.bookingId)) return null;
+    nextCursor = { createdAt: cursor.createdAt, bookingId: cursor.bookingId };
+  }
+  const feedback = payload.feedback.map((entry) => {
+    if (!entry || typeof entry !== "object" || Array.isArray(entry) || !isUuid(entry.bookingId) ||
+      !Number.isInteger(entry.stars) || entry.stars < 1 || entry.stars > 5 ||
+      !(entry.comment === null || (typeof entry.comment === "string" && entry.comment.length <= 1000)) ||
+      typeof entry.createdAt !== "string" || !Number.isFinite(Date.parse(entry.createdAt))) return null;
+    return { bookingId: entry.bookingId, stars: entry.stars, comment: entry.comment, createdAt: entry.createdAt };
+  });
+  if (feedback.some((entry) => entry === null)) return null;
+  return { feedback, nextCursor };
+}
+
+function normalizeSupportConversation(payload, { includeUser = false } = {}) {
+  const conversation = payload?.conversation;
+  if (!conversation || typeof conversation !== "object" || Array.isArray(conversation) || !isUuid(conversation.id) ||
+    !SUPPORT_CONVERSATION_STATUSES.has(conversation.status) ||
+    !(conversation.bookingId === null || isUuid(conversation.bookingId)) ||
+    typeof conversation.updatedAt !== "string" || !Number.isFinite(Date.parse(conversation.updatedAt)) ||
+    !Array.isArray(conversation.messages) || conversation.messages.length > 200) return null;
+  const messages = conversation.messages.map((message) => {
+    if (!message || typeof message !== "object" || Array.isArray(message) || !isUuid(message.id) ||
+      !["user", "assistant", "owner"].includes(message.sender) || typeof message.message !== "string" ||
+      message.message.length > 4000 || typeof message.createdAt !== "string" || !Number.isFinite(Date.parse(message.createdAt))) return null;
+    return { id: message.id, sender: message.sender, message: message.message, createdAt: message.createdAt };
+  });
+  if (messages.some((message) => message === null)) return null;
+  const value = {
+    id: conversation.id,
+    status: conversation.status,
+    bookingId: conversation.bookingId,
+    updatedAt: conversation.updatedAt,
+    escalated: conversation.status === "escalated",
+    messages,
+  };
+  if (includeUser) {
+    const user = conversation.user;
+    if (!user || !isUuid(user.id) || !(user.fullName === null || typeof user.fullName === "string") ||
+      !(user.email === null || typeof user.email === "string")) return null;
+    value.user = { id: user.id, fullName: user.fullName, email: user.email };
+  }
+  return value;
+}
+
+function normalizeAdminSupportList(payload) {
+  if (!Array.isArray(payload?.conversations) || payload.conversations.length > 50) return null;
+  let nextCursor = null;
+  if (payload.nextCursor !== null) {
+    const cursor = payload.nextCursor;
+    if (!cursor || typeof cursor !== "object" || Array.isArray(cursor) ||
+      typeof cursor.updatedAt !== "string" || cursor.updatedAt.length > 64 ||
+      !Number.isFinite(Date.parse(cursor.updatedAt)) || !isUuid(cursor.id)) return null;
+    nextCursor = { updatedAt: cursor.updatedAt, id: cursor.id };
+  }
+  const conversations = payload.conversations.map((entry) => {
+    if (!entry || typeof entry !== "object" || Array.isArray(entry) || !isUuid(entry.id) ||
+      !SUPPORT_CONVERSATION_STATUSES.has(entry.status) || !(entry.bookingId === null || isUuid(entry.bookingId)) ||
+      !entry.user || !isUuid(entry.user.id) || !(entry.user.fullName === null || typeof entry.user.fullName === "string") ||
+      !(entry.user.email === null || typeof entry.user.email === "string") ||
+      typeof entry.createdAt !== "string" || !Number.isFinite(Date.parse(entry.createdAt)) ||
+      typeof entry.updatedAt !== "string" || !Number.isFinite(Date.parse(entry.updatedAt))) return null;
+    return { ...entry, user: { ...entry.user } };
+  });
+  if (conversations.some((entry) => entry === null)) return null;
+  return { conversations, nextCursor };
+}
+
 /**
  * Create a same-origin client for Steadlane's authenticated Worker API.
  * Auth tokens are fetched just before each call and are never put in URLs.
@@ -464,6 +762,28 @@ export function createBookingApi(authClient) {
       return normalizeProfile(payload?.profile);
     },
 
+    async getMyDriverAccessApplication() {
+      const payload = await request("/api/driver-access-application");
+      if (!payload || typeof payload !== "object" || !Object.hasOwn(payload, "application")) {
+        throw new Error("The driver access request returned invalid details.");
+      }
+      const application = normalizeMyDriverAccessApplication(payload.application);
+      if (payload.application !== null && !application) {
+        throw new Error("The driver access request returned invalid details.");
+      }
+      return { application };
+    },
+
+    async submitDriverAccessApplication() {
+      const payload = await request("/api/driver-access-application", {
+        method: "POST",
+        body: {},
+      });
+      const application = normalizeMyDriverAccessApplication(payload?.application);
+      if (!application) throw new Error("The driver access request could not be confirmed.");
+      return { application };
+    },
+
     async searchAddresses(query, { signal, fullAddress = false } = {}) {
       const params = new URLSearchParams({ q: String(query ?? "") });
       if (fullAddress) params.set("mode", "full");
@@ -477,6 +797,9 @@ export function createBookingApi(authClient) {
     },
 
     async createBooking({ quoteId, idempotencyKey, paymentMethod, requestedDriverId = null }) {
+      if (paymentMethod !== "card") {
+        throw new TypeError("Ride requests require in-app card checkout.");
+      }
       if (requestedDriverId !== null && !isUuid(requestedDriverId)) {
         throw new TypeError("Choose a valid preferred driver.");
       }
@@ -529,17 +852,264 @@ export function createBookingApi(authClient) {
       return { profile };
     },
 
-    async updateDriverDirectoryProfile({ visible, displayName } = {}) {
-      if (typeof visible !== "boolean" || typeof displayName !== "string" || displayName.length > 120 || (visible && displayName.trim().length < 2)) {
-        throw new TypeError("Enter a display name between 2 and 120 characters to opt in.");
+    async updateDriverDirectoryProfile({ visible, displayName, hometown = "", languages = [], vehicle = {}, drivingStory = "", licensePlate = "" } = {}) {
+      const safeVehicle = {
+        make: typeof vehicle.make === "string" ? vehicle.make.trim() : "",
+        model: typeof vehicle.model === "string" ? vehicle.model.trim() : "",
+        color: typeof vehicle.color === "string" ? vehicle.color.trim() : "",
+      };
+      const safeLanguages = Array.isArray(languages) ? languages.map((language) => typeof language === "string" ? language.trim() : "") : null;
+      if (typeof visible !== "boolean" || typeof displayName !== "string" || displayName.length > 120 ||
+        (visible && displayName.trim().length < 2) || typeof hometown !== "string" || hometown.length > 100 ||
+        !safeLanguages || safeLanguages.length > 10 || safeLanguages.some((language) => language.length < 1 || language.length > 40) ||
+        new Set(safeLanguages.map((language) => language.toLowerCase())).size !== safeLanguages.length ||
+        Object.values(safeVehicle).some((part) => part.length > 80) || typeof drivingStory !== "string" || drivingStory.length > 500 ||
+        typeof licensePlate !== "string" || licensePlate.length > 20 || (visible &&
+          (hometown.trim().length < 2 || safeLanguages.length < 1 || !safeVehicle.make || !safeVehicle.model || !safeVehicle.color || !licensePlate.trim()))) {
+        throw new TypeError("Check the display name, hometown, languages, vehicle, story, and plate before saving.");
       }
       const payload = await request("/api/driver/directory-profile", {
         method: "PATCH",
-        body: { visible, displayName: displayName.trim() },
+        body: {
+          visible,
+          displayName: displayName.trim(),
+          hometown: hometown.trim(),
+          languages: safeLanguages,
+          vehicle: safeVehicle,
+          drivingStory: drivingStory.trim(),
+          licensePlate: licensePlate.trim().toUpperCase(),
+        },
       });
       const profile = normalizeDirectoryProfile(payload);
       if (!profile) throw new Error("The directory profile returned an invalid response.");
       return { profile };
+    },
+
+    async createBookingPaymentIntent({ bookingId }) {
+      if (!isUuid(bookingId)) throw new TypeError("The ride request ID is invalid.");
+      const payload = await request(`/api/bookings/${encodeURIComponent(bookingId)}/payment-intent`, { method: "POST", body: {} });
+      const payment = normalizePaymentIntent(payload);
+      if (!payment) throw new Error("The payment service returned an invalid test payment.");
+      return { payment };
+    },
+
+    async createTipPaymentIntent({ bookingId, amountCents }) {
+      if (!isUuid(bookingId) || !Number.isSafeInteger(amountCents) || amountCents < 50 || amountCents > 10_000) {
+        throw new TypeError("Choose a valid completed ride and a tip between $0.50 and $100.00.");
+      }
+      const payload = await request(`/api/bookings/${encodeURIComponent(bookingId)}/tip-payment-intent`, {
+        method: "POST", body: { amountCents },
+      });
+      const payment = normalizePaymentIntent(payload, { tip: true });
+      if (!payment) throw new Error("The tip service returned an invalid test payment.");
+      return { payment };
+    },
+
+    async getBookingTip({ bookingId }) {
+      if (!isUuid(bookingId)) throw new TypeError("The ride request ID is invalid.");
+      const payload = await request(`/api/bookings/${encodeURIComponent(bookingId)}/tip`);
+      if (payload?.tip === null) return { tip: null };
+      const tip = payload?.tip;
+      if (!tip || !TIP_STATUSES.has(tip.status) || !Number.isSafeInteger(tip.amountCents) || tip.amountCents < 50 || tip.amountCents > 10_000 ||
+        typeof tip.createdAt !== "string" || !Number.isFinite(Date.parse(tip.createdAt))) throw new Error("The tip status is invalid.");
+      return { tip: { amountCents: tip.amountCents, status: tip.status, createdAt: tip.createdAt, currency: "USD" } };
+    },
+
+    async submitRideRating({ bookingId, stars, comment = "" }) {
+      if (!isUuid(bookingId) || !Number.isInteger(stars) || stars < 1 || stars > 5 || typeof comment !== "string" || comment.trim().length > 1000) {
+        throw new TypeError("Choose a one-to-five-star rating and an optional comment up to 1,000 characters.");
+      }
+      const payload = await request(`/api/bookings/${encodeURIComponent(bookingId)}/rating`, {
+        method: "POST", body: { stars, ...(comment.trim() ? { comment: comment.trim() } : {}) },
+      });
+      const rating = payload?.rating;
+      if (!rating || rating.stars !== stars || typeof rating.createdAt !== "string" || !Number.isFinite(Date.parse(rating.createdAt)) || Object.hasOwn(rating, "comment")) {
+        throw new Error("The service did not confirm the ride rating.");
+      }
+      return { rating: { stars: rating.stars, createdAt: rating.createdAt } };
+    },
+
+    async getAssignedDriverProfile({ bookingId }) {
+      if (!isUuid(bookingId)) throw new TypeError("The ride request ID is invalid.");
+      const payload = await request(`/api/bookings/${encodeURIComponent(bookingId)}/driver-profile`);
+      const profile = normalizeDirectoryProfile(payload);
+      if (!profile || !profile.licensePlate) throw new Error("The assigned driver details are unavailable.");
+      return { profile };
+    },
+
+    async getDriverRouteEstimate({ bookingId, origin }) {
+      if (!isUuid(bookingId) || !origin || !validCoordinate(origin.latitude, origin.longitude)) {
+        throw new TypeError("The pickup route request is invalid.");
+      }
+      const payload = await request("/api/driver/route-estimate", {
+        method: "POST", body: { bookingId, origin: { latitude: origin.latitude, longitude: origin.longitude } },
+      });
+      const route = normalizeDriverRoute(payload);
+      if (!route) throw new Error("The pickup road route could not be loaded.");
+      return { route };
+    },
+
+    async createDriverPhotoUploadUrl({ contentType, byteLength }) {
+      if (!new Set(["image/jpeg", "image/png", "image/webp"]).has(contentType) ||
+        !Number.isSafeInteger(byteLength) || byteLength < 1 || byteLength > 2_097_152) {
+        throw new TypeError("Choose a JPEG, PNG, or WebP photo smaller than 2 MiB.");
+      }
+      const payload = await request("/api/driver/directory-profile/photo-upload-url", {
+        method: "POST", body: { contentType, byteLength },
+      });
+      const upload = payload?.upload;
+      if (!upload || !isUuid(upload.photoId) || !isSafeDriverPhotoUrl(upload.url, true) || upload.method !== "PUT" ||
+        upload.contentType !== contentType || upload.headers?.["x-upsert"] !== "true" ||
+        typeof upload.expiresAt !== "string" || !Number.isFinite(Date.parse(upload.expiresAt)) || Date.parse(upload.expiresAt) <= Date.now()) {
+        throw new Error("The photo upload service returned invalid details.");
+      }
+      return { upload: {
+        photoId: upload.photoId,
+        url: upload.url,
+        method: "PUT",
+        contentType,
+        headers: { "x-upsert": "true" },
+        expiresAt: upload.expiresAt,
+      } };
+    },
+
+    async uploadDriverProfilePhoto({ url, contentType, headers, bytes }) {
+      const isBinary = bytes instanceof Blob || bytes instanceof ArrayBuffer || bytes instanceof Uint8Array;
+      const byteLength = bytes instanceof Blob ? bytes.size : bytes instanceof ArrayBuffer ? bytes.byteLength : bytes?.byteLength;
+      if (!isSafeDriverPhotoUrl(url, true) || !new Set(["image/jpeg", "image/png", "image/webp"]).has(contentType) ||
+        !isBinary || !Number.isSafeInteger(byteLength) || byteLength < 1 || byteLength > 2_097_152 ||
+        !headers || headers["x-upsert"] !== "true") throw new TypeError("The driver photo upload is invalid.");
+      let response;
+      try {
+        response = await fetch(url, {
+          method: "PUT",
+          headers: { "content-type": contentType, "cache-control": "no-store", "x-upsert": "true" },
+          body: bytes,
+          credentials: "omit",
+          cache: "no-store",
+        });
+      } catch {
+        throw new Error("The photo could not be uploaded. Check your connection and try again.");
+      }
+      if (!response.ok) throw new Error("The photo could not be uploaded. Try again.");
+      return { uploaded: true };
+    },
+
+    async finalizeDriverPhotoUpload({ photoId }) {
+      if (!isUuid(photoId)) throw new TypeError("The photo upload ID is invalid.");
+      const payload = await request("/api/driver/directory-profile/photo", { method: "POST", body: { photoId } });
+      const profile = normalizeDirectoryProfile(payload);
+      if (!profile || !profile.photoAvailable) throw new Error("The driver photo could not be saved.");
+      return { profile };
+    },
+
+    async deleteDriverPhoto() {
+      const payload = await request("/api/driver/directory-profile/photo", { method: "DELETE" });
+      const profile = normalizeDirectoryProfile(payload);
+      if (!profile || profile.photoAvailable) throw new Error("The driver photo could not be removed.");
+      return { profile };
+    },
+
+    async getDriverFeedback({ cursor = null } = {}) {
+      if (cursor !== null && (!cursor || typeof cursor !== "object" || Array.isArray(cursor) ||
+        Object.keys(cursor).some((key) => !["createdAt", "bookingId"].includes(key)) ||
+        typeof cursor.createdAt !== "string" || cursor.createdAt.length > 64 ||
+        !Number.isFinite(Date.parse(cursor.createdAt)) || !isUuid(cursor.bookingId))) {
+        throw new TypeError("The driver feedback list position is invalid.");
+      }
+      const params = new URLSearchParams();
+      if (cursor !== null) {
+        params.set("cursorCreatedAt", cursor.createdAt);
+        params.set("cursorBookingId", cursor.bookingId);
+      }
+      const path = cursor === null ? "/api/driver/feedback" : `/api/driver/feedback?${params}`;
+      const payload = await request(path);
+      const feedback = normalizeDriverFeedback(payload);
+      if (!feedback) throw new Error("Driver feedback returned invalid details.");
+      return feedback;
+    },
+
+    async askSupportAssistant({ conversationId = null, bookingId = null, message, messageId = crypto.randomUUID() } = {}) {
+      if ((conversationId !== null && !isUuid(conversationId)) || (bookingId !== null && !isUuid(bookingId)) ||
+        !isUuid(messageId) || typeof message !== "string" || message.trim().length < 1 || message.trim().length > 2000) {
+        throw new TypeError("Write a support message of up to 2,000 characters.");
+      }
+      const payload = await request("/api/support/assistant", {
+        method: "POST", body: { conversationId, bookingId, messageId, message: message.trim() },
+      });
+      if (!isUuid(payload?.conversationId) || typeof payload.reply !== "string" || payload.reply.length > 2000 ||
+        typeof payload.escalated !== "boolean" || !(payload.ticketId === null || isUuid(payload.ticketId)) ||
+        typeof payload.emergency !== "boolean" || !SUPPORT_ALERT_DELIVERY_STATUSES.has(payload.alertDeliveryStatus)) {
+        throw new Error("The support service returned an invalid response.");
+      }
+      return {
+        conversationId: payload.conversationId,
+        reply: payload.reply,
+        escalated: payload.escalated,
+        ticketId: payload.ticketId,
+        emergency: payload.emergency,
+        alertDeliveryStatus: payload.alertDeliveryStatus,
+      };
+    },
+
+    async getSupportConversation({ conversationId }) {
+      if (!isUuid(conversationId)) throw new TypeError("The support conversation ID is invalid.");
+      const payload = await request(`/api/support/conversations/${encodeURIComponent(conversationId)}`);
+      const conversation = normalizeSupportConversation(payload);
+      if (!conversation) throw new Error("The support conversation returned invalid details.");
+      return { conversation };
+    },
+
+    async listAdminSupportConversations({ status = "open", before = null } = {}) {
+      if (!new Set(["all", "open", "escalated", "resolved"]).has(status) ||
+        (before !== null && (!before || typeof before !== "object" || Array.isArray(before) ||
+          Object.keys(before).some((key) => !["updatedAt", "id"].includes(key)) ||
+          typeof before.updatedAt !== "string" || before.updatedAt.length > 64 ||
+          !Number.isFinite(Date.parse(before.updatedAt)) || !isUuid(before.id)))) {
+        throw new TypeError("Choose a valid support queue filter.");
+      }
+      const params = new URLSearchParams({ status });
+      if (before) {
+        params.set("before", before.updatedAt);
+        params.set("beforeId", before.id);
+      }
+      const payload = await request(`/api/admin/support/conversations?${params}`);
+      const page = normalizeAdminSupportList(payload);
+      if (!page) throw new Error("The support queue returned invalid details.");
+      return page;
+    },
+
+    async getAdminSupportConversation({ conversationId }) {
+      if (!isUuid(conversationId)) throw new TypeError("The support conversation ID is invalid.");
+      const payload = await request(`/api/admin/support/conversations/${encodeURIComponent(conversationId)}`);
+      const conversation = normalizeSupportConversation(payload, { includeUser: true });
+      if (!conversation) throw new Error("The support conversation returned invalid details.");
+      return { conversation };
+    },
+
+    async replyAdminSupportConversation({ conversationId, message }) {
+      if (!isUuid(conversationId) || typeof message !== "string" || message.trim().length < 1 || message.trim().length > 2000) {
+        throw new TypeError("Write a support reply of up to 2,000 characters.");
+      }
+      const payload = await request(`/api/admin/support/conversations/${encodeURIComponent(conversationId)}/reply`, {
+        method: "POST", body: { message: message.trim() },
+      });
+      const value = payload?.message;
+      if (!value || !isUuid(value.id) || value.sender !== "owner" || value.message !== message.trim() ||
+        typeof value.createdAt !== "string" || !Number.isFinite(Date.parse(value.createdAt))) throw new Error("The support reply could not be confirmed.");
+      return { message: value };
+    },
+
+    async setAdminSupportConversationStatus({ conversationId, status }) {
+      if (!isUuid(conversationId) || !SUPPORT_CONVERSATION_STATUSES.has(status)) throw new TypeError("Choose a valid support status.");
+      const payload = await request(`/api/admin/support/conversations/${encodeURIComponent(conversationId)}`, {
+        method: "PATCH", body: { status },
+      });
+      if (payload?.conversation?.id !== conversationId || payload.conversation.status !== status ||
+        typeof payload.conversation.updatedAt !== "string" || !Number.isFinite(Date.parse(payload.conversation.updatedAt))) {
+        throw new Error("The support status could not be confirmed.");
+      }
+      return { conversation: payload.conversation };
     },
 
     async updateAdminRates({ rates } = {}) {
@@ -584,20 +1154,86 @@ export function createBookingApi(authClient) {
       return page;
     },
 
-    async updateAdminAccountRole({ accountId, role } = {}) {
+    async updateAdminAccountRole({ accountId, role, checksAttested = false } = {}) {
       if (!isUuid(accountId)) throw new TypeError("Choose a valid account.");
       if (!["passenger", "driver"].includes(role)) {
         throw new TypeError("Choose passenger-only or driver and passenger access.");
       }
+      if (typeof checksAttested !== "boolean" || checksAttested !== (role === "driver")) {
+        throw new TypeError(
+          role === "driver"
+            ? "Confirm that the off-app license, insurance, and background checks are complete before granting driver access."
+            : "Passenger-only access does not include a driver-check attestation.",
+        );
+      }
+      const body = { role };
+      if (role === "driver") body.checksAttested = true;
       const payload = await request("/api/admin/accounts/" + encodeURIComponent(accountId) + "/role", {
         method: "PATCH",
-        body: { role },
+        body,
       });
       const account = normalizeAdminAccount(payload?.account);
       if (!account || account.emailConfirmedAt === null || account.role !== role) {
         throw new Error("The account role could not be confirmed.");
       }
       return { account };
+    },
+
+    async listAdminDriverAccessApplications({ status = "pending", search = "", cursor = null, signal } = {}) {
+      if (!DRIVER_ACCESS_APPLICATION_STATUSES.has(status) && status !== "all") {
+        throw new TypeError("Choose a valid driver access status.");
+      }
+      if (typeof search !== "string") throw new TypeError("Search driver access requests by name or email.");
+      const normalizedSearch = search.trim();
+      if (normalizedSearch.length > 120 || /[\u0000-\u001f\u007f]/.test(normalizedSearch)) {
+        throw new TypeError("Search with up to 120 letters or numbers.");
+      }
+      if (cursor !== null && (
+        !cursor || typeof cursor !== "object" || Array.isArray(cursor) ||
+        typeof cursor.submittedAt !== "string" || !Number.isFinite(Date.parse(cursor.submittedAt)) ||
+        !isUuid(cursor.id)
+      )) {
+        throw new TypeError("The driver access list cursor is invalid. Refresh and try again.");
+      }
+      const params = new URLSearchParams({ status });
+      if (normalizedSearch) params.set("search", normalizedSearch);
+      if (cursor) {
+        params.set("afterSubmittedAt", cursor.submittedAt);
+        params.set("afterId", cursor.id);
+      }
+      const payload = await request(`/api/admin/driver-access-applications?${params.toString()}`, { signal });
+      const page = normalizeAdminDriverAccessApplicationPage(payload);
+      if (!page) throw new Error("The driver access list returned invalid details.");
+      return page;
+    },
+
+    async reviewAdminDriverAccessApplication({ applicationId, decision, checksAttested = false } = {}) {
+      if (!isUuid(applicationId)) throw new TypeError("Choose a valid driver access request.");
+      if (!DRIVER_ACCESS_APPLICATION_DECISIONS.has(decision)) {
+        throw new TypeError("Choose approve or decline.");
+      }
+      if (typeof checksAttested !== "boolean" || checksAttested !== (decision === "approved")) {
+        throw new TypeError(
+          decision === "approved"
+            ? "Confirm that the off-app license, insurance, and background checks are complete before approval."
+            : "A declined request cannot include an approval attestation.",
+        );
+      }
+      const body = { decision };
+      if (decision === "approved") body.checksAttested = true;
+      const payload = await request(
+        "/api/admin/driver-access-applications/" + encodeURIComponent(applicationId),
+        { method: "PATCH", body },
+      );
+      const application = normalizeAdminDriverAccessApplication(payload?.application);
+      if (
+        !application || application.status !== decision ||
+        application.checksAttested !== (decision === "approved") ||
+        (decision === "approved" && application.emailConfirmedAt === null)
+      ) {
+        throw new Error("The driver access decision could not be confirmed.");
+      }
+      return { application };
     },
 
     async listBookings() {
@@ -700,14 +1336,6 @@ export function createBookingApi(authClient) {
       return { ticket };
     },
 
-    async markPaymentReceived({ bookingId }) {
-      const payload = await request(`/api/bookings/${encodeURIComponent(bookingId)}/payment-received`, {
-        method: "POST",
-        body: {},
-      });
-      return { booking: normalizeBooking(payload?.booking) };
-    },
-
     async getDriverAvailability() {
       const payload = await request("/api/driver/availability");
       return normalizeAvailability(payload?.availability);
@@ -721,21 +1349,8 @@ export function createBookingApi(authClient) {
       return normalizeAvailability(payload?.availability);
     },
 
-    async createRecurringBooking({ quoteId, idempotencyKey, weekdays, startDate, endDate, pickupTime, paymentMethod, requestedDriverId = null }) {
-      if (requestedDriverId !== null && !isUuid(requestedDriverId)) {
-        throw new TypeError("Choose a valid preferred driver.");
-      }
-      const body = { quoteId, idempotencyKey, weekdays, startDate, endDate, pickupTime, paymentMethod };
-      if (requestedDriverId !== null) body.requestedDriverId = requestedDriverId;
-      const payload = await request("/api/recurring-bookings", {
-        method: "POST",
-        body,
-      });
-      const bookings = Array.isArray(payload?.bookings) ? payload.bookings : [];
-      return {
-        series: normalizeSeries(payload?.series),
-        bookings: bookings.map(normalizeBooking).filter(Boolean),
-      };
+    async createRecurringBooking() {
+      throw new Error("Weekly ride requests are unavailable until card authorization and dispatch are verified.");
     },
 
     async cancelRecurringBooking({ seriesId }) {

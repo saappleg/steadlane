@@ -1,5 +1,68 @@
 begin;
 
+-- Private append-only access history shared by account-role grants and
+-- driver-access application reviews in the dependent migration.
+create table if not exists private.driver_access_audit_events (
+  id uuid primary key default pg_catalog.gen_random_uuid(),
+  application_id uuid,
+  target_account_id uuid not null,
+  actor_id uuid not null,
+  event_type text not null check (event_type in ('submitted', 'approved', 'declined', 'direct_role_change')),
+  source text not null check (source in ('applicant_submission', 'application_review', 'direct_role_grant')),
+  outcome text not null check (outcome in ('pending', 'approved', 'declined', 'driver', 'passenger')),
+  submission_number integer,
+  checks_attested boolean not null default false,
+  attested_by uuid,
+  attested_at timestamptz,
+  created_at timestamptz not null default pg_catalog.clock_timestamp(),
+  constraint driver_access_audit_event_subject_check check (
+    (
+      event_type in ('submitted', 'approved', 'declined')
+      and application_id is not null
+      and (
+        (event_type = 'submitted' and source = 'applicant_submission')
+        or (event_type in ('approved', 'declined') and source in ('application_review', 'direct_role_grant'))
+      )
+      and submission_number is not null
+      and submission_number between 1 and 1000000
+      and (
+        (event_type = 'submitted' and outcome = 'pending')
+        or (event_type = 'approved' and outcome = 'approved')
+        or (event_type = 'declined' and outcome = 'declined')
+      )
+    )
+    or (
+      event_type = 'direct_role_change'
+      and source = 'direct_role_grant'
+      and application_id is null
+      and submission_number is null
+      and outcome in ('driver', 'passenger')
+    )
+  ),
+  constraint driver_access_audit_event_attestation_check check (
+    (
+      (event_type = 'approved' or (event_type = 'direct_role_change' and outcome = 'driver'))
+      and checks_attested
+      and attested_by = actor_id
+      and attested_at = created_at
+    )
+    or (
+      not checks_attested
+      and attested_by is null
+      and attested_at is null
+      and (event_type in ('submitted', 'declined') or outcome = 'passenger')
+    )
+  )
+);
+create index if not exists driver_access_audit_account_history_idx
+  on private.driver_access_audit_events (target_account_id, created_at desc, id desc);
+create index if not exists driver_access_audit_application_history_idx
+  on private.driver_access_audit_events (application_id, created_at desc, id desc)
+  where application_id is not null;
+alter table private.driver_access_audit_events enable row level security;
+revoke all on table private.driver_access_audit_events
+  from public, anon, authenticated, service_role;
+
 create or replace function public.admin_list_accounts(
   p_search text default null,
   p_after_created_at timestamptz default null,
@@ -91,9 +154,11 @@ revoke all on function public.admin_list_accounts(text, timestamptz, uuid, integ
 grant execute on function public.admin_list_accounts(text, timestamptz, uuid, integer)
   to authenticated;
 
-create or replace function public.admin_set_account_role(
+drop function if exists public.admin_set_account_role(uuid, text);
+create function public.admin_set_account_role(
   p_account_id uuid,
-  p_role text
+  p_role text,
+  p_checks_attested boolean
 )
 returns table (
   id uuid,
@@ -114,6 +179,7 @@ declare
   v_current_role text;
   v_email_confirmed_at timestamptz;
   v_created_at timestamptz;
+  v_decision_at timestamptz;
 begin
   if v_user_id is null then
     raise exception using errcode = '42501', message = 'Authentication required';
@@ -128,6 +194,15 @@ begin
   end if;
   if p_account_id is null or p_role is null or p_role not in ('passenger', 'driver') then
     raise exception using errcode = '22023', message = 'Account role is invalid';
+  end if;
+  if p_role = 'driver' and p_checks_attested is not true then
+    raise exception using errcode = 'P0001', message = 'Owner attestation is required for driver role assignment';
+  end if;
+  if p_role = 'passenger' and p_checks_attested is not false then
+    raise exception using errcode = '22023', message = 'Passenger role changes cannot include a driver attestation';
+  end if;
+  if p_role = 'driver' and p_account_id = v_user_id then
+    raise exception using errcode = 'P0001', message = 'Administrators cannot grant themselves driver access';
   end if;
 
   select
@@ -179,6 +254,29 @@ begin
   set role = p_role
   where profile.id = p_account_id;
 
+  v_decision_at := pg_catalog.clock_timestamp();
+  insert into private.driver_access_audit_events (
+    target_account_id,
+    actor_id,
+    event_type,
+    source,
+    outcome,
+    created_at,
+    checks_attested,
+    attested_by,
+    attested_at
+  ) values (
+    p_account_id,
+    v_user_id,
+    'direct_role_change',
+    'direct_role_grant',
+    p_role,
+    v_decision_at,
+    p_checks_attested,
+    case when p_checks_attested then v_user_id else null end,
+    case when p_checks_attested then v_decision_at else null end
+  );
+
   return query
   select
     p_account_id,
@@ -189,9 +287,10 @@ begin
     v_created_at;
 end;
 $function$;
-revoke all on function public.admin_set_account_role(uuid, text)
+-- The old two-argument signature is dropped above; clients must use the attestation parameter.
+revoke all on function public.admin_set_account_role(uuid, text, boolean)
   from public, anon, authenticated, service_role;
-grant execute on function public.admin_set_account_role(uuid, text)
+grant execute on function public.admin_set_account_role(uuid, text, boolean)
   to authenticated;
 
 commit;

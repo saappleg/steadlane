@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#123d38">
+    <meta name="description" content="Preview privacy notice for Steadlane's passenger and driver beta.">
+    <title>Privacy notice | Steadlane</title>
+    <link rel="canonical" href="https://steadlane.sapplegater.workers.dev/privacy">
+    <link rel="icon" type="image/svg+xml" href="./assets/steadlane-icon.svg">
+    <link rel="stylesheet" href="./src/styles.css?v=17">
+  </head>
+  <body>
+    <a class="skip-link" href="#main-content">Skip to main content</a>
+    <header class="site-header">
+      <div class="site-header__inner">
+        <a class="brand" href="./" aria-label="Steadlane home">steadlane</a>
+        <nav class="site-nav" aria-label="Site navigation"><a class="nav-button" href="./">Plan a ride</a></nav>
+      </div>
+    </header>
+    <main id="main-content" class="page-shell legal-document">
+      <p class="eyebrow">Preview notice · updated December 10, 2026</p>
+      <h1>Privacy notice</h1>
+      <p class="legal-document__lead">This notice describes the data flows in the current Steadlane beta. Production ride requests, live ride updates, payment, driver feedback, tips, and support are closed while their launch checks are incomplete.</p>
+      <p class="legal-document__notice" role="note">This is not a complete launch privacy notice. Steadlane still needs to publish its operating identity, a working privacy contact, data retention periods, and a deletion request process before accepting live rides.</p>
+
+      <h2>Information Steadlane handles</h2>
+      <ul>
+        <li><strong>Account information:</strong> email address, name, and optional phone number used for sign-in and account contact. Supabase Auth provides sign-in. The browser keeps the sign-in session in tab-scoped session storage.</li>
+        <li><strong>Trip planning:</strong> pickup, destination, optional stops, requested time, passenger count, and route and fare estimates. Address search and routing are provided by Geoapify. A route request sends selected place identifiers and trip details to Steadlane's Worker and the routing service.</li>
+        <li><strong>Ride information, when booking is enabled:</strong> trip details, fare, request and ride status, selected driver preference, and contact details needed for that ride.</li>
+        <li><strong>Driver profile information, when driver profiles are enabled:</strong> display name, hometown, languages, vehicle make, model and color, a personal driving story, license plate, and optional photo. A hometown is a city or area, not a home address. The public driver list can show the profile details and aggregate star rating; it does not show a plate or private comments. The plate and photo are returned only for an assigned ride.</li>
+        <li><strong>Pickup estimates:</strong> the web app can request one current location after the driver asks for an eligible pickup estimate. That origin point may travel through Steadlane to Geoapify for a road distance and ETA; it is not stored as ride tracking. The web app does not continuously monitor location in the background.</li>
+        <li><strong>Android reservation monitor:</strong> this separate feature is currently closed in production. When available, it starts only after the driver opts in and grants location and notification permissions. A saved home-base label and coordinates are encrypted with Android Keystore and stay in app-private storage on the device, with backups disabled. While running, an ongoing Android notification explains monitoring and provides a Stop action. The monitor checks the next assigned reservation within 24 hours every five minutes and after movement over one kilometer. For an ETA, an origin point may pass ephemerally through Steadlane to Geoapify; it is not persisted as ride tracking. Android or the user can stop the service, so monitoring is not guaranteed to continue.</li>
+        <li><strong>Live ride sharing:</strong> separately, a driver may start live location sharing for an assigned active ride so that passenger can follow the approach. The point is sent to Steadlane for ride tracking. The driver can stop sharing from the app.</li>
+        <li><strong>Ratings and comments, when feedback is enabled:</strong> a passenger can submit a one-to-five-star rating and an optional comment after a completed ride. Ratings contribute to a public aggregate. A comment is shown only to the driver for that ride.</li>
+        <li><strong>Payment information, when test payments are enabled:</strong> the embedded Stripe payment form sends payment details directly to Stripe. Steadlane receives payment identifiers and status, not the full card number. A tip is a separate optional payment that appears only after a completed ride; when enabled, the full tip is routed to the driver and Steadlane covers the Stripe processing fee. The production payment and tip gates are currently closed.</li>
+        <li><strong>Support messages:</strong> support and automated-assistant features are currently disabled. If enabled, support messages may be processed by Cloudflare Workers AI and a conversation may be sent to the Steadlane owner when escalated. The current browser flow keeps only the conversation ID in tab-scoped session storage so the rider can continue that conversation; message text is not stored in browser storage. No response time is promised.</li>
+      </ul>
+
+      <h2>Service providers</h2>
+      <p>Steadlane uses Cloudflare Workers to serve the app and its API, Supabase for authentication and database services, Geoapify for address search and routing, Stripe for payment processing when enabled, and Resend through Supabase Auth for account email. If support automation is enabled, Cloudflare Workers AI may process support messages. A provider processes information needed to supply its part of the service.</p>
+
+      <h2>Browser storage and analytics</h2>
+      <p>The sign-in session and, when enabled, a support conversation ID are stored in session storage for the current browser tab. The app also uses a service worker to cache static app files for installation and offline opening. The Android reservation monitor's home-base data stays in private app storage on that device and is not included in Android backups. No product analytics integration is present in the current app.</p>
+
+      <h2>Retention, deletion, and requests</h2>
+      <p>Steadlane has not published retention periods or a complete deletion-request process. The in-app support and privacy-request routes are not available in this preview. A working privacy contact and documented request process are required before live ride service begins.</p>
+
+      <h2>Changes and contact</h2>
+      <p>This notice is dated December 10, 2026. It may change as features are built and reviewed. A public privacy contact has not yet been established; do not send sensitive information to an unverified address.</p>
+
+      <p class="legal-document__back"><a class="button button--quiet" href="./">Return to Steadlane</a></p>
+    </main>
+    <footer class="site-footer">
+      <div class="site-footer__inner">
+        <p>Steadlane · passenger and driver beta</p>
+          <nav class="site-footer__links" aria-label="Legal information"><a href="/privacy" aria-current="page">Privacy</a><a href="/terms">Terms</a></nav>
+      </div>
+    </footer>
+  </body>
+</html>

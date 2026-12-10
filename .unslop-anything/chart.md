@@ -5,9 +5,9 @@ Platforms: Android, responsive web, installable PWA.
 Visits: on
 
 ## Top tasks
-1. Passenger: plan a route and review its provisional fare before requesting a ride.
-2. Passenger: follow an assigned driver's approach and current ride status.
-3. Driver: review requests, update an active ride, and review completed gross fares.
+1. Passenger: plan a route, review its provisional fare, and request a listed or favorited driver.
+2. Passenger: follow an assigned driver, then rate the completed ride and optionally tip afterward.
+3. Driver: manage a profile, compare an offer's pickup and trip distances, and watch reservation arrival risk.
 
 ## Users and context
 Passengers plan on phones and desktop, then may follow a driver from a phone. Drivers use the portal between rides and while working; active driving controls must stay simple and safe to reach.

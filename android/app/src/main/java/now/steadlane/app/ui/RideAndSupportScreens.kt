@@ -1,8 +1,9 @@
 package now.steadlane.app.ui
 
 import android.Manifest
-import android.content.pm.PackageManager
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Build
 import androidx.activity.compose.BackHandler
@@ -14,12 +15,18 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.Divider
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -27,6 +34,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -40,13 +48,19 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
@@ -58,9 +72,18 @@ import kotlinx.coroutines.launch
 import now.steadlane.app.AppGraph
 import now.steadlane.app.data.AdminAccount
 import now.steadlane.app.data.AdminAccountCursor
+import now.steadlane.app.data.AdminDriverAccessApplication
+import now.steadlane.app.data.DriverAccessApplicationCursor
 import now.steadlane.app.data.Booking
+import now.steadlane.app.data.MyDriverAccessApplication
 import now.steadlane.app.data.Profile
+import now.steadlane.app.data.DriverDirectoryProfile
+import now.steadlane.app.data.PaymentIntentDetails
 import now.steadlane.app.data.RideTracking
+import now.steadlane.app.data.SupportConversation
+import now.steadlane.app.data.SupportConversationMessage
+import now.steadlane.app.data.AdminSupportConversationSummary
+import now.steadlane.app.data.AdminTipReconciliation
 import now.steadlane.app.data.SupportTicket
 import now.steadlane.app.location.DriverLocationService
 import now.steadlane.app.location.RideNotifications
@@ -69,12 +92,17 @@ import now.steadlane.app.ui.components.ErrorMessage
 import now.steadlane.app.ui.components.FeatureClosed
 import now.steadlane.app.ui.components.LoadingMessage
 import now.steadlane.app.ui.components.RouteMapPanel
+import now.steadlane.app.ui.components.RideMetricWell
 import now.steadlane.app.ui.components.ScreenContent
 import now.steadlane.app.ui.components.ScreenHeading
 import now.steadlane.app.ui.components.SolidPanel
+import java.math.BigDecimal
+import java.math.RoundingMode
+import java.util.Locale
+import java.util.UUID
+import java.time.Instant
 
 private val activeRideStatuses = setOf("assigned", "driver_en_route", "arrived", "in_progress")
-private val supportCategories = listOf("safety", "ride", "payment", "account", "other")
 
 @Composable
 internal fun RideDetailScreen(
@@ -100,7 +128,22 @@ internal fun RideDetailScreen(
     var showSupport by rememberSaveable(bookingId) { mutableStateOf(false) }
     var notificationEnabled by rememberSaveable(bookingId) { mutableStateOf(false) }
     var notificationPermissionError by remember(bookingId) { mutableStateOf<String?>(null) }
-    var checkoutWorking by rememberSaveable(bookingId) { mutableStateOf(false) }
+    var paymentIntent by remember(bookingId) { mutableStateOf<PaymentIntentDetails?>(null) }
+    var paymentWorking by rememberSaveable(bookingId) { mutableStateOf(false) }
+    var assignedDriverProfile by remember(bookingId) { mutableStateOf<DriverDirectoryProfile?>(null) }
+    var assignedDriverPhoto by remember(bookingId) { mutableStateOf<ByteArray?>(null) }
+    var assignedDriverProfileError by remember(bookingId) { mutableStateOf<String?>(null) }
+    var rideTip by remember(bookingId) { mutableStateOf<now.steadlane.app.data.RideTip?>(null) }
+    var tipAmount by rememberSaveable(bookingId) { mutableStateOf("5.00") }
+    var tipPaymentIntent by remember(bookingId) { mutableStateOf<PaymentIntentDetails?>(null) }
+    var tipBusy by rememberSaveable(bookingId) { mutableStateOf(false) }
+    var tipError by rememberSaveable(bookingId) { mutableStateOf<String?>(null) }
+    var tipMessage by rememberSaveable(bookingId) { mutableStateOf<String?>(null) }
+    var ratingStars by rememberSaveable(bookingId) { mutableStateOf(0) }
+    var ratingComment by rememberSaveable(bookingId) { mutableStateOf("") }
+    var ratingBusy by rememberSaveable(bookingId) { mutableStateOf(false) }
+    var ratingError by rememberSaveable(bookingId) { mutableStateOf<String?>(null) }
+    var rideDetailsExpanded by rememberSaveable(bookingId) { mutableStateOf(false) }
 
     fun refreshRide() {
         loading = true
@@ -121,6 +164,38 @@ internal fun RideDetailScreen(
     LaunchedEffect(bookingId) { refreshRide() }
 
     val currentBooking = booking
+    LaunchedEffect(bookingId, driverMode, currentBooking?.driverId, currentBooking?.status, currentBooking?.isOwnRequest) {
+        val ride = currentBooking
+        val canViewAssignedProfile = graph.config.driverProfilesEnabled && !driverMode && ride?.isOwnRequest == true && ride.driverId != null && ride.status in activeRideStatuses
+        if (canViewAssignedProfile) {
+            assignedDriverProfile = null
+            assignedDriverPhoto = null
+            assignedDriverProfileError = null
+            try {
+                val driver = graph.api.getAssignedDriverProfile(bookingId)
+                assignedDriverProfile = driver
+                assignedDriverPhoto = driver.photoUrl?.let { graph.api.loadAssignedDriverPhoto(it) }
+            } catch (cause: Exception) {
+                assignedDriverProfileError = cause.message ?: "Assigned driver details are temporarily unavailable."
+            }
+        } else {
+            assignedDriverProfile = null
+            assignedDriverPhoto = null
+            assignedDriverProfileError = null
+        }
+    }
+
+    LaunchedEffect(bookingId, currentBooking?.status, graph.config.driverTipsEnabled) {
+        val ride = currentBooking
+        if (ride?.isOwnRequest == true && ride.status == "completed" && graph.config.driverTipsEnabled) {
+            runCatching { graph.api.getBookingTip(bookingId) }
+                .onSuccess { rideTip = it }
+                .onFailure { tipError = it.message ?: "Tip status could not be loaded." }
+        } else {
+            rideTip = null
+        }
+    }
+
     val passengerCanTrack = !driverMode && currentBooking?.status?.let { it in activeRideStatuses } == true
     LaunchedEffect(bookingId, currentBooking?.status, graph.config.driverTrackingEnabled, passengerCanTrack, lifecycleOwner) {
         if (passengerCanTrack && graph.config.driverTrackingEnabled) {
@@ -207,13 +282,30 @@ internal fun RideDetailScreen(
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Start) {
             TextButton(onClick = onBack, modifier = Modifier.height(48.dp)) { Text("Back") }
         }
-        ScreenHeading("Ride", "Ride details", "Review the status, route, and payment record for this ride.")
         if (loading && currentBooking == null) LoadingMessage("Loading ride details…")
         error?.let { ErrorMessage(it, ::refreshRide) }
+        if (currentBooking == null) {
+            ScreenHeading("Ride", "Ride details", "Review the status, route, and payment record for this ride.")
+        }
 
         currentBooking?.let { ride ->
+            val mapLedActiveRide = ride.status in activeRideStatuses && ride.routeGeometry != null
             actionError?.let { ErrorMessage(it) }
             actionMessage?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary) }
+            if (mapLedActiveRide) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text("ACTIVE RIDE", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                        Text(statusLabel(ride.status), style = MaterialTheme.typography.headlineSmall)
+                    }
+                }
+            } else {
+                ScreenHeading("Ride", "Ride details", "Review the status, route, and payment record for this ride.")
+            }
             if (ride.routeGeometry != null) {
                 RouteMapPanel(
                     graph = graph,
@@ -221,7 +313,7 @@ internal fun RideDetailScreen(
                     stops = ride.stops,
                     driverLocation = tracking?.location?.let { now.steadlane.app.data.MapLocation(it.latitude, it.longitude) },
                     mapDescription = "Map showing the ride route${if (tracking?.location != null) " and the driver's latest shared location" else ""}.",
-                    heightDp = 360,
+                    heightDp = if (mapLedActiveRide) 400 else 360,
                     overlay = if (passengerCanTrack && graph.config.driverTrackingEnabled) {
                         {
                             tracking?.let { liveTracking ->
@@ -233,9 +325,18 @@ internal fun RideDetailScreen(
                                         liveTracking.driverName?.takeIf(String::isNotBlank)?.let { "Driver · $it" } ?: "Driver assigned",
                                         style = MaterialTheme.typography.titleMedium,
                                     )
-                                    Text("To pickup", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                    Text(formatDistance(liveTracking.distanceMeters), style = MaterialTheme.typography.headlineSmall)
-                                    Text("Arrival estimate · ${formatEta(liveTracking.etaSeconds)}", style = MaterialTheme.typography.bodyLarge)
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        RideMetricWell(
+                                            label = "To pickup",
+                                            value = formatDistance(liveTracking.distanceMeters),
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        RideMetricWell(
+                                            label = "Arrival estimate",
+                                            value = formatEta(liveTracking.etaSeconds),
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                    }
                                     Text(
                                         liveTracking.location?.let { "Location updated ${formatRideTime(it.recordedAt)}" } ?: "Waiting for the driver to share a location.",
                                         style = MaterialTheme.typography.bodyMedium,
@@ -248,33 +349,120 @@ internal fun RideDetailScreen(
                 )
             }
             SolidPanel {
-                Text(statusLabel(ride.status), style = MaterialTheme.typography.headlineSmall, color = MaterialTheme.colorScheme.primary)
+                if (!mapLedActiveRide) {
+                    Text(statusLabel(ride.status), style = MaterialTheme.typography.headlineSmall, color = MaterialTheme.colorScheme.primary)
+                }
                 Text("Pickup", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Text(ride.pickupLabel, style = MaterialTheme.typography.bodyLarge)
-                ride.requestedDriverName?.let { Text("Requested driver · $it", style = MaterialTheme.typography.bodyMedium) }
-                ride.driverName?.let { Text("Driver · $it", style = MaterialTheme.typography.bodyMedium) }
-                when (ride.dispatchStatus) {
-                    "waiting" -> Text("Waiting for your requested driver.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    "fallback" -> Text("The request is being offered to other available drivers.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    "cancelled_no_drivers" -> Text(
-                        ride.cancellationReason?.takeIf(String::isNotBlank) ?: "The request was cancelled because no drivers were available.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.error,
-                    )
-                }
-                ride.dispatchMessage?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant) }
-                if (ride.dispatchStatus != "cancelled_no_drivers") {
-                    ride.cancellationReason?.let { Text("Cancellation reason · $it", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error) }
-                }
+                Text(
+                    ride.pickupLabel,
+                    style = MaterialTheme.typography.bodyLarge,
+                    maxLines = if (mapLedActiveRide && !rideDetailsExpanded) 2 else Int.MAX_VALUE,
+                    overflow = TextOverflow.Ellipsis,
+                )
                 Text("Destination", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Text(ride.destinationLabel, style = MaterialTheme.typography.bodyLarge)
+                Text(
+                    ride.destinationLabel,
+                    style = MaterialTheme.typography.bodyLarge,
+                    maxLines = if (mapLedActiveRide && !rideDetailsExpanded) 2 else Int.MAX_VALUE,
+                    overflow = TextOverflow.Ellipsis,
+                )
                 Text(formatRideTime(ride.pickupAt), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Text("${ride.passengerCount} passenger${if (ride.passengerCount == 1) "" else "s"}", style = MaterialTheme.typography.bodyMedium)
-                Text(
-                    ride.fareTotalCents?.let { "Fare record: ${formatMoneyCents(it, ride.currency)}" } ?: "Fare record unavailable",
-                    style = MaterialTheme.typography.bodyMedium,
-                )
-                Text(paymentStatusLabel(ride.paymentStatus), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (mapLedActiveRide) {
+                    ride.driverName?.let { Text("Driver · $it", style = MaterialTheme.typography.bodyMedium) }
+                    ride.requestedDriverName?.let { Text("Requested driver · $it", style = MaterialTheme.typography.bodyMedium) }
+                }
+                if (!mapLedActiveRide || rideDetailsExpanded) {
+                    if (!mapLedActiveRide) ride.requestedDriverName?.let { Text("Requested driver · $it", style = MaterialTheme.typography.bodyMedium) }
+                    if (!mapLedActiveRide) ride.driverName?.let { Text("Driver · $it", style = MaterialTheme.typography.bodyMedium) }
+                    when (ride.dispatchStatus) {
+                        "waiting" -> Text("Waiting for your requested driver.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        "fallback" -> Text("The request is being offered to other available drivers.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        "cancelled_no_drivers" -> Text(
+                            NO_DRIVER_CANCELLATION_MESSAGE,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
+                    if (ride.dispatchStatus != "cancelled_no_drivers") {
+                        ride.dispatchMessage?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                    }
+                    if (ride.dispatchStatus != "cancelled_no_drivers") {
+                        ride.cancellationReason?.let { Text("Cancellation reason · $it", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error) }
+                    }
+                    Text(
+                        ride.fareTotalCents?.let { "Fare record: ${formatMoneyCents(it, ride.currency)}" } ?: "Fare record unavailable",
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                    Text(paymentStatusLabel(ride.paymentStatus), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                if (mapLedActiveRide) {
+                    TextButton(
+                        onClick = { rideDetailsExpanded = !rideDetailsExpanded },
+                        modifier = Modifier.height(48.dp),
+                    ) { Text(if (rideDetailsExpanded) "Hide ride details" else "More ride details") }
+                }
+            }
+
+            if (!driverMode && ride.isOwnRequest == true && ride.driverId != null && ride.status in activeRideStatuses) {
+                assignedDriverProfileError?.let { ErrorMessage(it) }
+                assignedDriverProfile?.let { driver ->
+                    val photo = remember(assignedDriverPhoto) {
+                        assignedDriverPhoto?.let { bytes ->
+                            runCatching { BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap() }.getOrNull()
+                        }
+                    }
+                    SolidPanel {
+                        Text("Your driver", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                        Row(horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
+                            if (photo != null) {
+                                Image(
+                                    bitmap = photo,
+                                    contentDescription = "Assigned driver photo",
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.size(84.dp).clip(CircleShape),
+                                )
+                            } else {
+                                androidx.compose.material3.Surface(
+                                    modifier = Modifier.size(84.dp),
+                                    shape = CircleShape,
+                                    color = MaterialTheme.colorScheme.primaryContainer,
+                                ) {
+                                    androidx.compose.foundation.layout.Box(contentAlignment = Alignment.Center) {
+                                        Text(driver.displayName.firstOrNull()?.uppercaseChar()?.toString() ?: "D", style = MaterialTheme.typography.headlineMedium)
+                                    }
+                                }
+                            }
+                            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                Text(driver.displayName, style = MaterialTheme.typography.headlineSmall)
+                                Text("From ${driver.hometown}", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            color = MaterialTheme.colorScheme.surfaceVariant,
+                            contentColor = MaterialTheme.colorScheme.onSurface,
+                            shape = MaterialTheme.shapes.small,
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text("PICKUP VEHICLE", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    Text("${driver.vehicle.color} ${driver.vehicle.make} ${driver.vehicle.model}", style = MaterialTheme.typography.titleMedium)
+                                }
+                                Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text("PLATE", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    Text(driver.licensePlate, style = MaterialTheme.typography.titleLarge)
+                                }
+                            }
+                        }
+                        if (driver.languages.isNotEmpty()) Text("Languages · ${driver.languages.joinToString()}", style = MaterialTheme.typography.bodyMedium)
+                        if (driver.drivingStory.isNotBlank()) Text(driver.drivingStory, style = MaterialTheme.typography.bodyMedium)
+                    }
+                }
             }
 
             if (
@@ -284,22 +472,53 @@ internal fun RideDetailScreen(
             ) {
                 Button(
                     onClick = {
-                        checkoutWorking = true
+                        paymentWorking = true
                         actionError = null
                         scope.launch {
                             try {
-                                val checkoutUrl = graph.api.createCheckoutSession(ride.id)
-                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(checkoutUrl)))
+                                paymentIntent = graph.api.createBookingPaymentIntent(ride.id)
                             } catch (cause: Exception) {
-                                actionError = cause.message ?: "Card authorization could not be opened. Refresh the ride and try again."
+                                actionError = cause.message ?: "Card authorization could not be prepared. Refresh the ride and try again."
                             } finally {
-                                checkoutWorking = false
+                                paymentWorking = false
                             }
                         }
                     },
-                    enabled = !checkoutWorking,
+                    enabled = !paymentWorking && paymentIntent == null,
                     modifier = Modifier.fillMaxWidth().height(52.dp),
-                ) { Text(if (checkoutWorking) "Opening Stripe Checkout…" else "Continue card authorization") }
+                ) { Text(if (paymentWorking) "Preparing secure authorization…" else "Continue card authorization") }
+            }
+
+            paymentIntent?.let { details ->
+                StripePaymentSheet(details) { result ->
+                    paymentIntent = null
+                    when (result) {
+                        NativePaymentOutcome.Completed -> scope.launch {
+                            var authorized = false
+                            var attempts = 0
+                            while (attempts < 15 && !authorized) {
+                                attempts += 1
+                                val refreshed = runCatching { graph.api.listBookings() }.getOrNull()
+                                val updated = refreshed?.firstOrNull { it.id == ride.id }
+                                if (updated?.paymentStatus == "authorized") {
+                                    booking = updated
+                                    authorized = true
+                                    break
+                                }
+                                if (!authorized) delay(2_000)
+                            }
+                            if (authorized) {
+                                actionMessage = "Card authorization confirmed. The request can now be offered to drivers."
+                                refreshRide()
+                            } else {
+                                actionError = "Stripe completed the test authorization. Steadlane is waiting for its signed confirmation; refresh before retrying."
+                                refreshRide()
+                            }
+                        }
+                        NativePaymentOutcome.Cancelled -> actionMessage = "Card authorization was canceled. The ride remains unavailable to drivers until payment is confirmed."
+                        NativePaymentOutcome.Failed -> actionError = "Card authorization could not be confirmed. Refresh the ride and retry safely."
+                    }
+                }
             }
 
             if (isAssignedDriver) {
@@ -450,7 +669,219 @@ internal fun RideDetailScreen(
             if (graph.config.supportTicketsEnabled) {
                 TextButton(onClick = { showSupport = true }, modifier = Modifier.height(48.dp)) { Text("Contact ride support") }
             }
+            if (!driverMode && ride.isOwnRequest == true) {
+                RideCompletionActions(graph, ride) { updated -> booking = updated }
+            }
             TextButton(onClick = ::refreshRide, enabled = !loading, modifier = Modifier.height(48.dp)) { Text("Refresh ride details") }
+        }
+    }
+}
+
+@Composable
+private fun RideCompletionActions(
+    graph: AppGraph,
+    ride: Booking,
+    onUpdated: (Booking) -> Unit,
+) {
+    if (ride.status != "completed") return
+
+    val scope = rememberCoroutineScope()
+    var selectedStars by rememberSaveable(ride.id) { mutableStateOf(ride.myRatingStars ?: 0) }
+    var comment by rememberSaveable(ride.id) { mutableStateOf("") }
+    var ratingBusy by rememberSaveable(ride.id) { mutableStateOf(false) }
+    var ratingError by rememberSaveable(ride.id) { mutableStateOf<String?>(null) }
+    var ratingMessage by rememberSaveable(ride.id) { mutableStateOf<String?>(null) }
+    var tip by remember(ride.id) { mutableStateOf<now.steadlane.app.data.RideTip?>(null) }
+    var tipAmount by rememberSaveable(ride.id) { mutableStateOf("5.00") }
+    var tipPayment by remember(ride.id) { mutableStateOf<PaymentIntentDetails?>(null) }
+    var tipBusy by rememberSaveable(ride.id) { mutableStateOf(false) }
+    var tipError by rememberSaveable(ride.id) { mutableStateOf<String?>(null) }
+    var tipMessage by rememberSaveable(ride.id) { mutableStateOf<String?>(null) }
+
+    fun refreshTipStatus() {
+        if (tipBusy) return
+        tipBusy = true
+        tipError = null
+        scope.launch {
+            try {
+                tip = graph.api.getBookingTip(ride.id)
+            } catch (cause: Exception) {
+                tipError = cause.message ?: "Tip status could not be loaded."
+            } finally {
+                tipBusy = false
+            }
+        }
+    }
+
+    LaunchedEffect(ride.id, graph.config.driverTipsEnabled, graph.config.stripePaymentsEnabled) {
+        if (graph.config.driverTipsEnabled && graph.config.stripePaymentsEnabled) {
+            tipBusy = true
+            runCatching { graph.api.getBookingTip(ride.id) }
+                .onSuccess { tip = it }
+                .onFailure { tipError = it.message ?: "Tip status could not be loaded." }
+            tipBusy = false
+        }
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        if (!graph.config.driverFeedbackEnabled) {
+            FeatureClosed("Ride ratings are closed", "A rating can be left here after the feedback launch gate passes.")
+        } else {
+            SolidPanel {
+                Text("Rate your driver", style = MaterialTheme.typography.titleLarge)
+                if (ride.hasRated) {
+                    Text("Your rating", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("${"★".repeat(ride.myRatingStars ?: 0)}${"☆".repeat(5 - (ride.myRatingStars ?: 0))}", style = MaterialTheme.typography.headlineMedium, color = MaterialTheme.colorScheme.primary)
+                } else {
+                    Text("How was your ride? Your star rating is public; your comment is visible only to your driver.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                        (1..5).forEach { stars ->
+                            TextButton(
+                                onClick = { selectedStars = stars; ratingError = null },
+                                enabled = !ratingBusy,
+                                modifier = Modifier.size(52.dp).semantics { contentDescription = "Rate driver $stars out of 5 stars" },
+                            ) { Text(if (selectedStars >= stars) "★" else "☆", style = MaterialTheme.typography.headlineMedium, color = MaterialTheme.colorScheme.primary) }
+                        }
+                    }
+                    OutlinedTextField(
+                        value = comment,
+                        onValueChange = { comment = it.take(1_000); ratingError = null },
+                        modifier = Modifier.fillMaxWidth(),
+                        label = { Text("Private comment for your driver") },
+                        supportingText = { Text("${comment.length} / 1,000 · optional") },
+                        minLines = 3,
+                        enabled = !ratingBusy,
+                    )
+                    ratingError?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error) }
+                    ratingMessage?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary) }
+                    Button(
+                        onClick = {
+                            if (selectedStars !in 1..5) {
+                                ratingError = "Choose one to five stars before submitting."
+                            } else {
+                                ratingBusy = true
+                                ratingError = null
+                                scope.launch {
+                                    try {
+                                        val saved = graph.api.submitRideRating(ride.id, selectedStars, comment)
+                                        onUpdated(ride.copy(hasRated = true, myRatingStars = saved.stars))
+                                        ratingMessage = "Thanks. Your rating was saved."
+                                    } catch (cause: Exception) {
+                                        ratingError = cause.message ?: "Your rating could not be saved. Refresh the ride and try again."
+                                    } finally {
+                                        ratingBusy = false
+                                    }
+                                }
+                            }
+                        },
+                        enabled = !ratingBusy && !ride.hasRated,
+                        modifier = Modifier.fillMaxWidth().height(50.dp),
+                    ) { Text(if (ratingBusy) "Saving rating…" else "Submit rating") }
+                }
+            }
+        }
+
+        if (!graph.config.driverTipsEnabled || !graph.config.stripePaymentsEnabled) {
+            FeatureClosed("Tips are closed", "Post-ride test tips stay disabled until card and driver payout checks pass.")
+        } else {
+            SolidPanel {
+                Text("Leave a tip", style = MaterialTheme.typography.titleLarge)
+                Text("Tips are optional and appear only after the ride is complete. The full tip goes to your driver; Steadlane covers processing fees.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                tipError?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error) }
+                tipMessage?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary) }
+                when {
+                    tipBusy && tip == null -> LoadingMessage("Checking tip status…")
+                    tip?.status == "transferred" -> Text("Tip sent · ${tip?.amountCents?.let { formatMoneyCents(it.toLong(), tip?.currency ?: "USD") } ?: "amount unavailable"}", style = MaterialTheme.typography.titleMedium)
+                    tip?.status == "pending" || tip?.status == "transfer_pending" -> {
+                        Text("Your tip is processing. No second payment will be requested.", style = MaterialTheme.typography.bodyMedium)
+                        TextButton(onClick = ::refreshTipStatus, enabled = !tipBusy, modifier = Modifier.height(44.dp)) {
+                            Text(if (tipBusy) "Checking tip…" else "Check tip status")
+                        }
+                    }
+                    tip?.status == "reconciliation_required" -> Text("This tip needs a payout review. Do not submit another tip; contact Steadlane support.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error)
+                    tip?.status == "refunded" -> Text("This tip was refunded.", style = MaterialTheme.typography.bodyMedium)
+                    tip?.status == "failed" -> Text("The tip payment failed and was not transferred. You can try again.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error)
+                    else -> {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            listOf("3.00", "5.00", "10.00").forEach { value ->
+                                OutlinedButton(
+                                    onClick = { tipAmount = value; tipError = null },
+                                    modifier = Modifier.height(48.dp),
+                                ) { Text("$$value") }
+                            }
+                        }
+                        OutlinedTextField(
+                            value = tipAmount,
+                            onValueChange = { tipAmount = it.filter { char -> char.isDigit() || char == '.' }.take(7); tipError = null },
+                            modifier = Modifier.fillMaxWidth(),
+                            label = { Text("Tip amount in dollars") },
+                            supportingText = { Text("$0.50–$100.00 · test card payment") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal, imeAction = ImeAction.Done),
+                            singleLine = true,
+                            enabled = !tipBusy,
+                        )
+                        OutlinedButton(
+                            onClick = {
+                                val cents = runCatching {
+                                    BigDecimal(tipAmount.trim()).setScale(2, RoundingMode.UNNECESSARY).movePointRight(2).intValueExact()
+                                }.getOrNull()
+                                if (cents == null || cents !in 50..10_000) {
+                                    tipError = "Choose a tip from $0.50 to $100.00."
+                                } else {
+                                    tipBusy = true
+                                    tipError = null
+                                    scope.launch {
+                                        try {
+                                            tipPayment = graph.api.createTipPaymentIntent(ride.id, cents)
+                                        } catch (cause: Exception) {
+                                            tipError = cause.message ?: "The test tip could not be started."
+                                        } finally {
+                                            tipBusy = false
+                                        }
+                                    }
+                                }
+                            },
+                            enabled = !tipBusy && tipPayment == null && (tip == null || tip?.status == "failed"),
+                            modifier = Modifier.fillMaxWidth().height(50.dp),
+                        ) { Text(if (tipBusy) "Preparing secure tip…" else "Continue to secure tip") }
+                    }
+                }
+                tipPayment?.let { details ->
+                    StripePaymentSheet(details) { result ->
+                        tipPayment = null
+                        when (result) {
+                            NativePaymentOutcome.Completed -> scope.launch {
+                                tipBusy = true
+                                var terminal = false
+                                var attempts = 0
+                                try {
+                                    while (attempts < 15 && !terminal) {
+                                        attempts += 1
+                                        tip = graph.api.getBookingTip(ride.id)
+                                        terminal = tip?.status?.let {
+                                            it in setOf("transferred", "failed", "refunded", "reconciliation_required")
+                                        } == true
+                                        if (!terminal) kotlinx.coroutines.delay(2_000)
+                                    }
+                                    tipMessage = when (tip?.status) {
+                                        "transferred" -> "Tip sent. Thank you."
+                                        "failed" -> "The tip payment failed and was not transferred. You can try again."
+                                        "refunded" -> "The tip was refunded."
+                                        "reconciliation_required" -> "The tip needs a payout review. Do not submit another tip; contact Steadlane support."
+                                        else -> "Stripe completed the test payment. The driver transfer is still confirming; check the status again later."
+                                    }
+                                } catch (cause: Exception) {
+                                    tipError = cause.message ?: "Tip status could not be confirmed."
+                                } finally {
+                                    tipBusy = false
+                                }
+                            }
+                            NativePaymentOutcome.Cancelled -> tipMessage = "Tip payment was canceled. No tip was sent."
+                            NativePaymentOutcome.Failed -> tipError = "Tip payment could not be confirmed. Try again if the ride still shows no tip."
+                        }
+                    }
+                }
+            }
         }
     }
 }
@@ -460,17 +891,17 @@ internal fun SupportScreen(
     graph: AppGraph,
     bookingId: String?,
     onBack: (() -> Unit)? = null,
+    ownerMode: Boolean = false,
 ) {
+    val context = LocalContext.current
+    if (ownerMode) {
+        OwnerSupportInbox(graph, onBack)
+        return
+    }
     val scope = rememberCoroutineScope()
     var tickets by remember(bookingId) { mutableStateOf<List<SupportTicket>?>(null) }
     var loading by remember(bookingId) { mutableStateOf(true) }
     var error by remember(bookingId) { mutableStateOf<String?>(null) }
-    var submitError by remember(bookingId) { mutableStateOf<String?>(null) }
-    var sending by remember(bookingId) { mutableStateOf(false) }
-    var confirmation by remember(bookingId) { mutableStateOf<String?>(null) }
-    var category by rememberSaveable(bookingId) { mutableStateOf("ride") }
-    var message by rememberSaveable(bookingId) { mutableStateOf("") }
-    var menuExpanded by remember { mutableStateOf(false) }
 
     fun loadTickets() {
         if (!graph.config.supportTicketsEnabled) return
@@ -493,75 +924,23 @@ internal fun SupportScreen(
         ScreenHeading(
             "Support",
             if (bookingId == null) "Contact support" else "Ride support",
-            if (bookingId == null) "Send a message to the Steadlane support team and review your requests." else "This request will be linked to the selected ride.",
+            if (bookingId == null) "Use the private conversation below to message Steadlane support." else "Your private support conversation is linked to this ride.",
         )
-        if (!graph.config.supportTicketsEnabled) {
-            FeatureClosed("Support requests are closed", "Support tickets stay unavailable until their launch gate passes.")
-            return@ScreenContent
+        OutlinedButton(
+            onClick = { context.startActivity(Intent(Intent.ACTION_DIAL, Uri.parse("tel:911"))) },
+            modifier = Modifier.fillMaxWidth().height(48.dp),
+        ) { Text("Emergency? Call 911") }
+        if (graph.config.supportAssistantEnabled) {
+            SupportAssistantPanel(graph, bookingId)
+        } else {
+            FeatureClosed("AI support is closed", "An assistant and owner escalation will appear here after support is enabled.")
         }
-
-        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text("Category", style = MaterialTheme.typography.titleMedium)
-            androidx.compose.foundation.layout.Box {
-                OutlinedButton(
-                    onClick = { menuExpanded = true },
-                    modifier = Modifier.fillMaxWidth().height(48.dp).semantics { contentDescription = "Support category: $category" },
-                ) { Text(category.replaceFirstChar { it.uppercase() }) }
-                DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {
-                    supportCategories.forEach { item ->
-                        DropdownMenuItem(
-                            text = { Text(item.replaceFirstChar { it.uppercase() }) },
-                            onClick = { category = item; menuExpanded = false },
-                        )
-                    }
-                }
-            }
-        }
-        OutlinedTextField(
-            value = message,
-            onValueChange = { next -> message = next.take(2_000); submitError = null; confirmation = null },
-            modifier = Modifier.fillMaxWidth(),
-            label = { Text("How can we help?") },
-            supportingText = { Text("${message.length} / 2,000 characters") },
-            minLines = 5,
-            maxLines = 8,
-            keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
-            enabled = !sending,
-        )
-        submitError?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium) }
-        confirmation?.let { Text(it, color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodyMedium) }
-        Button(
-            onClick = {
-                val trimmed = message.trim()
-                if (trimmed.length !in 1..2_000) {
-                    submitError = "Write a message from 1 to 2,000 characters."
-                } else {
-                    sending = true
-                    submitError = null
-                    confirmation = null
-                    scope.launch {
-                        try {
-                            graph.api.submitSupportTicket(category, trimmed, bookingId)
-                            message = ""
-                            confirmation = "Support request sent. You can review its status below."
-                            loadTickets()
-                        } catch (cause: Exception) {
-                            submitError = cause.message ?: "The support request could not be sent."
-                        } finally {
-                            sending = false
-                        }
-                    }
-                }
-            },
-            enabled = !sending && message.trim().isNotEmpty(),
-            modifier = Modifier.fillMaxWidth().height(52.dp),
-        ) { Text(if (sending) "Sending request…" else "Send support request") }
-
-        Text("Your requests", style = MaterialTheme.typography.headlineSmall)
+        if (graph.config.supportTicketsEnabled) {
+        Text("Previous support tickets", style = MaterialTheme.typography.headlineSmall)
         if (loading && tickets == null) LoadingMessage("Loading support requests…")
         error?.let { ErrorMessage(it, ::loadTickets) }
         val rows = tickets.orEmpty()
-        if (!loading && error == null && rows.isEmpty()) EmptyMessage("No support requests yet", "Messages you send will appear here with their review status.")
+        if (!loading && error == null && rows.isEmpty()) EmptyMessage("No previous support tickets", "New messages are saved in the private conversation above.")
         rows.forEachIndexed { index, ticket ->
             Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
                 Text("${ticket.category.replaceFirstChar { it.uppercase() }} · ${ticket.status.replace('_', ' ')}", style = MaterialTheme.typography.titleMedium)
@@ -570,6 +949,301 @@ internal fun SupportScreen(
             }
             if (index != rows.lastIndex) Divider(color = MaterialTheme.colorScheme.outlineVariant)
         }
+        } else {
+            FeatureClosed("Support requests are closed", "Written support requests stay unavailable until their launch gate passes.")
+        }
+    }
+}
+
+@Composable
+private fun SupportAssistantPanel(graph: AppGraph, bookingId: String?) {
+    val scope = rememberCoroutineScope()
+    var conversationId by rememberSaveable(bookingId) { mutableStateOf<String?>(null) }
+    var messages by remember(bookingId) { mutableStateOf<List<SupportConversationMessage>>(emptyList()) }
+    var input by rememberSaveable(bookingId) { mutableStateOf("") }
+    var pendingMessageId by rememberSaveable(bookingId) { mutableStateOf<String?>(null) }
+    var loading by remember(bookingId) { mutableStateOf(false) }
+    var sending by remember(bookingId) { mutableStateOf(false) }
+    var error by remember(bookingId) { mutableStateOf<String?>(null) }
+    var status by remember(bookingId) { mutableStateOf<String?>(null) }
+    var alertDeliveryStatus by remember(bookingId) { mutableStateOf<String?>(null) }
+    var emergency by remember(bookingId) { mutableStateOf(false) }
+    val context = LocalContext.current
+
+    fun refreshConversation() {
+        val id = conversationId ?: return
+        if (loading) return
+        loading = true
+        error = null
+        scope.launch {
+            try {
+                val conversation = graph.api.getSupportConversation(id)
+                messages = conversation.messages
+                status = conversation.status
+            } catch (cause: Exception) {
+                error = cause.message ?: "Support conversation could not be refreshed."
+            } finally {
+                loading = false
+            }
+        }
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Text("AI support", style = MaterialTheme.typography.titleLarge)
+        Text("Your message is saved in a private conversation. A human review may be requested; email acceptance is reported after sending. For immediate danger, call 911.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        status?.let { Text("Conversation · ${it.replace('_', ' ')}", style = MaterialTheme.typography.labelLarge, color = if (it == "escalated") MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.primary) }
+        alertDeliveryStatus?.let { deliveryStatus ->
+            val deliveryCopy = when (deliveryStatus) {
+                "accepted" -> "Your message was saved. Resend accepted the owner alert email for sending; delivery is not confirmed."
+                "already_accepted" -> "Your message was saved. Resend had already accepted the owner alert email for sending; delivery is not confirmed."
+                "pending" -> "Your message was saved. Its owner alert is queued for sending; email acceptance is not confirmed yet. Retry the same message to check again."
+                "not_configured" -> "Your message was saved, but owner alert email is not configured. You can retry the same message later; do not assume the owner has seen it."
+                "failed", "unknown" -> "Your message was saved, but email acceptance could not be confirmed. Retry the same message; do not assume the owner has seen it."
+                else -> "Your message was saved. No owner alert was needed for this reply."
+            }
+            Text(
+                deliveryCopy,
+                style = MaterialTheme.typography.bodyMedium,
+                color = if (deliveryStatus in setOf("failed", "unknown", "not_configured")) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+            )
+        }
+        if (messages.isNotEmpty()) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                messages.takeLast(30).forEach { item ->
+                    SolidPanel {
+                        Text(
+                            when (item.sender) {
+                                "user" -> "You"
+                                "owner" -> "Steadlane support"
+                                else -> "Support assistant"
+                            },
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                        Text(item.message, style = MaterialTheme.typography.bodyMedium)
+                        Text(formatRideTime(item.createdAt), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+            }
+        } else {
+            EmptyMessage("No support conversation yet", "Send a message to start a private conversation.")
+        }
+        if (conversationId != null) TextButton(onClick = ::refreshConversation, enabled = !loading, modifier = Modifier.height(44.dp)) { Text(if (loading) "Refreshing conversation…" else "Refresh owner replies") }
+        OutlinedTextField(
+            value = input,
+            onValueChange = { next ->
+                val changed = next != input
+                if (changed) pendingMessageId = null
+                input = next.take(2_000)
+                error = null
+                emergency = false
+                if (changed) alertDeliveryStatus = null
+            },
+            modifier = Modifier.fillMaxWidth(),
+            label = { Text("Message support") },
+            supportingText = { Text("${input.length} / 2,000 characters") },
+            minLines = 3,
+            maxLines = 6,
+            keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
+            enabled = !sending,
+        )
+        error?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error) }
+        if (emergency) {
+            Text("This may need immediate help. Contact emergency services now.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error)
+            OutlinedButton(onClick = { context.startActivity(Intent(Intent.ACTION_DIAL, Uri.parse("tel:911"))) }, modifier = Modifier.fillMaxWidth().height(48.dp)) { Text("Call 911") }
+        }
+        Button(
+            onClick = {
+                val safeMessage = input.trim()
+                if (safeMessage.length !in 1..2_000) {
+                    error = "Write a message from 1 to 2,000 characters."
+                } else {
+                    val messageId = pendingMessageId ?: UUID.randomUUID().toString().also { pendingMessageId = it }
+                    sending = true
+                    error = null
+                    scope.launch {
+                        try {
+                            val response = graph.api.askSupportAssistant(
+                                message = safeMessage,
+                                conversationId = conversationId,
+                                bookingId = bookingId,
+                                messageId = messageId,
+                            )
+                            conversationId = response.conversationId
+                            emergency = response.emergency
+                            status = if (response.escalated) "escalated" else status ?: "open"
+                            alertDeliveryStatus = response.alertDeliveryStatus
+                            val timestamp = Instant.now().toString()
+                            messages = messages + listOf(
+                                SupportConversationMessage(messageId, "user", safeMessage, timestamp),
+                                SupportConversationMessage(UUID.randomUUID().toString(), "assistant", response.reply, timestamp),
+                            )
+                            if (response.alertDeliveryStatus !in setOf("pending", "not_configured", "failed", "unknown")) {
+                                input = ""
+                                pendingMessageId = null
+                            }
+                            refreshConversation()
+                        } catch (cause: Exception) {
+                            error = cause.message ?: "Support could not send that message. Retry to reuse the same message ID."
+                        } finally {
+                            sending = false
+                        }
+                    }
+                }
+            },
+            enabled = !sending && input.trim().isNotEmpty(),
+            modifier = Modifier.fillMaxWidth().height(50.dp),
+        ) {
+            Text(
+                when {
+                    sending -> "Sending to support…"
+                    pendingMessageId != null && alertDeliveryStatus in setOf("pending", "not_configured", "failed", "unknown") -> "Retry owner alert"
+                    status == "escalated" -> "Send follow-up"
+                    else -> "Send to support"
+                },
+            )
+        }
+    }
+}
+
+@Composable
+private fun OwnerSupportInbox(graph: AppGraph, onBack: (() -> Unit)?) {
+    val scope = rememberCoroutineScope()
+    var statusFilter by rememberSaveable { mutableStateOf("open") }
+    var conversations by remember { mutableStateOf<List<AdminSupportConversationSummary>?>(null) }
+    var selectedId by rememberSaveable { mutableStateOf<String?>(null) }
+    var conversation by remember { mutableStateOf<SupportConversation?>(null) }
+    var loading by remember { mutableStateOf(true) }
+    var busy by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var reply by rememberSaveable(selectedId) { mutableStateOf("") }
+    var menuExpanded by remember { mutableStateOf(false) }
+
+    fun loadQueue() {
+        loading = true
+        error = null
+        scope.launch {
+            try {
+                conversations = graph.api.listAdminSupportConversations(statusFilter)
+                if (selectedId != null && conversations.orEmpty().none { it.id == selectedId }) {
+                    selectedId = null
+                    conversation = null
+                }
+            } catch (cause: Exception) {
+                error = cause.message ?: "Owner support queue could not be loaded."
+            } finally {
+                loading = false
+            }
+        }
+    }
+
+    LaunchedEffect(statusFilter, graph.api) { selectedId = null; conversation = null; loadQueue() }
+    LaunchedEffect(selectedId) {
+        val id = selectedId ?: return@LaunchedEffect
+        try {
+            conversation = graph.api.getAdminSupportConversation(id)
+        } catch (cause: Exception) {
+            error = cause.message ?: "Support conversation could not be loaded."
+        }
+    }
+
+    ScreenContent(modifier = Modifier.verticalScroll(rememberScrollState())) {
+        if (onBack != null) TextButton(onClick = onBack, modifier = Modifier.height(48.dp)) { Text("Back") }
+        ScreenHeading("Owner support", "Support inbox", "Review escalated conversations and reply to riders.")
+        if (!graph.config.supportAssistantEnabled) {
+            FeatureClosed("Support inbox is closed", "Owner replies stay unavailable while support is disabled.")
+            return@ScreenContent
+        }
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            androidx.compose.foundation.layout.Box {
+                OutlinedButton(onClick = { menuExpanded = true }, modifier = Modifier.height(48.dp)) { Text("${statusFilter.replaceFirstChar(Char::uppercase)} requests") }
+                DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {
+                    listOf("open", "escalated", "resolved").forEach { option ->
+                        DropdownMenuItem(text = { Text(option.replaceFirstChar(Char::uppercase)) }, onClick = { statusFilter = option; menuExpanded = false })
+                    }
+                }
+            }
+            TextButton(onClick = ::loadQueue, enabled = !loading, modifier = Modifier.height(48.dp)) { Text(if (loading) "Loading…" else "Refresh") }
+        }
+        if (loading && conversations == null) LoadingMessage("Loading owner support queue…")
+        error?.let { ErrorMessage(it, ::loadQueue) }
+        val rows = conversations.orEmpty()
+        if (!loading && error == null && rows.isEmpty()) EmptyMessage("No ${statusFilter} conversations", "New AI escalations will appear here.")
+        rows.forEach { item ->
+            TextButton(
+                onClick = { selectedId = item.id; error = null },
+                modifier = Modifier.fillMaxWidth().height(64.dp),
+            ) {
+                Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(item.fullName ?: item.email ?: "Rider", style = MaterialTheme.typography.titleMedium)
+                    Text("${item.status.replace('_', ' ')} · ${formatRideTime(item.lastActivityAt)}", style = MaterialTheme.typography.bodySmall)
+                }
+            }
+            Divider(color = MaterialTheme.colorScheme.outlineVariant)
+        }
+        conversation?.let { selected ->
+            SolidPanel {
+                Text(selected.status.replaceFirstChar(Char::uppercase), style = MaterialTheme.typography.titleLarge)
+                selected.bookingId?.let { Text("Ride · $it", style = MaterialTheme.typography.labelMedium) }
+                selected.messages.forEach { item ->
+                    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Text(item.sender.replaceFirstChar(Char::uppercase), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                        Text(item.message, style = MaterialTheme.typography.bodyMedium)
+                        Text(formatRideTime(item.createdAt), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    Divider(color = MaterialTheme.colorScheme.outlineVariant)
+                }
+                OutlinedTextField(
+                    value = reply,
+                    onValueChange = { reply = it.take(2_000); error = null },
+                    modifier = Modifier.fillMaxWidth(),
+                    label = { Text("Reply to rider") },
+                    minLines = 3,
+                    enabled = !busy,
+                )
+                Button(
+                    onClick = {
+                        val text = reply.trim()
+                        if (text.isEmpty()) error = "Write a reply before sending."
+                        else {
+                            busy = true
+                            scope.launch {
+                                try {
+                                    graph.api.replyToAdminSupportConversation(selected.id, text)
+                                    reply = ""
+                                    conversation = graph.api.getAdminSupportConversation(selected.id)
+                                } catch (cause: Exception) {
+                                    error = cause.message ?: "The reply could not be sent."
+                                } finally {
+                                    busy = false
+                                }
+                            }
+                        }
+                    },
+                    enabled = !busy && reply.trim().isNotEmpty(),
+                    modifier = Modifier.fillMaxWidth().height(50.dp),
+                ) { Text(if (busy) "Sending reply…" else "Send reply") }
+                OutlinedButton(
+                    onClick = {
+                        busy = true
+                        scope.launch {
+                            try {
+                                conversation = graph.api.updateAdminSupportConversationStatus(selected.id, if (selected.status == "resolved") "open" else "resolved")
+                                loadQueue()
+                            } catch (cause: Exception) {
+                                error = cause.message ?: "Conversation status could not be updated."
+                            } finally {
+                                busy = false
+                            }
+                        }
+                    },
+                    enabled = !busy,
+                    modifier = Modifier.fillMaxWidth().height(48.dp),
+                ) { Text(if (selected.status == "resolved") "Reopen conversation" else "Mark resolved") }
+            }
+        }
+        error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium) }
     }
 }
 
@@ -581,6 +1255,11 @@ internal fun AccountScreen(
     refreshing: Boolean,
     onSignOut: () -> Unit,
 ) {
+    var ownerSupportOpen by rememberSaveable(profile.id) { mutableStateOf(false) }
+    if (ownerSupportOpen) {
+        OwnerSupportInbox(graph) { ownerSupportOpen = false }
+        return
+    }
     ScreenContent(modifier = Modifier.verticalScroll(rememberScrollState())) {
         ScreenHeading("Account", "Your account", "Sign-in and profile details for this Steadlane account.")
         SolidPanel {
@@ -595,9 +1274,16 @@ internal fun AccountScreen(
         if (profile.role == "driver") {
             SolidPanel { DriverDirectoryEditor(graph) }
         }
+        SolidPanel { DriverAccessApplicationPanel(graph, onRefresh, canRequest = profile.role == "passenger") }
         if (profile.pricingAdmin) {
             SolidPanel { OwnerRatesEditor(graph) }
+            SolidPanel { OwnerDriverAccessApplications(graph) }
             SolidPanel { OwnerAccountRoleManager(graph, profile.id, onRefresh) }
+            SolidPanel { OwnerTipReconciliationPanel(graph) }
+            OutlinedButton(
+                onClick = { ownerSupportOpen = true },
+                modifier = Modifier.fillMaxWidth().height(48.dp),
+            ) { Text("Open owner support inbox") }
         }
         OutlinedButton(onClick = onRefresh, enabled = !refreshing, modifier = Modifier.fillMaxWidth().height(48.dp)) {
             Text(if (refreshing) "Refreshing account…" else "Refresh account")
@@ -605,6 +1291,432 @@ internal fun AccountScreen(
         Text("Your ride and account data is loaded from the Steadlane service after sign-in.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Button(onClick = onSignOut, modifier = Modifier.fillMaxWidth().height(52.dp)) { Text("Sign out") }
     }
+}
+
+@Composable
+private fun OwnerTipReconciliationPanel(graph: AppGraph) {
+    var items by remember { mutableStateOf<List<AdminTipReconciliation>?>(null) }
+    var loading by remember { mutableStateOf(true) }
+    var error by remember { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
+
+    fun refresh() {
+        loading = true
+        error = null
+        scope.launch {
+            try {
+                items = graph.api.listAdminTipReconciliations()
+            } catch (cause: Exception) {
+                error = cause.message ?: "Tip transfer review could not be loaded."
+            } finally {
+                loading = false
+            }
+        }
+    }
+
+    LaunchedEffect(graph.api) { refresh() }
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        ScreenHeading("Owner tools", "Tip transfer review", "Inspect tips that need manual reconciliation.")
+        Text(
+            "Review only. This screen does not retry, refund, or change a Stripe transfer.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        TextButton(onClick = ::refresh, enabled = !loading, modifier = Modifier.height(48.dp)) { Text("Refresh review queue") }
+        if (loading && items == null) LoadingMessage("Loading tip review queue…")
+        error?.let { ErrorMessage(it, title = "Tip review unavailable", retry = ::refresh) }
+        items?.let { records ->
+            if (records.isEmpty()) {
+                EmptyMessage("No tips need review", "Stripe tip reconciliation records will appear here if an exception occurs.")
+            } else {
+                records.forEachIndexed { index, record ->
+                    Column(verticalArrangement = Arrangement.spacedBy(5.dp), modifier = Modifier.fillMaxWidth()) {
+                        Text("Ride ending ${record.bookingId.takeLast(8)}", style = MaterialTheme.typography.titleMedium)
+                        Text(formatMoneyCents(record.amountCents, "USD"), style = MaterialTheme.typography.headlineSmall)
+                        Text(tipReconciliationLabel(record.lastError), style = MaterialTheme.typography.bodyMedium)
+                        Text("Updated ${formatRideTime(record.updatedAt)}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        record.paymentIntentId?.let { Text("Payment reference: $it", style = MaterialTheme.typography.bodySmall) }
+                        record.transferId?.let { Text("Transfer reference: $it", style = MaterialTheme.typography.bodySmall) }
+                    }
+                    if (index != records.lastIndex) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                }
+            }
+        }
+    }
+}
+
+private fun tipReconciliationLabel(code: String?): String = when (code) {
+    "stripe_unavailable" -> "Stripe did not confirm the transfer."
+    "transfer_invalid_response" -> "Stripe returned transfer details that need review."
+    "storage_unavailable" -> "The transfer may have completed, but the saved status needs review."
+    "late_success_after_closed" -> "A successful payment arrived after the attempt was closed."
+    "max_attempts" -> "Automatic retries stopped after the retry limit."
+    "retry_window_expired" -> "Automatic retries stopped after the retry window."
+    "refund_requires_review" -> "A Stripe refund needs manual transfer review."
+    else -> "The tip needs manual review."
+}
+
+@Composable
+private fun DriverAccessApplicationPanel(
+    graph: AppGraph,
+    onRefreshProfile: () -> Unit,
+    canRequest: Boolean,
+) {
+    val scope = rememberCoroutineScope()
+    var application by remember { mutableStateOf<MyDriverAccessApplication?>(null) }
+    var loaded by remember { mutableStateOf(false) }
+    var loading by remember { mutableStateOf(false) }
+    var submitting by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var confirmation by remember { mutableStateOf<String?>(null) }
+    var historyExpanded by rememberSaveable { mutableStateOf(false) }
+
+    fun loadApplication() {
+        if (loading || submitting) return
+        loading = true
+        error = null
+        scope.launch {
+            try {
+                application = graph.api.getMyDriverAccessApplication()
+                loaded = true
+            } catch (cause: Exception) {
+                error = cause.message ?: "Driver access status could not be loaded."
+            } finally {
+                loading = false
+            }
+        }
+    }
+
+    fun submitApplication() {
+        if (loading || submitting) return
+        submitting = true
+        error = null
+        confirmation = null
+        scope.launch {
+            try {
+                application = graph.api.submitDriverAccessApplication()
+                loaded = true
+                confirmation = "Your request was sent for owner review."
+            } catch (cause: Exception) {
+                error = cause.message ?: "The driver access request could not be sent."
+            } finally {
+                submitting = false
+            }
+        }
+    }
+
+    LaunchedEffect(graph.api) { loadApplication() }
+
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Text("Driver access", style = MaterialTheme.typography.titleLarge)
+        Text(
+            "Request driver access using your existing account. This request does not collect license, insurance, or background-check documents. If approved, you still choose separately whether to appear in the customer driver list.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+
+        if (loading && !loaded) LoadingMessage("Loading driver access status…")
+        error?.let { ErrorMessage(it, ::loadApplication) }
+        confirmation?.let {
+            Text(
+                it,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+            )
+        }
+
+        val current = application
+        if (loaded && current == null) {
+            if (canRequest) {
+                EmptyMessage("No driver access request", "You can request driver access with your current account details.")
+            } else {
+                Text("Driver app access is enabled.", style = MaterialTheme.typography.bodyMedium)
+                Text(
+                    "Your driver listing remains separately controlled in your driver profile.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        } else if (current != null) {
+            Text(
+                when (current.status) {
+                    "pending" -> "Request pending"
+                    "approved" -> "Request approved"
+                    else -> "Request declined"
+                },
+                style = MaterialTheme.typography.headlineSmall,
+                color = if (current.status == "declined") MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.primary,
+            )
+            Text("Submitted ${formatRideTime(current.submittedAt)}", style = MaterialTheme.typography.bodyMedium)
+            when (current.status) {
+                "pending" -> Text(
+                    "An owner will review the request. You can refresh this screen to check for an update.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                "approved" -> Text(
+                    "Driver and passenger modes are available. Directory listing remains off until you enable it in your driver profile.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                "declined" -> Text(
+                    "This request was declined. You may submit another request with your current account details.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            if (current.checksAttested && current.attestedAt != null) {
+                Text(
+                    "The owner recorded an off-app check attestation ${formatRideTime(current.attestedAt)}. Steadlane stores no check documents.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            if (current.history.isNotEmpty()) {
+                TextButton(
+                    onClick = { historyExpanded = !historyExpanded },
+                    modifier = Modifier.height(48.dp),
+                ) { Text(if (historyExpanded) "Hide request history" else "Show request history") }
+                if (historyExpanded) {
+                    current.history.asReversed().forEachIndexed { index, entry ->
+                        Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            Text(
+                                "${entry.status.replaceFirstChar { it.uppercase() }} · submission ${entry.submissionNumber}",
+                                style = MaterialTheme.typography.bodyMedium,
+                            )
+                            Text(formatRideTime(entry.createdAt), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            if (entry.checksAttested && entry.attestedAt != null) {
+                                Text("Owner check attestation recorded", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+                        if (index < current.history.lastIndex) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    }
+                    if (current.historyHasMore) {
+                        Text("Older request history is not shown here.", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+            }
+        }
+
+        if (loaded && canRequest && (current == null || current.status == "declined")) {
+            Button(
+                onClick = ::submitApplication,
+                enabled = !loading && !submitting,
+                modifier = Modifier.fillMaxWidth().height(52.dp),
+            ) { Text(if (submitting) "Sending request…" else if (current == null) "Request driver access" else "Apply again") }
+        } else if (current?.status == "approved") {
+            OutlinedButton(
+                onClick = onRefreshProfile,
+                modifier = Modifier.fillMaxWidth().height(48.dp),
+            ) { Text("Refresh account access") }
+        }
+        if (loading && loaded) Text("Refreshing request status…", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        if (current != null) {
+            TextButton(onClick = ::loadApplication, enabled = !loading && !submitting, modifier = Modifier.height(48.dp)) { Text("Refresh request status") }
+        }
+    }
+}
+
+@Composable
+private fun OwnerDriverAccessApplications(graph: AppGraph) {
+    val scope = rememberCoroutineScope()
+    var search by rememberSaveable { mutableStateOf("") }
+    var loadedSearch by remember { mutableStateOf<String?>(null) }
+    var applications by remember { mutableStateOf<List<AdminDriverAccessApplication>?>(null) }
+    var nextCursor by remember { mutableStateOf<DriverAccessApplicationCursor?>(null) }
+    var loading by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var confirmation by remember { mutableStateOf<String?>(null) }
+    var savingApplicationId by remember { mutableStateOf<String?>(null) }
+    var attestationApplication by remember { mutableStateOf<AdminDriverAccessApplication?>(null) }
+    var checksAttested by rememberSaveable { mutableStateOf(false) }
+
+    fun loadApplications(reset: Boolean) {
+        if (loading || savingApplicationId != null) return
+        loading = true
+        error = null
+        confirmation = null
+        if (reset) {
+            applications = null
+            nextCursor = null
+        }
+        val requestedCursor = if (reset) null else nextCursor
+        val requestedSearch = search.trim()
+        scope.launch {
+            try {
+                val page = graph.api.listAdminDriverAccessApplications("pending", requestedSearch, requestedCursor)
+                val previous = if (reset) emptyList() else applications.orEmpty()
+                applications = (previous + page.applications).distinctBy(AdminDriverAccessApplication::id)
+                loadedSearch = requestedSearch
+                nextCursor = page.nextCursor
+            } catch (cause: Exception) {
+                error = cause.message ?: "Driver access requests could not be loaded."
+            } finally {
+                loading = false
+            }
+        }
+    }
+
+    fun review(application: AdminDriverAccessApplication, decision: String, attested: Boolean) {
+        if (loading || savingApplicationId != null) return
+        if (decision == "approved" && !attested) return
+        savingApplicationId = application.id
+        error = null
+        confirmation = null
+        attestationApplication = null
+        checksAttested = false
+        scope.launch {
+            var reloadAfterReview = false
+            try {
+                val result = graph.api.reviewAdminDriverAccessApplication(application.id, decision, attested)
+                reloadAfterReview = nextCursor != null
+                applications = applications.orEmpty().filterNot { it.id == result.id }
+                confirmation = if (decision == "approved") {
+                    "Driver app access approved for ${application.fullName?.takeIf(String::isNotBlank) ?: application.email ?: "this account"}. Directory listing remains separate."
+                } else {
+                    "Request declined for ${application.fullName?.takeIf(String::isNotBlank) ?: application.email ?: "this account"}."
+                }
+                if (reloadAfterReview) nextCursor = null
+            } catch (cause: Exception) {
+                error = cause.message ?: "The driver access decision could not be saved."
+            } finally {
+                savingApplicationId = null
+            }
+            if (reloadAfterReview) {
+                loadApplications(reset = true)
+            }
+        }
+    }
+
+    LaunchedEffect(graph.api) { loadApplications(reset = true) }
+
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Text("Driver access requests", style = MaterialTheme.typography.titleLarge)
+        Text(
+            "Approving grants app access only. Confirm the required checks were completed outside Steadlane; no documents are collected or stored here. Drivers must separately opt in to the customer list.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        OutlinedTextField(
+            value = search,
+            onValueChange = {
+                search = it.take(120)
+                loadedSearch = null
+                applications = null
+                nextCursor = null
+                error = null
+                confirmation = null
+            },
+            modifier = Modifier.fillMaxWidth(),
+            label = { Text("Search pending requests") },
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.None, imeAction = ImeAction.Search),
+            keyboardActions = KeyboardActions(onSearch = { loadApplications(reset = true) }),
+            enabled = !loading && savingApplicationId == null,
+        )
+        OutlinedButton(
+            onClick = { loadApplications(reset = true) },
+            enabled = !loading && savingApplicationId == null,
+            modifier = Modifier.fillMaxWidth().height(48.dp),
+        ) { Text(if (loading && applications == null) "Searching requests…" else "Search requests") }
+
+        if (loading && applications == null) LoadingMessage("Loading driver access requests…")
+        error?.let { ErrorMessage(it) { loadApplications(reset = applications == null) } }
+        confirmation?.let {
+            Text(
+                it,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+            )
+        }
+
+        val rows = applications.orEmpty()
+        if (!loading && error == null && loadedSearch != null && rows.isEmpty()) {
+            EmptyMessage("No pending driver requests", "New requests that match this search will appear here.")
+        } else if (!loading && error == null && loadedSearch == null && rows.isEmpty()) {
+            EmptyMessage("No pending driver requests", "Requests will appear here when passengers ask for driver access.")
+        }
+        rows.forEachIndexed { index, application ->
+            if (index > 0) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                Text(application.fullName?.takeIf(String::isNotBlank) ?: "Name not set", style = MaterialTheme.typography.titleMedium)
+                Text(application.email ?: "Email unavailable", style = MaterialTheme.typography.bodyMedium)
+                Text("Submitted ${formatRideTime(application.submittedAt)}", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(
+                    if (application.emailConfirmedAt != null) "Email confirmed" else "Email not confirmed. Approval is unavailable.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (application.emailConfirmedAt != null) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.error,
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        onClick = { attestationApplication = application; checksAttested = false },
+                        enabled = application.emailConfirmedAt != null && savingApplicationId == null && !loading,
+                        modifier = Modifier.weight(1f).height(48.dp),
+                    ) { Text(if (savingApplicationId == application.id) "Saving…" else "Review and approve") }
+                    OutlinedButton(
+                        onClick = { review(application, "declined", false) },
+                        enabled = savingApplicationId == null && !loading,
+                        modifier = Modifier.weight(1f).height(48.dp),
+                    ) { Text("Decline") }
+                }
+            }
+        }
+        if (loading && applications != null) LoadingMessage("Loading more requests…")
+        if (nextCursor != null) {
+            OutlinedButton(
+                onClick = { loadApplications(reset = false) },
+                enabled = !loading && savingApplicationId == null,
+                modifier = Modifier.fillMaxWidth().height(48.dp),
+            ) { Text("Load more requests") }
+        }
+    }
+
+    attestationApplication?.let { application ->
+        DriverChecksAttestationDialog(
+            accountName = application.fullName?.takeIf(String::isNotBlank) ?: application.email ?: "this account",
+            checked = checksAttested,
+            onCheckedChange = { checksAttested = it },
+            onDismiss = { attestationApplication = null; checksAttested = false },
+            onConfirm = { review(application, "approved", checksAttested) },
+        )
+    }
+}
+
+@Composable
+private fun DriverChecksAttestationDialog(
+    accountName: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    onDismiss: () -> Unit,
+    onConfirm: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Confirm driver checks") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("Before granting driver access to $accountName, confirm that you completed the checks outside Steadlane.")
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .toggleable(value = checked, role = Role.Checkbox, onValueChange = onCheckedChange),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Checkbox(checked = checked, onCheckedChange = null)
+                    Text("I confirm the license, auto insurance, and background checks were reviewed outside Steadlane.")
+                }
+                Text("Steadlane does not collect or store those documents. This grants app access and does not display a public verification badge.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onConfirm, enabled = checked) { Text("Approve driver access") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        },
+    )
 }
 
 @Composable
@@ -623,6 +1735,8 @@ private fun OwnerAccountRoleManager(
     var confirmation by remember { mutableStateOf<String?>(null) }
     var savingAccountId by remember { mutableStateOf<String?>(null) }
     var roleMenuAccountId by remember { mutableStateOf<String?>(null) }
+    var roleAttestationAccount by remember { mutableStateOf<AdminAccount?>(null) }
+    var checksAttested by rememberSaveable { mutableStateOf(false) }
 
     fun loadAccounts(reset: Boolean) {
         if (loading || savingAccountId != null) return
@@ -650,20 +1764,23 @@ private fun OwnerAccountRoleManager(
         }
     }
 
-    fun changeAccountRole(account: AdminAccount, role: String) {
+    fun saveAccountRole(account: AdminAccount, role: String, attested: Boolean) {
         if (loading || savingAccountId != null || account.role == role) return
         if (account.emailConfirmedAt.isNullOrBlank()) {
             error = "Confirm this account’s email before changing its access."
             return
         }
         if (role !in setOf("passenger", "driver")) return
+        if (role == "driver" && !attested) return
         savingAccountId = account.id
         error = null
         confirmation = null
         roleMenuAccountId = null
+        roleAttestationAccount = null
+        checksAttested = false
         scope.launch {
             try {
-                val updated = graph.api.updateAdminAccountRole(account.id, role)
+                val updated = graph.api.updateAdminAccountRole(account.id, role, attested)
                 accounts = accounts.orEmpty().map { current ->
                     if (current.id == updated.id) updated else current
                 }
@@ -676,6 +1793,21 @@ private fun OwnerAccountRoleManager(
                 savingAccountId = null
             }
         }
+    }
+
+    fun changeAccountRole(account: AdminAccount, role: String) {
+        if (loading || savingAccountId != null || account.role == role) return
+        if (role == "driver") {
+            if (account.emailConfirmedAt.isNullOrBlank()) {
+                error = "Confirm this account’s email before changing its access."
+                return
+            }
+            roleMenuAccountId = null
+            checksAttested = false
+            roleAttestationAccount = account
+            return
+        }
+        saveAccountRole(account, role, attested = false)
     }
 
     LaunchedEffect(graph.api) { loadAccounts(reset = true) }
@@ -781,5 +1913,15 @@ private fun OwnerAccountRoleManager(
                 modifier = Modifier.fillMaxWidth().height(48.dp),
             ) { Text("Load more accounts") }
         }
+    }
+
+    roleAttestationAccount?.let { account ->
+        DriverChecksAttestationDialog(
+            accountName = account.fullName?.takeIf(String::isNotBlank) ?: account.email ?: "this account",
+            checked = checksAttested,
+            onCheckedChange = { checksAttested = it },
+            onDismiss = { roleAttestationAccount = null; checksAttested = false },
+            onConfirm = { saveAccountRole(account, "driver", attested = checksAttested) },
+        )
     }
 }

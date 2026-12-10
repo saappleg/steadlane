@@ -4,8 +4,16 @@ import {
   cancelStripePaymentIntent,
   captureStripePaymentIntent,
   createStripeCheckoutSession,
+  createStripeConnectAccount,
+  createStripeConnectOnboardingLink,
+  createStripeRidePaymentIntent,
+  createStripeTipPaymentIntent,
+  createStripeTipTransfer,
   expireStripeCheckoutSession,
   retrieveStripePaymentIntent,
+  retrieveStripeRidePaymentIntent,
+  retrieveStripeTipPaymentIntent,
+  retrieveStripeConnectAccount,
   retrieveStripeCheckoutSession,
   verifyStripeWebhook,
 } from "./stripe.js";
@@ -14,6 +22,11 @@ const MAX_API_BODY_BYTES = 20_000;
 const ADMIN_ACCOUNT_PAGE_SIZE = 25;
 const ADMIN_ACCOUNT_FETCH_SIZE = ADMIN_ACCOUNT_PAGE_SIZE + 1;
 const MAX_ADMIN_ACCOUNT_SEARCH_LENGTH = 120;
+const ADMIN_DRIVER_ACCESS_APPLICATION_PAGE_SIZE = 25;
+const ADMIN_DRIVER_ACCESS_APPLICATION_FETCH_SIZE = ADMIN_DRIVER_ACCESS_APPLICATION_PAGE_SIZE + 1;
+const MAX_ADMIN_DRIVER_ACCESS_APPLICATION_SEARCH_LENGTH = 120;
+const DRIVER_ACCESS_APPLICATION_STATUSES = new Set(["pending", "approved", "declined"]);
+const DRIVER_ACCESS_APPLICATION_DECISIONS = new Set(["approved", "declined"]);
 const MAX_LABEL_LENGTH = 240;
 const MAX_ROUTE_POINTS = 10_000;
 const MAX_STRIPE_WEBHOOK_BYTES = 1_000_000;
@@ -36,9 +49,19 @@ const SITEMAP_CONTENT = [
   "",
 ].join("\n");
 const WEEKLY_SCHEDULE_TIME_ZONE = "America/New_York";
-const PAYMENT_METHODS = new Set(["card", "cash", "cash_app", "venmo", "zelle", "tap_to_pay", "other"]);
+const PAYMENT_METHODS = new Set(["card"]);
+const SUPPORT_ALERT_FROM = "Steadlane Support <no-reply@steadlane.now>";
+const SUPPORT_ALERT_RECIPIENT_PATTERN = /^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]{1,64}@[A-Za-z0-9](?:[A-Za-z0-9.-]{0,188}[A-Za-z0-9])?\.[A-Za-z]{2,63}$/;
 const RIDE_LIFECYCLE_STATUSES = new Set(["driver_en_route", "arrived", "in_progress", "completed"]);
 const SUPPORT_CATEGORIES = new Set(["safety", "ride", "payment", "account", "other"]);
+const SUPPORT_CONVERSATION_STATUSES = new Set(["open", "escalated", "resolved"]);
+const DRIVER_PHOTO_BUCKET = "driver-profile-private";
+const DRIVER_PHOTO_MAX_BYTES = 2_097_152;
+const DRIVER_PHOTO_TYPES = new Map([
+  ["image/jpeg", "jpg"],
+  ["image/png", "png"],
+  ["image/webp", "webp"],
+]);
 const BOOKING_STATUSES = new Set([
   "pending", "assigned", "driver_en_route", "arrived", "in_progress", "completed", "cancelled",
 ]);
@@ -123,19 +146,24 @@ function supabaseConnectSource(supabaseUrl) {
 
 function buildContentSecurityPolicy(env, secureRequest) {
   const connectSources = ["'self'"];
+  const imageSources = ["'self'"];
   const supabaseSource = supabaseConnectSource(env.SUPABASE_URL);
-  if (supabaseSource) connectSources.push(supabaseSource);
+  if (supabaseSource) {
+    connectSources.push(supabaseSource);
+    imageSources.push(supabaseSource);
+  }
+  connectSources.push("https://api.stripe.com");
 
   const directives = [
     "default-src 'self'",
     "base-uri 'self'",
     "object-src 'none'",
     "frame-ancestors 'none'",
-    "frame-src 'none'",
+    "frame-src https://js.stripe.com https://hooks.stripe.com",
     "form-action 'self'",
-    "script-src 'self'",
+    "script-src 'self' https://js.stripe.com",
     "style-src 'self'",
-    "img-src 'self'",
+    `img-src ${imageSources.join(" ")}`,
     "font-src 'self'",
     `connect-src ${connectSources.join(" ")}`,
     "worker-src 'self'",
@@ -281,6 +309,8 @@ function stripePaymentsAreEnabled(env) {
   return env.STRIPE_PAYMENTS_ENABLED === "true" &&
     typeof env.STRIPE_SECRET_KEY === "string" &&
     /^sk_test_[A-Za-z0-9_]{20,}$/.test(env.STRIPE_SECRET_KEY.trim()) &&
+    typeof env.STRIPE_PUBLISHABLE_KEY === "string" &&
+    /^pk_test_[A-Za-z0-9_]{20,}$/.test(env.STRIPE_PUBLISHABLE_KEY.trim()) &&
     typeof env.SUPABASE_SECRET_KEY === "string" &&
     env.SUPABASE_SECRET_KEY.trim().startsWith("sb_secret_") &&
     typeof env.STRIPE_WEBHOOK_SECRET === "string" &&
@@ -289,7 +319,19 @@ function stripePaymentsAreEnabled(env) {
 }
 
 function bookingRequestsEnabled(env) {
-  return env.BOOKING_ENABLED === "true";
+  return env.BOOKING_ENABLED === "true" && stripePaymentsAreEnabled(env);
+}
+
+function tipCheckoutIsEnabled(env) {
+  return featureEnabled(env, "STRIPE_TIPS_ENABLED") &&
+    featureEnabled(env, "STRIPE_TIP_SETTLEMENT_ENABLED") &&
+    stripePaymentsAreEnabled(env);
+}
+
+function requireTipCheckoutEnabled(env) {
+  if (!tipCheckoutIsEnabled(env)) {
+    fail(503, "tips_not_enabled", "Tips are unavailable until test payments and driver settlement are ready.");
+  }
 }
 
 function featureEnabled(env, name) {
@@ -298,6 +340,42 @@ function featureEnabled(env, name) {
 
 function requireFeatureEnabled(env, name, code, message) {
   if (!featureEnabled(env, name)) fail(503, code, message);
+}
+
+function supportAlertSettings(env) {
+  const apiKey = typeof env.RESEND_API_KEY === "string" ? env.RESEND_API_KEY.trim() : "";
+  const recipient = typeof env.SUPPORT_ALERT_TO === "string" ? env.SUPPORT_ALERT_TO.trim() : "";
+  if (!/^re_[A-Za-z0-9_]{20,}$/.test(apiKey) || recipient.length > 254 || !SUPPORT_ALERT_RECIPIENT_PATTERN.test(recipient)) return null;
+  return { apiKey, recipient };
+}
+
+function supportAssistantIsReady(env) {
+  return featureEnabled(env, "SUPPORT_AI_ENABLED") && typeof env.AI?.run === "function";
+}
+
+function supportStorageIsReady(env) {
+  const key = typeof env.SUPABASE_SECRET_KEY === "string" ? env.SUPABASE_SECRET_KEY.trim() : "";
+  return /^sb_secret_[A-Za-z0-9_-]{12,}$/.test(key);
+}
+
+function supportTicketsAreEnabled(env) {
+  return featureEnabled(env, "SUPPORT_TICKETS_ENABLED") && supportAlertSettings(env) !== null &&
+    supportAssistantIsReady(env) && supportStorageIsReady(env);
+}
+
+function requireSupportEnabled(env) {
+  if (!featureEnabled(env, "SUPPORT_TICKETS_ENABLED")) {
+    fail(503, "support_not_enabled", "Support is not available yet.");
+  }
+  if (!supportAlertSettings(env)) {
+    fail(503, "support_alerts_not_configured", "Support is not available yet.");
+  }
+  if (!supportAssistantIsReady(env)) {
+    fail(503, "support_assistant_not_configured", "Support is not available yet.");
+  }
+  if (!supportStorageIsReady(env)) {
+    fail(503, "support_storage_not_configured", "Support is not available yet.");
+  }
 }
 
 function requireBookingRequestsEnabled(env) {
@@ -524,6 +602,9 @@ async function readUpstreamJson(response, serviceName) {
       fail(503, "database_rpc_unavailable", "The requested database feature is not installed yet.");
     }
     if (serviceName === "database" && payload?.code === "P0002") {
+      if (String(payload.message || "").toLowerCase().includes("application")) {
+        fail(404, "driver_access_application_not_found", "That driver access request could not be found.");
+      }
       fail(404, "account_not_found", "That account could not be found.");
     }
     if (serviceName === "database" && payload?.code === "23505") {
@@ -537,11 +618,29 @@ async function readUpstreamJson(response, serviceName) {
     }
     if (serviceName === "database" && payload?.code === "P0001") {
       const message = String(payload.message || "").toLowerCase();
+      if (message.includes("administrators cannot grant themselves driver access")) {
+        fail(403, "driver_self_promotion_not_allowed", "A different account administrator must grant your driver access.");
+      }
+      if (message.includes("owner attestation is required")) {
+        fail(409, "driver_checks_attestation_required", "Confirm that the off-app license, insurance, and background checks are complete before approval.");
+      }
+      if (message.includes("driver access is already enabled")) {
+        fail(409, "driver_access_already_enabled", "Driver and passenger access is already enabled for this account.");
+      }
+      if (message.includes("driver access application is already approved")) {
+        fail(409, "driver_access_application_already_approved", "This driver access request has already been approved.");
+      }
+      if (message.includes("driver access application is no longer pending")) {
+        fail(409, "driver_access_application_not_pending", "This driver access request is no longer pending.");
+      }
       if (message.includes("account email not confirmed")) {
         fail(409, "account_email_unconfirmed", "Only email-confirmed accounts can receive driver access.");
       }
       if (message.includes("driver has an active ride")) {
         fail(409, "driver_has_active_ride", "Wait until this driver’s active ride is finished before switching to passenger-only access.");
+      }
+      if (message.includes("assigned driver payout account is not ready to receive tips")) {
+        fail(409, "driver_payout_not_ready", "The assigned driver is not ready to receive tips. The rider can retry after payout setup is complete.");
       }
       if (message.includes("expired")) fail(409, "quote_expired", "This fare quote has expired. Request a new one.");
       if (message.includes("already used")) fail(409, "quote_used", "This fare quote has already been used.");
@@ -642,6 +741,24 @@ async function supabaseRequest(env, path, { method = "GET", accessToken, secretK
     "/rest/v1/rpc/review_booking_payment_release",
     "/rest/v1/rpc/process_stripe_webhook_event",
     "/rest/v1/rpc/record_booking_eta",
+    "/rest/v1/rpc/record_booking_payment_intent",
+    "/rest/v1/rpc/fail_booking_payment_intent_creation",
+    "/rest/v1/rpc/record_driver_profile_photo_upload",
+    "/rest/v1/rpc/get_driver_profile_photo_upload",
+    "/rest/v1/rpc/finalize_driver_profile_photo_upload",
+    "/rest/v1/rpc/get_assigned_booking_driver_profile",
+    "/rest/v1/rpc/get_driver_stripe_connect_account_id",
+    "/rest/v1/rpc/record_driver_stripe_connect_account",
+    "/rest/v1/rpc/sync_driver_stripe_connect_account",
+    "/rest/v1/rpc/apply_ride_tip_stripe_event",
+    "/rest/v1/rpc/claim_pending_ride_tip_transfers",
+    "/rest/v1/rpc/complete_ride_tip_transfer",
+    "/rest/v1/rpc/retry_ride_tip_transfer",
+    "/rest/v1/rpc/get_ride_tip_event_context",
+    "/rest/v1/rpc/record_ride_tip_payment_intent",
+    "/rest/v1/rpc/append_support_assistant_reply",
+    "/rest/v1/rpc/claim_support_alert",
+    "/rest/v1/rpc/record_support_alert_attempt",
   ]);
   const allowedSecretOperation =
     (path === "/rest/v1/ride_quotes" && method === "POST") ||
@@ -855,18 +972,36 @@ async function updateAdminAccountRole(request, env, user, accountId) {
     fail(400, "invalid_account_id", "The account ID is invalid.");
   }
   const body = await readJson(request);
+  const driverRole = body.role === "driver";
   if (
-    Object.keys(body).length !== 1 ||
     !Object.hasOwn(body, "role") ||
     !["passenger", "driver"].includes(body.role)
   ) {
     fail(400, "invalid_account_role", "Choose passenger-only or driver and passenger access.");
   }
+  if (driverRole) {
+    if (
+      Object.keys(body).length !== 2 ||
+      !Object.hasOwn(body, "checksAttested") ||
+      body.checksAttested !== true
+    ) {
+      fail(400, "driver_checks_attestation_required", "Confirm that the off-app license, insurance, and background checks are complete before granting driver access.");
+    }
+  } else if (Object.keys(body).length !== 1) {
+    fail(400, "invalid_account_role", "Passenger-only access does not include a driver-check attestation.");
+  }
+  if (driverRole && accountId === user.id) {
+    fail(403, "driver_self_promotion_not_allowed", "A different account administrator must grant your driver access.");
+  }
 
   const rows = await supabaseRequest(env, "/rest/v1/rpc/admin_set_account_role", {
     method: "POST",
     accessToken: user.token,
-    body: { p_account_id: accountId, p_role: body.role },
+    body: {
+      p_account_id: accountId,
+      p_role: body.role,
+      p_checks_attested: driverRole,
+    },
   });
   if (!Array.isArray(rows) || rows.length !== 1) {
     fail(502, "admin_accounts_invalid_response", "The account role could not be confirmed.");
@@ -876,6 +1011,262 @@ async function updateAdminAccountRole(request, env, user, accountId) {
     fail(502, "admin_accounts_invalid_response", "The account role could not be confirmed.");
   }
   return { account };
+}
+
+function normalizeMyDriverAccessApplication(row) {
+  if (row === null) return null;
+  if (
+    !isPlainObject(row) ||
+    !validUuid(row.id) ||
+    !DRIVER_ACCESS_APPLICATION_STATUSES.has(row.status) ||
+    typeof row.submitted_at !== "string" ||
+    !Number.isFinite(Date.parse(row.submitted_at)) ||
+    !(row.reviewed_at === null || (
+      typeof row.reviewed_at === "string" && Number.isFinite(Date.parse(row.reviewed_at))
+    )) ||
+    !Number.isInteger(row.submission_count) ||
+    row.submission_count < 1 ||
+    typeof row.checks_attested !== "boolean" ||
+    !(row.attested_at === null || (
+      typeof row.attested_at === "string" && Number.isFinite(Date.parse(row.attested_at))
+    )) ||
+    row.checks_attested !== (row.status === "approved") ||
+    row.checks_attested !== (row.attested_at !== null) ||
+    !Array.isArray(row.history) || row.history.length > 40 ||
+    typeof row.history_has_more !== "boolean"
+  ) {
+    fail(502, "driver_access_application_invalid_response", "The driver access request returned invalid details.");
+  }
+
+  const history = row.history.map((event) => {
+    if (
+      !isPlainObject(event) ||
+      !["submitted", "approved", "declined"].includes(event.status) ||
+      !Number.isInteger(event.submission_number) ||
+      event.submission_number < 1 || event.submission_number > row.submission_count ||
+      typeof event.created_at !== "string" || !Number.isFinite(Date.parse(event.created_at)) ||
+      typeof event.checks_attested !== "boolean" ||
+      !(event.attested_at === null || (
+        typeof event.attested_at === "string" && Number.isFinite(Date.parse(event.attested_at))
+      )) ||
+      event.checks_attested !== (event.status === "approved") ||
+      event.checks_attested !== (event.attested_at !== null)
+    ) {
+      fail(502, "driver_access_application_invalid_response", "The driver access request returned invalid history.");
+    }
+    return {
+      status: event.status,
+      submissionNumber: event.submission_number,
+      createdAt: event.created_at,
+      checksAttested: event.checks_attested,
+      attestedAt: event.attested_at,
+    };
+  });
+
+  return {
+    id: row.id,
+    status: row.status,
+    submittedAt: row.submitted_at,
+    reviewedAt: row.reviewed_at,
+    submissionCount: row.submission_count,
+    checksAttested: row.checks_attested,
+    attestedAt: row.attested_at,
+    history,
+    historyHasMore: row.history_has_more,
+  };
+}
+
+function normalizeAdminDriverAccessApplication(row) {
+  if (
+    !isPlainObject(row) ||
+    !validUuid(row.id) ||
+    !validUuid(row.account_id) ||
+    !(row.email === null || (
+      typeof row.email === "string" && row.email.length > 0 && row.email.length <= 320
+    )) ||
+    !(row.full_name === null || (
+      typeof row.full_name === "string" && row.full_name.length >= 2 && row.full_name.length <= 120
+    )) ||
+    !DRIVER_ACCESS_APPLICATION_STATUSES.has(row.status) ||
+    typeof row.submitted_at !== "string" || !Number.isFinite(Date.parse(row.submitted_at)) ||
+    !(row.reviewed_at === null || (
+      typeof row.reviewed_at === "string" && Number.isFinite(Date.parse(row.reviewed_at))
+    )) ||
+    !(row.email_confirmed_at === null || (
+      typeof row.email_confirmed_at === "string" && Number.isFinite(Date.parse(row.email_confirmed_at))
+    )) ||
+    typeof row.created_at !== "string" || !Number.isFinite(Date.parse(row.created_at)) ||
+    typeof row.checks_attested !== "boolean" ||
+    !(row.attested_at === null || (
+      typeof row.attested_at === "string" && Number.isFinite(Date.parse(row.attested_at))
+    )) ||
+    !(row.attested_by === null || validUuid(row.attested_by)) ||
+    row.checks_attested !== (row.status === "approved") ||
+    row.checks_attested !== (row.attested_at !== null) ||
+    row.checks_attested !== (row.attested_by !== null)
+  ) {
+    fail(502, "driver_access_applications_invalid_response", "The driver access list returned invalid details.");
+  }
+  return {
+    id: row.id,
+    accountId: row.account_id,
+    email: row.email,
+    fullName: row.full_name,
+    status: row.status,
+    submittedAt: row.submitted_at,
+    reviewedAt: row.reviewed_at,
+    emailConfirmedAt: row.email_confirmed_at,
+    createdAt: row.created_at,
+    checksAttested: row.checks_attested,
+    attestedAt: row.attested_at,
+    attestedBy: row.attested_by,
+  };
+}
+
+function adminDriverAccessApplicationSearchParams(request) {
+  const params = new URL(request.url).searchParams;
+  const allowed = new Set(["status", "search", "afterSubmittedAt", "afterId"]);
+  for (const key of params.keys()) {
+    if (!allowed.has(key) || params.getAll(key).length !== 1) {
+      fail(400, "invalid_driver_access_application_query", "Check the driver access search and try again.");
+    }
+  }
+
+  const status = params.get("status") || "pending";
+  if (status !== "all" && !DRIVER_ACCESS_APPLICATION_STATUSES.has(status)) {
+    fail(400, "invalid_driver_access_application_query", "Choose a valid driver access status.");
+  }
+  const search = params.get("search")?.trim() || "";
+  if (
+    search.length > MAX_ADMIN_DRIVER_ACCESS_APPLICATION_SEARCH_LENGTH ||
+    /[\u0000-\u001f\u007f]/.test(search)
+  ) {
+    fail(400, "invalid_driver_access_application_query", "Search with up to 120 letters or numbers.");
+  }
+
+  const afterSubmittedAt = params.get("afterSubmittedAt");
+  const afterId = params.get("afterId");
+  if (
+    (afterSubmittedAt === null) !== (afterId === null) ||
+    (afterSubmittedAt !== null && (
+      afterSubmittedAt.length > 64 ||
+      !Number.isFinite(Date.parse(afterSubmittedAt)) ||
+      !validUuid(afterId)
+    ))
+  ) {
+    fail(400, "invalid_driver_access_application_cursor", "The driver access list cursor is invalid. Refresh and try again.");
+  }
+  return { status, search, afterSubmittedAt, afterId };
+}
+
+async function getMyDriverAccessApplication(env, user) {
+  await getProfile(user, env);
+  const row = await supabaseRequest(env, "/rest/v1/rpc/get_my_driver_access_application", {
+    method: "POST",
+    accessToken: user.token,
+    body: {},
+  });
+  return { application: normalizeMyDriverAccessApplication(row) };
+}
+
+async function submitDriverAccessApplication(request, env, user) {
+  const profile = await getProfile(user, env);
+  if (profile.role !== "passenger") {
+    fail(403, "passenger_access_required", "Only passenger accounts can request driver access.");
+  }
+  const body = await readJson(request);
+  if (Object.keys(body).length !== 0) {
+    fail(400, "invalid_driver_access_application", "A driver access request uses the profile already on your account.");
+  }
+  const row = await supabaseRequest(env, "/rest/v1/rpc/submit_driver_access_application", {
+    method: "POST",
+    accessToken: user.token,
+    body: {},
+  });
+  const application = normalizeMyDriverAccessApplication(row);
+  if (!application) {
+    fail(502, "driver_access_application_invalid_response", "The driver access request could not be confirmed.");
+  }
+  return { application };
+}
+
+async function listAdminDriverAccessApplications(request, env, user) {
+  await getProfile(user, env);
+  if (!(await getPricingAdmin(user, env))) {
+    fail(403, "pricing_admin_required", "Driver access review is not enabled for this account.");
+  }
+
+  const { status, search, afterSubmittedAt, afterId } = adminDriverAccessApplicationSearchParams(request);
+  const rows = await supabaseRequest(env, "/rest/v1/rpc/admin_list_driver_access_applications", {
+    method: "POST",
+    accessToken: user.token,
+    body: {
+      p_status: status,
+      p_search: search || null,
+      p_after_submitted_at: afterSubmittedAt,
+      p_after_id: afterId,
+      p_limit: ADMIN_DRIVER_ACCESS_APPLICATION_FETCH_SIZE,
+    },
+  });
+  if (!Array.isArray(rows) || rows.length > ADMIN_DRIVER_ACCESS_APPLICATION_FETCH_SIZE) {
+    fail(502, "driver_access_applications_invalid_response", "The driver access list returned invalid details.");
+  }
+  const normalized = rows.map(normalizeAdminDriverAccessApplication);
+  const hasMore = normalized.length > ADMIN_DRIVER_ACCESS_APPLICATION_PAGE_SIZE;
+  const applications = normalized.slice(0, ADMIN_DRIVER_ACCESS_APPLICATION_PAGE_SIZE);
+  const lastApplication = applications.at(-1);
+  return {
+    applications,
+    nextCursor: hasMore && lastApplication
+      ? { submittedAt: lastApplication.submittedAt, id: lastApplication.id }
+      : null,
+  };
+}
+
+async function reviewAdminDriverAccessApplication(request, env, user, applicationId) {
+  await getProfile(user, env);
+  if (!(await getPricingAdmin(user, env))) {
+    fail(403, "pricing_admin_required", "Driver access review is not enabled for this account.");
+  }
+  if (!validUuid(applicationId)) {
+    fail(400, "invalid_driver_access_application_id", "The driver access request ID is invalid.");
+  }
+  const body = await readJson(request);
+  const isApproval = body.decision === "approved";
+  const expectedKeys = isApproval ? ["decision", "checksAttested"] : ["decision"];
+  if (
+    !DRIVER_ACCESS_APPLICATION_DECISIONS.has(body.decision) ||
+    Object.keys(body).length !== expectedKeys.length ||
+    expectedKeys.some((key) => !Object.hasOwn(body, key)) ||
+    (isApproval && body.checksAttested !== true)
+  ) {
+    fail(400, isApproval ? "driver_checks_attestation_required" : "invalid_driver_access_decision",
+      isApproval
+        ? "Confirm that the off-app license, insurance, and background checks are complete before approval."
+        : "Choose approve or decline without adding personal documents.");
+  }
+
+  const rows = await supabaseRequest(env, "/rest/v1/rpc/admin_review_driver_access_application", {
+    method: "POST",
+    accessToken: user.token,
+    body: {
+      p_application_id: applicationId,
+      p_decision: body.decision,
+      p_checks_attested: isApproval,
+    },
+  });
+  if (!Array.isArray(rows) || rows.length !== 1) {
+    fail(502, "driver_access_applications_invalid_response", "The driver access decision could not be confirmed.");
+  }
+  const application = normalizeAdminDriverAccessApplication(rows[0]);
+  if (
+    application.status !== body.decision ||
+    application.checksAttested !== isApproval ||
+    (isApproval && application.emailConfirmedAt === null)
+  ) {
+    fail(502, "driver_access_applications_invalid_response", "The driver access decision could not be confirmed.");
+  }
+  return { application };
 }
 
 async function requireCustomer(user, env) {
@@ -922,11 +1313,27 @@ function normalizeDirectoryProfile(payload) {
   if (
     !isPlainObject(profile) || typeof profile.visible !== "boolean" ||
     !(profile.displayName === null || (typeof profile.displayName === "string" && profile.displayName.length >= 2 && profile.displayName.length <= 120)) ||
-    (profile.visible && profile.displayName === null)
+    (profile.visible && profile.displayName === null) ||
+    !(profile.hometown === null || (typeof profile.hometown === "string" && profile.hometown.length <= 100)) ||
+    !Array.isArray(profile.languages) || profile.languages.length > 10 ||
+    !isPlainObject(profile.vehicle) ||
+    !["make", "model", "color"].every((key) => profile.vehicle[key] === null || (typeof profile.vehicle[key] === "string" && profile.vehicle[key].length <= 80)) ||
+    !(profile.drivingStory === null || (typeof profile.drivingStory === "string" && profile.drivingStory.length <= 500)) ||
+    !(profile.licensePlate === null || (typeof profile.licensePlate === "string" && profile.licensePlate.length <= 20)) ||
+    typeof profile.photoAvailable !== "boolean"
   ) {
     fail(502, "directory_invalid_response", "The driver directory returned an invalid profile.");
   }
-  return { profile: { visible: profile.visible, displayName: profile.displayName } };
+  return { profile: {
+    visible: profile.visible,
+    displayName: profile.displayName,
+    hometown: profile.hometown,
+    languages: profile.languages,
+    vehicle: { make: profile.vehicle.make, model: profile.vehicle.model, color: profile.vehicle.color },
+    drivingStory: profile.drivingStory,
+    licensePlate: profile.licensePlate,
+    photoAvailable: profile.photoAvailable,
+  } };
 }
 
 async function listCustomerDrivers(request, env, user) {
@@ -949,6 +1356,15 @@ async function listCustomerDrivers(request, env, user) {
       !(driver.available === null || typeof driver.available === "boolean") ||
       typeof driver.isFavorite !== "boolean" ||
       !(driver.favoritePosition === null || (Number.isInteger(driver.favoritePosition) && driver.favoritePosition >= 1 && driver.favoritePosition <= 20)) ||
+      typeof driver.hometown !== "string" || driver.hometown.length > 100 ||
+      !Array.isArray(driver.languages) || driver.languages.length < 1 || driver.languages.length > 10 ||
+      driver.languages.some((language) => typeof language !== "string" || language.length < 1 || language.length > 40) ||
+      !isPlainObject(driver.vehicle) ||
+      ["make", "model", "color"].some((key) => typeof driver.vehicle[key] !== "string" || driver.vehicle[key].length < 1 || driver.vehicle[key].length > 80) ||
+      typeof driver.drivingStory !== "string" || driver.drivingStory.length > 500 ||
+      typeof driver.hasPhoto !== "boolean" || !isPlainObject(driver.rating) ||
+      typeof driver.rating.average !== "number" || !Number.isFinite(driver.rating.average) || driver.rating.average < 0 || driver.rating.average > 5 ||
+      !Number.isSafeInteger(driver.rating.count) || driver.rating.count < 0 ||
       seen.has(driver.id)
     ) {
       fail(502, "directory_invalid_response", "The driver directory returned invalid results.");
@@ -960,6 +1376,12 @@ async function listCustomerDrivers(request, env, user) {
       available: driver.available,
       isFavorite: driver.isFavorite,
       favoritePosition: driver.favoritePosition,
+      hometown: driver.hometown,
+      languages: driver.languages,
+      vehicle: { make: driver.vehicle.make, model: driver.vehicle.model, color: driver.vehicle.color },
+      drivingStory: driver.drivingStory,
+      hasPhoto: driver.hasPhoto,
+      rating: { average: driver.rating.average, count: driver.rating.count },
     };
   });
   return { drivers };
@@ -1011,23 +1433,997 @@ async function updateDirectoryProfile(request, env, user) {
   if (profile.role !== "driver") fail(403, "driver_required", "Invited driver access is required for this action.");
   const body = await readJson(request);
   if (
-    Object.keys(body).length !== 2 || !Object.hasOwn(body, "visible") || !Object.hasOwn(body, "displayName") ||
-    typeof body.visible !== "boolean"
+    Object.keys(body).length !== 7 ||
+    ["visible", "displayName", "hometown", "languages", "vehicle", "drivingStory", "licensePlate"].some((key) => !Object.hasOwn(body, key)) ||
+    typeof body.visible !== "boolean" || !Array.isArray(body.languages) || body.languages.length > 10 ||
+    !isPlainObject(body.vehicle) || Object.keys(body.vehicle).length !== 3 ||
+    ["make", "model", "color"].some((key) => !Object.hasOwn(body.vehicle, key))
   ) {
-    fail(400, "invalid_directory_profile", "Choose whether to list your driver profile and provide a display name.");
+    fail(400, "invalid_directory_profile", "Complete the driver profile fields before saving.");
   }
   const displayName = typeof body.displayName === "string" ? body.displayName.trim() : null;
+  const hometown = typeof body.hometown === "string" ? body.hometown.trim() : "";
+  const languages = body.languages.map((value) => typeof value === "string" ? value.trim() : "");
+  const vehicle = Object.fromEntries(["make", "model", "color"].map((key) => [
+    key,
+    typeof body.vehicle[key] === "string" ? body.vehicle[key].trim() : "",
+  ]));
+  const drivingStory = typeof body.drivingStory === "string" ? body.drivingStory.trim() : "";
+  const licensePlate = typeof body.licensePlate === "string" ? body.licensePlate.trim().toUpperCase() : "";
   if (
     (body.visible && (displayName === null || displayName.length < 2 || displayName.length > 120)) ||
-    (displayName !== null && (displayName.length < 2 || displayName.length > 120))
+    (displayName !== null && (displayName.length < 2 || displayName.length > 120)) ||
+    (hometown !== "" && (hometown.length < 2 || hometown.length > 100)) ||
+    languages.some((language) => language.length < 1 || language.length > 40 || /[\u0000-\u001f\u007f]/.test(language)) ||
+    new Set(languages.map((language) => language.toLowerCase())).size !== languages.length ||
+    vehicle.make.length > 80 || vehicle.model.length > 80 || vehicle.color.length > 40 ||
+    [vehicle.make, vehicle.model, vehicle.color].some((part) => /[\u0000-\u001f\u007f]/.test(part)) ||
+    drivingStory.length > 500 || /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(drivingStory) ||
+    (licensePlate !== "" && (licensePlate.length > 20 || !/^[A-Z0-9 -]+$/.test(licensePlate))) ||
+    (body.visible && (hometown.length < 2 || languages.length === 0 || !vehicle.make || !vehicle.model || !vehicle.color || !licensePlate))
   ) {
-    fail(400, "invalid_directory_profile", "The directory display name must contain 2 to 120 characters.");
+    fail(400, "invalid_directory_profile", "Check the hometown, languages, vehicle, story, and license plate details.");
   }
   const result = await supabaseRequest(env, "/rest/v1/rpc/update_driver_directory_profile", {
     method: "POST", accessToken: user.token,
-    body: { p_visible: body.visible, p_display_name: displayName },
+    body: {
+      p_visible: body.visible,
+      p_display_name: displayName,
+      p_hometown: hometown || null,
+      p_languages: languages,
+      p_vehicle_make: vehicle.make || null,
+      p_vehicle_model: vehicle.model || null,
+      p_vehicle_color: vehicle.color || null,
+      p_driving_story: drivingStory || null,
+      p_license_plate: licensePlate || null,
+    },
   });
   return normalizeDirectoryProfile(result);
+}
+
+function encodedStoragePath(path) {
+  return path.split("/").map((part) => encodeURIComponent(part)).join("/");
+}
+
+function storageEndpoint(env, path) {
+  const config = currentConfig(env);
+  if (!config) fail(503, "supabase_not_configured", "The profile service is not configured yet.");
+  return new URL(`/storage/v1/${path.replace(/^\/+/, "")}`, `${config.supabaseUrl}/`);
+}
+
+async function storageRequest(env, path, { method = "GET", body, headers: extraHeaders = {} } = {}) {
+  const serviceKey = requireSupabaseSecretKey(env);
+  const headers = new Headers({
+    apikey: serviceKey,
+    authorization: `Bearer ${serviceKey}`,
+    ...extraHeaders,
+  });
+  if (body !== undefined && !headers.has("content-type")) headers.set("content-type", "application/json");
+  let response;
+  try {
+    response = await fetch(storageEndpoint(env, path), {
+      method,
+      headers,
+      body: body === undefined ? undefined : typeof body === "string" ? body : JSON.stringify(body),
+      signal: AbortSignal.timeout(12_000),
+      cache: "no-store",
+    });
+  } catch {
+    fail(502, "storage_unavailable", "The private profile photo service could not be reached.");
+  }
+  return response;
+}
+
+function storageSignedUrl(env, signedPath) {
+  const config = currentConfig(env);
+  const expectedOrigin = new URL(config.supabaseUrl).origin;
+  let url;
+  let candidate = signedPath;
+  if (typeof candidate === "string" && candidate.startsWith("/object/")) candidate = `/storage/v1${candidate}`;
+  try { url = new URL(candidate, `${expectedOrigin}/storage/v1/`); } catch { return null; }
+  if (
+    url.protocol !== "https:" || url.origin !== expectedOrigin || url.username || url.password ||
+    url.hash || !url.searchParams.has("token") || !url.pathname.includes("/storage/v1/object/")
+  ) return null;
+  return url.href;
+}
+
+async function createDriverPhotoUploadUrl(request, env, user) {
+  const profile = await getProfile(user, env);
+  if (profile.role !== "driver") fail(403, "driver_required", "Invited driver access is required for this action.");
+  const body = await readJson(request);
+  const extension = DRIVER_PHOTO_TYPES.get(body.contentType);
+  if (
+    Object.keys(body).length !== 2 || !extension || !Number.isSafeInteger(body.byteLength) ||
+    body.byteLength < 1 || body.byteLength > DRIVER_PHOTO_MAX_BYTES
+  ) fail(400, "invalid_driver_photo", "Choose a JPEG, PNG, or WebP photo smaller than 2 MiB.");
+
+  const photoId = crypto.randomUUID();
+  const objectPath = `${user.id}/${photoId}.${extension}`;
+  const recorded = await supabaseRequest(env, "/rest/v1/rpc/record_driver_profile_photo_upload", {
+    method: "POST", secretKey: requireSupabaseSecretKey(env),
+    body: {
+      p_driver_id: user.id,
+      p_photo_id: photoId,
+      p_object_path: objectPath,
+      p_content_type: body.contentType,
+      p_byte_length: body.byteLength,
+    },
+  });
+  if (!isPlainObject(recorded) || recorded.photoId !== photoId || recorded.objectPath !== objectPath || !Number.isFinite(Date.parse(recorded.expiresAt))) {
+    fail(502, "photo_upload_invalid_response", "The photo upload could not be prepared.");
+  }
+
+  const path = `object/upload/sign/${DRIVER_PHOTO_BUCKET}/${encodedStoragePath(objectPath)}`;
+  const response = await storageRequest(env, path, { method: "POST", headers: { "x-upsert": "true" } });
+  let result;
+  try { result = await response.json(); } catch { result = null; }
+  if (!response.ok || !isPlainObject(result) || typeof (result.signedURL || result.url) !== "string") {
+    fail(502, "photo_upload_unavailable", "The private photo upload could not be prepared.");
+  }
+  const url = storageSignedUrl(env, result.signedURL || result.url);
+  if (!url || !url.includes(`/object/upload/sign/${DRIVER_PHOTO_BUCKET}/`)) {
+    fail(502, "photo_upload_invalid_response", "The photo service returned an invalid upload address.");
+  }
+  return { upload: {
+    photoId,
+    url,
+    method: "PUT",
+    contentType: body.contentType,
+    headers: { "x-upsert": "true" },
+    expiresAt: recorded.expiresAt,
+  } };
+}
+
+function photoBytesMatch(contentType, bytes) {
+  if (contentType === "image/jpeg") return bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff;
+  if (contentType === "image/png") return bytes.length >= 8 && [137, 80, 78, 71, 13, 10, 26, 10].every((value, index) => bytes[index] === value);
+  if (contentType === "image/webp") return bytes.length >= 12 &&
+    String.fromCharCode(...bytes.subarray(0, 4)) === "RIFF" && String.fromCharCode(...bytes.subarray(8, 12)) === "WEBP";
+  return false;
+}
+
+async function removePrivateDriverPhoto(env, objectPath) {
+  if (typeof objectPath !== "string" || !/^[0-9a-f-]{36}\/[0-9a-f-]{36}\.(jpg|png|webp)$/i.test(objectPath)) return;
+  try {
+    await storageRequest(env, `object/${DRIVER_PHOTO_BUCKET}`, {
+      method: "DELETE",
+      body: { prefixes: [objectPath] },
+    });
+  } catch {
+    // Orphaned objects remain private; cleanup can be retried without affecting profile access.
+  }
+}
+
+async function finalizeDriverPhoto(request, env, user) {
+  const profile = await getProfile(user, env);
+  if (profile.role !== "driver") fail(403, "driver_required", "Invited driver access is required for this action.");
+  const body = await readJson(request);
+  if (Object.keys(body).length !== 1 || !validUuid(body.photoId)) fail(400, "invalid_driver_photo", "The photo upload request is invalid.");
+  const reserved = await supabaseRequest(env, "/rest/v1/rpc/get_driver_profile_photo_upload", {
+    method: "POST", secretKey: requireSupabaseSecretKey(env), body: { p_driver_id: user.id, p_photo_id: body.photoId },
+  });
+  if (!isPlainObject(reserved) || !validUuid(reserved.photoId) || reserved.photoId !== body.photoId ||
+    reserved.objectPath?.split("/")[0] !== user.id || !DRIVER_PHOTO_TYPES.has(reserved.contentType) ||
+    !Number.isSafeInteger(reserved.byteLength) || reserved.byteLength < 1 || reserved.byteLength > DRIVER_PHOTO_MAX_BYTES) {
+    fail(400, "invalid_driver_photo", "The private photo upload is incomplete or expired.");
+  }
+  const objectPath = reserved.objectPath;
+  const objectResponse = await storageRequest(env, `object/authenticated/${DRIVER_PHOTO_BUCKET}/${encodedStoragePath(objectPath)}`);
+  const declaredLength = Number(objectResponse.headers.get("content-length"));
+  if (!objectResponse.ok || !Number.isSafeInteger(declaredLength) || declaredLength !== reserved.byteLength || declaredLength > DRIVER_PHOTO_MAX_BYTES ||
+    objectResponse.headers.get("content-type")?.split(";")[0].trim().toLowerCase() !== reserved.contentType) {
+    await removePrivateDriverPhoto(env, objectPath);
+    fail(400, "invalid_driver_photo", "The uploaded photo does not match its approved size or format.");
+  }
+  const bytes = new Uint8Array(await objectResponse.arrayBuffer());
+  if (bytes.length !== reserved.byteLength || bytes.length > DRIVER_PHOTO_MAX_BYTES || !photoBytesMatch(reserved.contentType, bytes)) {
+    await removePrivateDriverPhoto(env, objectPath);
+    fail(400, "invalid_driver_photo", "The uploaded photo does not match its approved size or format.");
+  }
+  const finalized = await supabaseRequest(env, "/rest/v1/rpc/finalize_driver_profile_photo_upload", {
+    method: "POST", secretKey: requireSupabaseSecretKey(env), body: { p_driver_id: user.id, p_photo_id: body.photoId },
+  });
+  if (!isPlainObject(finalized) || finalized.photoAvailable !== true ||
+    !(finalized.oldObjectPath === null || typeof finalized.oldObjectPath === "string")) {
+    fail(502, "photo_finalize_invalid_response", "The private driver photo could not be saved.");
+  }
+  if (finalized.oldObjectPath && finalized.oldObjectPath !== objectPath) await removePrivateDriverPhoto(env, finalized.oldObjectPath);
+  const current = await supabaseRequest(env, "/rest/v1/rpc/get_driver_directory_profile", {
+    method: "POST", accessToken: user.token, body: {},
+  });
+  return normalizeDirectoryProfile(current);
+}
+
+async function clearDriverPhoto(env, user) {
+  const profile = await getProfile(user, env);
+  if (profile.role !== "driver") fail(403, "driver_required", "Invited driver access is required for this action.");
+  const result = await supabaseRequest(env, "/rest/v1/rpc/clear_driver_profile_photo", {
+    method: "POST", accessToken: user.token, body: { p_driver_id: user.id },
+  });
+  if (!isPlainObject(result) || result.photoAvailable !== false ||
+    !(result.oldObjectPath === null || typeof result.oldObjectPath === "string")) {
+    fail(502, "photo_delete_invalid_response", "The driver photo could not be removed.");
+  }
+  if (result.oldObjectPath) await removePrivateDriverPhoto(env, result.oldObjectPath);
+  const current = await supabaseRequest(env, "/rest/v1/rpc/get_driver_directory_profile", {
+    method: "POST", accessToken: user.token, body: {},
+  });
+  return normalizeDirectoryProfile(current);
+}
+
+async function assignedDriverProfile(env, user, bookingId) {
+  if (!validUuid(bookingId)) fail(400, "invalid_booking_id", "The ride request ID is invalid.");
+  const result = await supabaseRequest(env, "/rest/v1/rpc/get_assigned_booking_driver_profile", {
+    method: "POST", secretKey: requireSupabaseSecretKey(env),
+    body: { p_booking_id: bookingId, p_user_id: user.id },
+  });
+  const profile = result?.profile;
+  if (!isPlainObject(profile) || !validUuid(profile.driverId) || typeof profile.displayName !== "string" ||
+    typeof profile.hometown !== "string" || !Array.isArray(profile.languages) || !isPlainObject(profile.vehicle) ||
+    !(profile.licensePlate === null || typeof profile.licensePlate === "string") ||
+    !(profile.photoObjectPath === null || typeof profile.photoObjectPath === "string")) {
+    fail(502, "driver_profile_invalid_response", "The assigned driver profile is unavailable.");
+  }
+  let photoUrl = null;
+  if (profile.photoObjectPath) {
+    if (!new RegExp(`^${profile.driverId}\\/[0-9a-f-]{36}\\.(jpg|png|webp)$`, "i").test(profile.photoObjectPath)) {
+      fail(502, "driver_profile_invalid_response", "The assigned driver photo is unavailable.");
+    }
+    const signResponse = await storageRequest(env, `object/sign/${DRIVER_PHOTO_BUCKET}/${encodedStoragePath(profile.photoObjectPath)}`, {
+      method: "POST", body: { expiresIn: 60 },
+    });
+    let signed;
+    try { signed = await signResponse.json(); } catch { signed = null; }
+    const signedUrl = signResponse.ok && isPlainObject(signed) && typeof (signed.signedURL || signed.signedUrl) === "string"
+      ? storageSignedUrl(env, signed.signedURL || signed.signedUrl)
+      : null;
+    if (!signedUrl) fail(502, "driver_photo_unavailable", "The assigned driver photo is unavailable.");
+    photoUrl = signedUrl;
+  }
+  return { profile: {
+    driverId: profile.driverId,
+    visible: true,
+    displayName: profile.displayName,
+    hometown: profile.hometown,
+    languages: profile.languages,
+    vehicle: profile.vehicle,
+    drivingStory: profile.drivingStory,
+    licensePlate: profile.licensePlate,
+    photoAvailable: Boolean(profile.photoObjectPath),
+    photoUrl,
+  } };
+}
+
+async function createDriverRouteEstimate(request, env, user) {
+  const profile = await getProfile(user, env);
+  if (profile.role !== "driver") fail(403, "driver_required", "Invited driver access is required for this action.");
+  const body = await readJson(request);
+  if (Object.keys(body).length !== 2 || !validUuid(body.bookingId) || !isPlainObject(body.origin) ||
+    Object.keys(body.origin).length !== 2 || !validCoordinate(body.origin.latitude, body.origin.longitude)) {
+    fail(400, "invalid_route_estimate", "Provide the current location and ride request.");
+  }
+  const target = await supabaseRequest(env, "/rest/v1/rpc/get_driver_route_estimate_target", {
+    method: "POST", accessToken: user.token, body: { p_booking_id: body.bookingId },
+  });
+  if (!isPlainObject(target?.pickup) || !validCoordinate(target.pickup.latitude, target.pickup.longitude)) {
+    fail(502, "route_estimate_invalid_response", "The pickup route is unavailable.");
+  }
+  const route = await fetchGeoapifyRouteJson(createGeoapifyRouteUrl([
+    { latitude: body.origin.latitude, longitude: body.origin.longitude },
+    { latitude: target.pickup.latitude, longitude: target.pickup.longitude },
+  ], 0, requireGeoapifyKey(env)));
+  const feature = Array.isArray(route?.features) ? route.features[0] : null;
+  const distanceMeters = Number(feature?.properties?.distance);
+  const durationSeconds = Math.ceil(Number(feature?.properties?.time));
+  const geometry = normalizeRouteGeometry(feature?.geometry);
+  if (!Number.isFinite(distanceMeters) || distanceMeters < 0 || distanceMeters > 4_100_000 ||
+    !Number.isSafeInteger(durationSeconds) || durationSeconds < 0 || durationSeconds > 86_400 || !geometry) {
+    fail(502, "route_estimate_invalid_response", "The pickup route is unavailable.");
+  }
+  return { route: { distanceMeters, durationSeconds, geometry } };
+}
+
+async function submitRideRating(request, env, user, bookingId) {
+  await requireCustomer(user, env);
+  if (!validUuid(bookingId)) fail(400, "invalid_booking_id", "The ride request ID is invalid.");
+  const body = await readJson(request);
+  if (Object.hasOwn(body, "comment") && body.comment !== null && typeof body.comment !== "string") {
+    fail(400, "invalid_ride_rating", "Choose one to five stars and an optional comment of up to 1,000 characters.");
+  }
+  const comment = typeof body.comment === "string" ? body.comment.replace(/\r\n?/g, "\n").trim() : null;
+  if (Object.keys(body).some((key) => !["stars", "comment"].includes(key)) || !Number.isInteger(body.stars) || body.stars < 1 || body.stars > 5 ||
+    (comment !== null && (comment.length > 1000 || /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(comment)))) {
+    fail(400, "invalid_ride_rating", "Choose one to five stars and an optional comment of up to 1,000 characters.");
+  }
+  const result = await supabaseRequest(env, "/rest/v1/rpc/submit_ride_feedback", {
+    method: "POST", accessToken: user.token,
+    body: { p_booking_id: bookingId, p_stars: body.stars, p_comment: comment || null },
+  });
+  if (!isPlainObject(result?.rating) || result.rating.stars !== body.stars || !Number.isFinite(Date.parse(result.rating.createdAt))) {
+    fail(502, "rating_invalid_response", "The ride rating could not be confirmed.");
+  }
+  return { rating: { stars: result.rating.stars, createdAt: result.rating.createdAt } };
+}
+
+async function getDriverFeedback(request, env, user) {
+  const profile = await getProfile(user, env);
+  if (profile.role !== "driver") fail(403, "driver_required", "Invited driver access is required for this action.");
+  const params = new URL(request.url).searchParams;
+  const allowedParams = new Set(["cursorCreatedAt", "cursorBookingId"]);
+  if ([...params.keys()].some((key) => !allowedParams.has(key)) ||
+    [...allowedParams].some((key) => params.getAll(key).length > 1)) {
+    fail(400, "invalid_feedback_cursor", "The feedback list position is invalid.");
+  }
+  const cursorCreatedAt = params.get("cursorCreatedAt");
+  const cursorBookingId = params.get("cursorBookingId");
+  const hasCreatedAt = cursorCreatedAt !== null;
+  const hasBookingId = cursorBookingId !== null;
+  const before = hasCreatedAt && cursorCreatedAt.length <= 64 ? new Date(cursorCreatedAt) : null;
+  if (hasCreatedAt !== hasBookingId || (hasCreatedAt && (
+    !before || !Number.isFinite(before.getTime()) || !validUuid(cursorBookingId)
+  ))) {
+    fail(400, "invalid_feedback_cursor", "The feedback list position is invalid.");
+  }
+  const result = await supabaseRequest(env, "/rest/v1/rpc/get_driver_feedback", {
+    method: "POST", accessToken: user.token,
+    body: {
+      p_limit: 50,
+      p_before_created_at: before?.toISOString() || null,
+      p_before_booking_id: hasBookingId ? cursorBookingId : null,
+    },
+  });
+  const nextCursor = result?.nextCursor;
+  if (!isPlainObject(result) || !Array.isArray(result.feedback) || result.feedback.length > 50 ||
+    !(nextCursor === null || (isPlainObject(nextCursor) && typeof nextCursor.createdAt === "string" &&
+      nextCursor.createdAt.length <= 64 && Number.isFinite(Date.parse(nextCursor.createdAt)) && validUuid(nextCursor.bookingId)))) {
+    fail(502, "feedback_invalid_response", "Driver feedback could not be loaded.");
+  }
+  const feedback = result.feedback.map((item) => {
+    if (!isPlainObject(item) || !validUuid(item.bookingId) || !Number.isInteger(item.stars) || item.stars < 1 || item.stars > 5 ||
+      !(item.comment === null || (typeof item.comment === "string" && item.comment.length <= 1000)) ||
+      typeof item.createdAt !== "string" || !Number.isFinite(Date.parse(item.createdAt))) {
+      fail(502, "feedback_invalid_response", "Driver feedback could not be loaded.");
+    }
+    return { bookingId: item.bookingId, stars: item.stars, comment: item.comment, createdAt: item.createdAt };
+  });
+  return {
+    feedback,
+    nextCursor: nextCursor === null ? null : {
+      createdAt: new Date(nextCursor.createdAt).toISOString(),
+      bookingId: nextCursor.bookingId,
+    },
+  };
+}
+
+function normalizePaymentPreparation(result, bookingId) {
+  if (!isPlainObject(result) || !validUuid(result.payment_attempt_id) ||
+    !["pending", "authorized", "capture_pending", "capture_failed", "authorization_failed", "authorization_expired", "paid", "failed", "expired", "partially_refunded", "refunded"].includes(result.payment_status) ||
+    !Number.isSafeInteger(result.amount_cents) || result.amount_cents < 1 || result.amount_cents > 500_000 ||
+    result.currency !== "usd" || !["pending", "assigned"].includes(result.booking_status) ||
+    (result.payment_intent_id !== null && (typeof result.payment_intent_id !== "string" || !/^pi_[A-Za-z0-9]+$/.test(result.payment_intent_id))) ||
+    !Array.isArray(result.stale_payments) || result.stale_payments.length > 20) {
+    fail(502, "payment_invalid_response", "The payment service returned invalid ride authorization details.");
+  }
+  return { ...result, booking_id: bookingId };
+}
+
+async function createBookingPaymentIntent(env, user, bookingId) {
+  requireBookingRequestsEnabled(env);
+  requireStripeTestKey(env);
+  if (!validUuid(bookingId)) fail(400, "invalid_booking_id", "The ride request ID is invalid.");
+  const raw = await supabaseRequest(env, "/rest/v1/rpc/prepare_booking_payment_intent", {
+    method: "POST", accessToken: user.token, body: { p_booking_id: bookingId },
+  });
+  const prepared = normalizePaymentPreparation(raw, bookingId);
+  await closeStaleBookingPayments(env, bookingId, prepared.stale_payments);
+  if (!["pending", "failed", "authorization_failed", "authorization_expired"].includes(prepared.payment_status)) {
+    fail(409, "payment_already_processed", "This ride payment is already processing. Refresh your rides to check its status.");
+  }
+  let payment;
+  try {
+    payment = prepared.payment_intent_id
+      ? await retrieveStripeRidePaymentIntent(env, prepared.payment_intent_id, prepared.amount_cents)
+      : await createStripeRidePaymentIntent(env, {
+        paymentAttemptId: prepared.payment_attempt_id,
+        bookingId,
+        amountCents: prepared.amount_cents,
+      });
+  } catch {
+    if (!prepared.payment_intent_id) {
+      await supabaseRequest(env, "/rest/v1/rpc/fail_booking_payment_intent_creation", {
+        method: "POST", secretKey: requireSupabaseSecretKey(env),
+        body: { p_payment_attempt_id: prepared.payment_attempt_id },
+      });
+    }
+    fail(502, "stripe_unavailable", "Test-mode card authorization could not be prepared.");
+  }
+  if (!prepared.payment_intent_id) {
+    try {
+      const recorded = await supabaseRequest(env, "/rest/v1/rpc/record_booking_payment_intent", {
+        method: "POST", secretKey: requireSupabaseSecretKey(env),
+        body: { p_payment_attempt_id: prepared.payment_attempt_id, p_booking_id: bookingId, p_payment_intent_id: payment.paymentIntentId },
+      });
+      if (!isPlainObject(recorded) || recorded.recorded !== true) throw new Error("Payment intent was not recorded.");
+    } catch {
+      try { await cancelStripePaymentIntent(env, payment.paymentIntentId); } catch { /* Stripe webhook reconciliation remains authoritative. */ }
+      fail(502, "payment_storage_unavailable", "The ride authorization could not be saved. Refresh the ride before trying again.");
+    }
+  }
+  return { payment: {
+    paymentIntentId: payment.paymentIntentId,
+    clientSecret: payment.clientSecret,
+    publishableKey: env.STRIPE_PUBLISHABLE_KEY.trim(),
+    amountCents: payment.amountCents,
+    currency: "usd",
+    testMode: true,
+  } };
+}
+
+async function getDriverConnectAccount(env, user) {
+  requireFeatureEnabled(env, "STRIPE_TIPS_ENABLED", "tips_not_enabled", "Driver tips are not available yet.");
+  requireStripeTestKey(env);
+  const profile = await getProfile(user, env);
+  if (profile.role !== "driver") fail(403, "driver_required", "Invited driver access is required for this action.");
+  const result = await supabaseRequest(env, "/rest/v1/rpc/get_my_stripe_connect_account", {
+    method: "POST", accessToken: user.token, body: {},
+  });
+  if (!isPlainObject(result) || typeof result.connected !== "boolean" || typeof result.detailsSubmitted !== "boolean" ||
+    typeof result.payoutsEnabled !== "boolean" || typeof result.transfersActive !== "boolean") {
+    fail(502, "connect_invalid_response", "The driver payout setup status is unavailable.");
+  }
+  return { account: {
+    connected: result.connected,
+    detailsSubmitted: result.detailsSubmitted,
+    payoutsEnabled: result.payoutsEnabled,
+    transfersActive: result.transfersActive,
+  } };
+}
+
+async function createDriverConnectOnboarding(request, env, user) {
+  requireFeatureEnabled(env, "STRIPE_TIPS_ENABLED", "tips_not_enabled", "Driver tips are not available yet.");
+  requireStripeTestKey(env);
+  const profile = await getProfile(user, env);
+  if (profile.role !== "driver") fail(403, "driver_required", "Invited driver access is required for this action.");
+  const body = await readJson(request);
+  if (Object.keys(body).length !== 0) fail(400, "invalid_connect_request", "The payout setup request is invalid.");
+  let account = await supabaseRequest(env, "/rest/v1/rpc/get_my_stripe_connect_account", {
+    method: "POST", accessToken: user.token, body: {},
+  });
+  if (!isPlainObject(account)) fail(502, "connect_invalid_response", "The driver payout setup status is unavailable.");
+  let accountId = typeof account.accountId === "string" ? account.accountId : null;
+  if (!accountId) {
+    const created = await createStripeConnectAccount(env, { driverId: user.id, email: user.email });
+    const recorded = await supabaseRequest(env, "/rest/v1/rpc/record_driver_stripe_connect_account", {
+      method: "POST", secretKey: requireSupabaseSecretKey(env),
+      body: { p_driver_id: user.id, p_account_id: created.accountId },
+    });
+    if (!isPlainObject(recorded) || recorded.recorded !== true) fail(502, "connect_storage_unavailable", "The driver payout setup could not be saved.");
+    accountId = created.accountId;
+  }
+  const origin = new URL(request.url).origin;
+  let onboarding;
+  try {
+    onboarding = await createStripeConnectOnboardingLink(env, {
+      accountId,
+      refreshUrl: `${origin}/?connect=refresh`,
+      returnUrl: `${origin}/?connect=return`,
+    });
+  } catch {
+    fail(502, "stripe_connect_unavailable", "The test payout setup page could not be opened.");
+  }
+  return { onboarding };
+}
+
+async function createTipPaymentIntent(env, user, bookingId, request) {
+  requireTipCheckoutEnabled(env);
+  requireStripeTestKey(env);
+  if (!validUuid(bookingId)) fail(400, "invalid_booking_id", "The ride request ID is invalid.");
+  const body = await readJson(request);
+  if (Object.keys(body).length !== 1 || !Number.isSafeInteger(body.amountCents) || body.amountCents < 50 || body.amountCents > 10_000) {
+    fail(400, "invalid_tip", "Choose a tip from $0.50 to $100.00 during or after a completed ride.");
+  }
+  const prepared = await supabaseRequest(env, "/rest/v1/rpc/prepare_booking_tip_payment", {
+    method: "POST", accessToken: user.token,
+    body: { p_booking_id: bookingId, p_amount_cents: body.amountCents },
+  });
+  if (!isPlainObject(prepared) || !validUuid(prepared.tipId) || !validUuid(prepared.paymentAttemptId) ||
+    prepared.amountCents !== body.amountCents || prepared.currency !== "usd" ||
+    !(prepared.paymentIntentId === null || (typeof prepared.paymentIntentId === "string" && /^pi_[A-Za-z0-9]+$/.test(prepared.paymentIntentId)))) {
+    fail(502, "tip_invalid_response", "The tip payment could not be prepared.");
+  }
+  if (prepared.status !== "pending") {
+    fail(409, "tip_already_processed", "This tip is already being processed. Refresh the ride to check its status.");
+  }
+  let payment;
+  try {
+    payment = prepared.paymentIntentId
+      ? await retrieveStripeTipPaymentIntent(env, prepared.paymentIntentId, prepared.amountCents)
+      : await createStripeTipPaymentIntent(env, {
+        tipId: prepared.tipId,
+        paymentAttemptId: prepared.paymentAttemptId,
+        bookingId,
+        amountCents: prepared.amountCents,
+      });
+  } catch {
+    fail(502, "stripe_unavailable", "The test-mode tip payment could not be prepared.");
+  }
+  if (!prepared.paymentIntentId) {
+    const recorded = await supabaseRequest(env, "/rest/v1/rpc/record_ride_tip_payment_intent", {
+      method: "POST", secretKey: requireSupabaseSecretKey(env),
+      body: { p_tip_id: prepared.tipId, p_attempt_id: prepared.paymentAttemptId, p_payment_intent_id: payment.paymentIntentId },
+    });
+    if (!isPlainObject(recorded) || recorded.recorded !== true) fail(502, "tip_storage_unavailable", "The test tip payment could not be saved.");
+  }
+  return { payment: {
+    paymentIntentId: payment.paymentIntentId,
+    clientSecret: payment.clientSecret,
+    publishableKey: env.STRIPE_PUBLISHABLE_KEY.trim(),
+    amountCents: payment.amountCents,
+    currency: "usd",
+    testMode: true,
+    tipId: prepared.tipId,
+  } };
+}
+
+async function getBookingTip(env, user, bookingId) {
+  requireFeatureEnabled(env, "STRIPE_TIPS_ENABLED", "tips_not_enabled", "Tips are not available yet.");
+  if (!validUuid(bookingId)) fail(400, "invalid_booking_id", "The ride request ID is invalid.");
+  const result = await supabaseRequest(env, "/rest/v1/rpc/get_booking_tip", {
+    method: "POST", accessToken: user.token, body: { p_booking_id: bookingId },
+  });
+  const tip = result?.tip;
+  if (tip === null) return { tip: null };
+  if (!isPlainObject(tip) || !Number.isSafeInteger(tip.amountCents) || tip.amountCents < 50 || tip.amountCents > 10_000 ||
+    !["pending", "transfer_pending", "transferred", "failed", "refunded", "reconciliation_required"].includes(tip.status) ||
+    typeof tip.createdAt !== "string" || !Number.isFinite(Date.parse(tip.createdAt))) {
+    fail(502, "tip_invalid_response", "The tip status could not be loaded.");
+  }
+  return { tip: { amountCents: tip.amountCents, status: tip.status, createdAt: tip.createdAt, currency: "USD" } };
+}
+
+function normalizeSupportConversationPayload(payload, { includeUser = false } = {}) {
+  const conversation = payload?.conversation;
+  if (!isPlainObject(conversation) || !validUuid(conversation.id) || !SUPPORT_CONVERSATION_STATUSES.has(conversation.status) ||
+    !(conversation.bookingId === null || validUuid(conversation.bookingId)) ||
+    typeof conversation.updatedAt !== "string" || !Number.isFinite(Date.parse(conversation.updatedAt)) ||
+    (conversation.createdAt !== undefined && (typeof conversation.createdAt !== "string" || !Number.isFinite(Date.parse(conversation.createdAt)))) ||
+    !Array.isArray(conversation.messages) || conversation.messages.length > 200) {
+    fail(502, "support_invalid_response", "The support conversation returned invalid details.");
+  }
+  const messages = conversation.messages.map((message) => {
+    if (!isPlainObject(message) || !validUuid(message.id) || !["user", "assistant", "owner"].includes(message.role) ||
+      typeof message.content !== "string" || message.content.length > 4000 || typeof message.createdAt !== "string" || !Number.isFinite(Date.parse(message.createdAt))) {
+      fail(502, "support_invalid_response", "The support conversation returned invalid messages.");
+    }
+    return { id: message.id, sender: message.role, message: message.content, createdAt: message.createdAt };
+  });
+  const normalized = {
+    id: conversation.id,
+    status: conversation.status,
+    bookingId: conversation.bookingId,
+    createdAt: conversation.createdAt || null,
+    updatedAt: conversation.updatedAt,
+    escalated: conversation.status === "escalated",
+    messages,
+  };
+  if (includeUser) {
+    if (!isPlainObject(conversation.user) || !validUuid(conversation.user.id) ||
+      !(conversation.user.fullName === null || typeof conversation.user.fullName === "string") ||
+      !(conversation.user.email === null || typeof conversation.user.email === "string")) {
+      fail(502, "support_invalid_response", "The support conversation returned invalid account details.");
+    }
+    normalized.user = conversation.user;
+  }
+  return normalized;
+}
+
+function emergencySupportText(message) {
+  return /\b(911|emergency|immediate danger|injur(?:y|ed)|assault|threat|weapon|crash|collision|violence|unsafe right now)\b/i.test(message);
+}
+
+function safetySupportText(message) {
+  return /\b(safety|unsafe|not safe|don't feel safe|do not feel safe|harass(?:ment|ed)?|assault|threat|weapon|injur(?:y|ed)|crash|collision|violence)\b/i.test(message);
+}
+
+function uncertainSupportText(message) {
+  return /\b(not sure|unsure|uncertain|unclear|don't know|do not know|can't tell|cannot tell|maybe|might be|possibly|potentially|worried|concerned|afraid|scared)\b/i.test(message);
+}
+
+function explicitHumanSupportRequest(message) {
+  return /\b(human|real person|owner|support team|talk to someone|speak to someone|escalat(?:e|ion)|review this)\b/i.test(message);
+}
+
+function safeSupportReply(result) {
+  const value = typeof result === "string" ? result : result?.response;
+  if (typeof value !== "string") return null;
+  const normalized = value.trim().replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, "");
+  return normalized.length > 0 && normalized.length <= 2000 ? normalized : null;
+}
+
+function escapeSupportEmailHtml(value) {
+  return String(value).replace(/[&<>"']/g, (character) => ({
+    "&": "&amp;",
+    "<": "&lt;",
+    ">": "&gt;",
+    '"': "&quot;",
+    "'": "&#39;",
+  })[character]);
+}
+
+function buildSupportAlertEmail(conversationId) {
+  const reference = escapeSupportEmailHtml(conversationId);
+  const link = escapeSupportEmailHtml(new URL(`?supportReview=${encodeURIComponent(conversationId)}`, CANONICAL_PUBLIC_ROOT).toString());
+  return {
+    from: SUPPORT_ALERT_FROM,
+    subject: "Steadlane support conversation needs review",
+    text: [
+      "Steadlane support review",
+      "A support conversation needs owner review.",
+      `Conversation reference: ${conversationId}`,
+      `Open the authenticated Steadlane app: ${new URL(`?supportReview=${encodeURIComponent(conversationId)}`, CANONICAL_PUBLIC_ROOT).toString()}`,
+      "Sign in with an authorized owner account to review the conversation.",
+    ].join("\n\n"),
+    html: `<!doctype html>
+<html lang="en">
+  <body style="margin:0;background:#f3f6f4;color:#1b302a;font-family:Arial,Helvetica,sans-serif;">
+    <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background:#f3f6f4;padding:32px 16px;">
+      <tr><td align="center">
+        <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:560px;background:#ffffff;border:1px solid #c5d1cb;">
+          <tr><td style="padding:28px 32px 12px;border-bottom:3px solid #123d38;">
+            <p style="margin:0;color:#123d38;font-size:13px;font-weight:700;letter-spacing:2px;">STEADLANE</p>
+          </td></tr>
+          <tr><td style="padding:28px 32px 32px;">
+            <p style="margin:0 0 12px;color:#526760;font-size:12px;font-weight:700;letter-spacing:1px;text-transform:uppercase;">Support review</p>
+            <h1 style="margin:0 0 16px;color:#1b302a;font-size:24px;line-height:1.25;font-weight:600;">A conversation needs your attention</h1>
+            <p style="margin:0 0 24px;color:#33443c;font-size:16px;line-height:1.55;">A rider’s support conversation was escalated for owner review.</p>
+            <p style="margin:0 0 6px;color:#526760;font-size:13px;">Conversation reference</p>
+            <p style="margin:0 0 24px;color:#1b302a;font-family:monospace;font-size:15px;line-height:1.5;">${reference}</p>
+            <p style="margin:0 0 22px;">
+              <a href="${link}" style="display:inline-block;background:#123d38;color:#ffffff;text-decoration:none;font-size:15px;font-weight:600;padding:13px 18px;">Open Steadlane support</a>
+            </p>
+            <p style="margin:0;color:#526760;font-size:13px;line-height:1.55;">Sign in with an authorized owner account to read and respond in the app.</p>
+          </td></tr>
+        </table>
+      </td></tr>
+    </table>
+  </body>
+</html>`,
+  };
+}
+
+async function recordSupportAlertAttempt(env, sourceMessageId, claimToken, outcome, providerStatus = null) {
+  try {
+    const result = await supabaseRequest(env, "/rest/v1/rpc/record_support_alert_attempt", {
+      method: "POST",
+      secretKey: requireSupabaseSecretKey(env),
+      body: {
+        p_source_message_id: sourceMessageId,
+        p_claim_token: claimToken,
+        p_outcome: outcome,
+        p_provider_status: providerStatus,
+      },
+    });
+    return result?.recorded === true && result.status === (outcome === "accepted" ? "accepted" : "failed");
+  } catch {
+    return false;
+  }
+}
+
+async function sendSupportEscalationAlert(env, conversationId, sourceMessageId) {
+  const settings = supportAlertSettings(env);
+  if (!settings) return "not_configured";
+
+  let claim;
+  try {
+    claim = await supabaseRequest(env, "/rest/v1/rpc/claim_support_alert", {
+      method: "POST",
+      secretKey: requireSupabaseSecretKey(env),
+      body: { p_conversation_id: conversationId, p_source_message_id: sourceMessageId },
+    });
+  } catch {
+    return "failed";
+  }
+  if (!isPlainObject(claim) || typeof claim.claimed !== "boolean" || typeof claim.status !== "string") return "unknown";
+  if (!claim.claimed) {
+    if (claim.status === "accepted") return "already_accepted";
+    if (claim.status === "pending") return "pending";
+    return "failed";
+  }
+
+  const expectedIdempotencyKey = `steadlane-support-escalation/${sourceMessageId}`;
+  if (claim.status !== "sending" || !validUuid(claim.claimToken) || claim.idempotencyKey !== expectedIdempotencyKey) {
+    return "unknown";
+  }
+
+  const email = buildSupportAlertEmail(conversationId);
+  let response;
+  try {
+    response = await fetch("https://api.resend.com/emails", {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${settings.apiKey}`,
+        "content-type": "application/json",
+        "idempotency-key": claim.idempotencyKey,
+      },
+      body: JSON.stringify({ ...email, to: [settings.recipient] }),
+      signal: AbortSignal.timeout(10_000),
+      cache: "no-store",
+    });
+  } catch {
+    const recorded = await recordSupportAlertAttempt(env, sourceMessageId, claim.claimToken, "network_error");
+    return recorded ? "failed" : "unknown";
+  }
+
+  if (response.status === 409) {
+    let errorName = "";
+    try {
+      const providerError = await response.json();
+      if (isPlainObject(providerError) && typeof providerError.name === "string") errorName = providerError.name;
+    } catch {
+      errorName = "";
+    }
+    if (errorName === "concurrent_idempotent_requests") return "pending";
+  }
+
+  if (!response.ok) {
+    const recorded = await recordSupportAlertAttempt(env, sourceMessageId, claim.claimToken, "provider_error", response.status);
+    return recorded ? "failed" : "unknown";
+  }
+
+  let providerResult = null;
+  try {
+    providerResult = await response.json();
+  } catch {
+    providerResult = null;
+  }
+  if (!isPlainObject(providerResult) || typeof providerResult.id !== "string" || providerResult.id.length < 1 || providerResult.id.length > 200) {
+    const recorded = await recordSupportAlertAttempt(env, sourceMessageId, claim.claimToken, "provider_response_invalid", response.status);
+    return recorded ? "failed" : "unknown";
+  }
+  const recorded = await recordSupportAlertAttempt(env, sourceMessageId, claim.claimToken, "accepted", response.status);
+  return recorded ? "accepted" : "unknown";
+}
+
+async function sendSupportAssistantMessage(request, env, user) {
+  requireSupportEnabled(env);
+  await enforceRateLimit(request, env, "SUPPORT_RATE_LIMITER", "Support is not available yet.");
+  const body = await readJson(request);
+  if (Object.keys(body).some((key) => !["conversationId", "bookingId", "message", "messageId"].includes(key)) ||
+    (body.conversationId !== undefined && !validUuid(body.conversationId)) ||
+    (body.bookingId !== undefined && !validUuid(body.bookingId)) ||
+    (body.messageId !== undefined && !validUuid(body.messageId)) ||
+    typeof body.message !== "string" || body.message.trim().length < 1 || body.message.trim().length > 2000 ||
+    /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(body.message)) {
+    fail(400, "invalid_support_message", "Write a support message of up to 2,000 characters.");
+  }
+  const clientMessageId = body.messageId || crypto.randomUUID();
+  const saved = await supabaseRequest(env, "/rest/v1/rpc/submit_support_message", {
+    method: "POST", accessToken: user.token,
+    body: {
+      p_conversation_id: body.conversationId || null,
+      p_booking_id: body.bookingId || null,
+      p_client_message_id: clientMessageId,
+      p_message: body.message.trim(),
+    },
+  });
+  const conversation = saved?.conversation;
+  const userMessage = saved?.userMessage;
+  if (!isPlainObject(conversation) || !validUuid(conversation.id) || !isPlainObject(userMessage) || !validUuid(userMessage.id)) {
+    fail(502, "support_invalid_response", "The support message could not be saved.");
+  }
+
+  const emergency = emergencySupportText(body.message);
+  const safetyReport = safetySupportText(body.message);
+  const deterministicHumanReview = emergency || safetyReport || uncertainSupportText(body.message) || explicitHumanSupportRequest(body.message);
+  let reply = "I’ve saved this message for Steadlane support review. If anyone is in immediate danger, call 911 now.";
+  let escalated = deterministicHumanReview;
+  if (!deterministicHumanReview && supportAssistantIsReady(env)) {
+    try {
+      const answer = await env.AI.run("@cf/meta/llama-3.1-8b-instruct-fast", {
+        messages: [
+          { role: "system", content: "You are Steadlane’s first-line ride support assistant. Give a short, practical next step. Never change rides, promise refunds or outcomes, contact drivers, request passwords or full payment details, or provide legal, medical, or emergency advice. For safety concerns tell the rider that a human review is required. If uncertain, say you are escalating to Steadlane support." },
+          { role: "user", content: body.message.trim() },
+        ],
+        max_tokens: 256,
+        temperature: 0.2,
+      });
+      const candidate = safeSupportReply(answer);
+      if (candidate) {
+        reply = candidate;
+        escalated = /\b(escalat|human|support team|review)\b/i.test(candidate);
+      } else {
+        escalated = true;
+      }
+    } catch {
+      // Persist the user message and fall back to a human-owned support queue.
+      escalated = true;
+    }
+  }
+  if (emergency) reply = "If anyone is in immediate danger, call 911 now. I’ve saved your message for Steadlane support review.";
+  else if (safetyReport) reply = "I’ve saved your safety concern for Steadlane support review. If anyone is in immediate danger, call 911 now.";
+  else if (deterministicHumanReview) reply = "I’ve saved your message for Steadlane support review. If anyone is in immediate danger, call 911 now.";
+
+  const appended = await supabaseRequest(env, "/rest/v1/rpc/append_support_assistant_reply", {
+    method: "POST", secretKey: requireSupabaseSecretKey(env),
+    body: {
+      p_conversation_id: conversation.id,
+      p_user_id: user.id,
+      p_source_message_id: userMessage.id,
+      p_content: reply,
+      p_escalated: escalated || deterministicHumanReview,
+    },
+  });
+  if (!isPlainObject(appended?.reply) || !validUuid(appended.reply.id) || typeof appended.reply.content !== "string" ||
+    typeof appended.reply.requiresHumanReview !== "boolean") {
+    fail(502, "support_invalid_response", "The support response could not be saved.");
+  }
+  const requiresHumanReview = appended.reply.requiresHumanReview;
+  const alertDeliveryStatus = requiresHumanReview
+    ? await sendSupportEscalationAlert(env, conversation.id, userMessage.id)
+    : "not_required";
+  return {
+    conversationId: conversation.id,
+    reply: appended.reply.content,
+    escalated: requiresHumanReview,
+    ticketId: conversation.id,
+    emergency,
+    alertDeliveryStatus,
+  };
+}
+
+async function getSupportConversation(env, user, conversationId) {
+  requireSupportEnabled(env);
+  if (!validUuid(conversationId)) fail(400, "invalid_conversation_id", "The support conversation ID is invalid.");
+  const result = await supabaseRequest(env, "/rest/v1/rpc/get_support_conversation", {
+    method: "POST", accessToken: user.token, body: { p_conversation_id: conversationId },
+  });
+  return { conversation: normalizeSupportConversationPayload(result) };
+}
+
+async function requireSupportAdmin(env, user) {
+  const profile = await getProfile(user, env);
+  if (!(await getPricingAdmin(user, env))) fail(403, "support_admin_required", "Support owner access is not enabled for this account.");
+  return profile;
+}
+
+async function listAdminSupportConversations(request, env, user) {
+  requireSupportEnabled(env);
+  await requireSupportAdmin(env, user);
+  const params = new URL(request.url).searchParams;
+  const allowedParams = new Set(["status", "before", "beforeId"]);
+  if ([...params.keys()].some((key) => !allowedParams.has(key)) ||
+    [...allowedParams].some((key) => params.getAll(key).length > 1)) {
+    fail(400, "invalid_support_query", "The support queue filter is invalid.");
+  }
+  const status = params.has("status") ? params.get("status") : "open";
+  const before = params.get("before");
+  const beforeId = params.get("beforeId");
+  const hasBefore = before !== null;
+  const hasBeforeId = beforeId !== null;
+  const parsedBefore = hasBefore && before.length <= 64 ? new Date(before) : null;
+  if (!new Set(["all", "open", "escalated", "resolved"]).has(status) ||
+    hasBefore !== hasBeforeId || (hasBefore && (
+      !parsedBefore || !Number.isFinite(parsedBefore.getTime()) || !validUuid(beforeId)
+    ))) fail(400, "invalid_support_query", "The support queue filter is invalid.");
+  const result = await supabaseRequest(env, "/rest/v1/rpc/admin_list_support_conversations", {
+    method: "POST", accessToken: user.token,
+    body: {
+      p_status: status,
+      p_before: parsedBefore?.toISOString() || null,
+      p_before_id: hasBeforeId ? beforeId : null,
+      p_limit: 50,
+    },
+  });
+  const nextCursor = result?.nextCursor;
+  if (!isPlainObject(result) || !Array.isArray(result.conversations) || result.conversations.length > 50 ||
+    !(nextCursor === null || (isPlainObject(nextCursor) && typeof nextCursor.updatedAt === "string" &&
+      nextCursor.updatedAt.length <= 64 && Number.isFinite(Date.parse(nextCursor.updatedAt)) && validUuid(nextCursor.id)))) {
+    fail(502, "support_invalid_response", "The support queue could not be loaded.");
+  }
+  const conversations = result.conversations.map((item) => {
+    if (!isPlainObject(item) || !validUuid(item.id) || !SUPPORT_CONVERSATION_STATUSES.has(item.status) ||
+      !(item.bookingId === null || validUuid(item.bookingId)) || !isPlainObject(item.user) || !validUuid(item.user.id) ||
+      !(item.user.fullName === null || typeof item.user.fullName === "string") ||
+      !(item.user.email === null || typeof item.user.email === "string") ||
+      typeof item.createdAt !== "string" || !Number.isFinite(Date.parse(item.createdAt)) ||
+      typeof item.updatedAt !== "string" || !Number.isFinite(Date.parse(item.updatedAt))) {
+      fail(502, "support_invalid_response", "The support queue returned invalid items.");
+    }
+    return item;
+  });
+  return {
+    conversations,
+    nextCursor: nextCursor === null ? null : {
+      updatedAt: new Date(nextCursor.updatedAt).toISOString(),
+      id: nextCursor.id,
+    },
+  };
+}
+
+async function getAdminSupportConversation(env, user, conversationId) {
+  requireSupportEnabled(env);
+  await requireSupportAdmin(env, user);
+  if (!validUuid(conversationId)) fail(400, "invalid_conversation_id", "The support conversation ID is invalid.");
+  const result = await supabaseRequest(env, "/rest/v1/rpc/admin_get_support_conversation", {
+    method: "POST", accessToken: user.token, body: { p_conversation_id: conversationId },
+  });
+  return { conversation: normalizeSupportConversationPayload(result, { includeUser: true }) };
+}
+
+async function replyAdminSupportConversation(request, env, user, conversationId) {
+  requireSupportEnabled(env);
+  await requireSupportAdmin(env, user);
+  if (!validUuid(conversationId)) fail(400, "invalid_conversation_id", "The support conversation ID is invalid.");
+  const body = await readJson(request);
+  if (Object.keys(body).length !== 1 || typeof body.message !== "string" || body.message.trim().length < 1 || body.message.trim().length > 2000) {
+    fail(400, "invalid_support_reply", "Write a reply of up to 2,000 characters.");
+  }
+  const result = await supabaseRequest(env, "/rest/v1/rpc/admin_reply_support_conversation", {
+    method: "POST", accessToken: user.token, body: { p_conversation_id: conversationId, p_message: body.message.trim() },
+  });
+  const message = result?.reply;
+  if (!isPlainObject(message) || !validUuid(message.id) || message.role !== "owner" || typeof message.content !== "string" ||
+    message.content !== body.message.trim() || typeof message.createdAt !== "string" || !Number.isFinite(Date.parse(message.createdAt))) fail(502, "support_invalid_response", "The support reply could not be confirmed.");
+  return { message: { id: message.id, sender: "owner", message: message.content, createdAt: message.createdAt } };
+}
+
+async function setAdminSupportConversationStatus(request, env, user, conversationId) {
+  requireSupportEnabled(env);
+  await requireSupportAdmin(env, user);
+  if (!validUuid(conversationId)) fail(400, "invalid_conversation_id", "The support conversation ID is invalid.");
+  const body = await readJson(request);
+  if (Object.keys(body).length !== 1 || !["open", "escalated", "resolved"].includes(body.status)) {
+    fail(400, "invalid_support_status", "Choose open, escalated, or resolved.");
+  }
+  const result = await supabaseRequest(env, "/rest/v1/rpc/admin_set_support_conversation_status", {
+    method: "POST", accessToken: user.token, body: { p_conversation_id: conversationId, p_status: body.status },
+  });
+  if (!isPlainObject(result?.conversation) || result.conversation.id !== conversationId || result.conversation.status !== body.status ||
+    typeof result.conversation.updatedAt !== "string" || !Number.isFinite(Date.parse(result.conversation.updatedAt))) {
+    fail(502, "support_invalid_response", "The support status could not be confirmed.");
+  }
+  return { conversation: result.conversation };
+}
+
+async function listAdminRideTipReconciliations(env, user) {
+  if (!(await getPricingAdmin(user, env))) {
+    fail(403, "pricing_admin_required", "Owner access is required to review tip transfers.");
+  }
+  const result = await supabaseRequest(env, "/rest/v1/rpc/admin_list_ride_tip_reconciliations", {
+    method: "POST",
+    accessToken: user.token,
+    body: { p_limit: 50 },
+  });
+  const errors = new Set([
+    "stripe_unavailable", "transfer_invalid_response", "storage_unavailable",
+    "late_success_after_closed", "max_attempts", "retry_window_expired", "refund_requires_review",
+  ]);
+  if (!isPlainObject(result) || !Array.isArray(result.items) || result.items.length > 50) {
+    fail(502, "tip_reconciliation_invalid_response", "The tip review queue could not be loaded.");
+  }
+  const items = result.items.map((item) => {
+    if (!isPlainObject(item) || !validUuid(item.bookingId) || !validUuid(item.paymentAttemptId) ||
+      !(item.paymentIntentId === null || (typeof item.paymentIntentId === "string" && /^pi_[A-Za-z0-9]+$/.test(item.paymentIntentId))) ||
+      !(item.transferId === null || (typeof item.transferId === "string" && /^tr_[A-Za-z0-9]+$/.test(item.transferId))) ||
+      !Number.isSafeInteger(item.amountCents) || item.amountCents < 50 || item.amountCents > 10_000 ||
+      item.status !== "reconciliation_required" ||
+      !(item.lastError === null || errors.has(item.lastError)) ||
+      typeof item.updatedAt !== "string" || !Number.isFinite(Date.parse(item.updatedAt))) {
+      fail(502, "tip_reconciliation_invalid_response", "The tip review queue contains an invalid record.");
+    }
+    return {
+      bookingId: item.bookingId,
+      paymentAttemptId: item.paymentAttemptId,
+      paymentIntentId: item.paymentIntentId,
+      transferId: item.transferId,
+      amountCents: item.amountCents,
+      status: "reconciliation_required",
+      lastError: item.lastError,
+      updatedAt: new Date(item.updatedAt).toISOString(),
+    };
+  });
+  return { items };
 }
 
 async function updatePricingRates(request, env, user) {
@@ -1866,6 +3262,27 @@ async function attachDispatchMetadata(env, user, rows) {
   });
 }
 
+async function attachRideRatingStatus(env, user, rows) {
+  const safeRows = rows.map((row) => ({ ...row, hasRated: false, myRatingStars: null }));
+  if (!featureEnabled(env, "DRIVER_FEEDBACK_ENABLED") || rows.length === 0) return safeRows;
+  const result = await supabaseRequest(env, "/rest/v1/rpc/get_my_ride_feedback_status", {
+    method: "POST", accessToken: user.token,
+    body: { p_booking_ids: rows.map((row) => row.id).filter(validUuid) },
+  });
+  if (!isPlainObject(result) || !Array.isArray(result.ratings) || result.ratings.length > rows.length) {
+    fail(502, "rating_status_invalid_response", "Ride rating status could not be loaded.");
+  }
+  const byId = new Map();
+  for (const rating of result.ratings) {
+    if (!isPlainObject(rating) || !validUuid(rating.bookingId) || typeof rating.hasRated !== "boolean" ||
+      !(rating.myRatingStars === null || (Number.isInteger(rating.myRatingStars) && rating.myRatingStars >= 1 && rating.myRatingStars <= 5))) {
+      fail(502, "rating_status_invalid_response", "Ride rating status could not be loaded.");
+    }
+    byId.set(rating.bookingId, { hasRated: rating.hasRated, myRatingStars: rating.myRatingStars });
+  }
+  return safeRows.map((row) => ({ ...row, ...(byId.get(row.id) || {}) }));
+}
+
 async function createBooking(request, env, user) {
   await requireCustomer(user, env);
   const body = await readJson(request);
@@ -1873,13 +3290,15 @@ async function createBooking(request, env, user) {
   if (
     Object.keys(body).some((key) => !["quoteId", "idempotencyKey", "paymentMethod", "requestedDriverId"].includes(key)) ||
     !validUuid(body.quoteId) || !validUuid(body.idempotencyKey) ||
-    !paymentMethodIsValid(body.paymentMethod) ||
     (hasRequestedDriver && body.requestedDriverId !== null && !validUuid(body.requestedDriverId)) ||
     (validUuid(body.requestedDriverId) && body.requestedDriverId === user.id)
   ) {
     fail(400, "invalid_booking", "Check the ride request details and try again.");
   }
-  if (body.paymentMethod === "card") requireStripeTestKey(env);
+  if (body.paymentMethod !== "card" || !paymentMethodIsValid(body.paymentMethod)) {
+    fail(400, "card_payment_only", "Ride requests require in-app card checkout.");
+  }
+  requireStripeTestKey(env);
   const result = await supabaseRequest(env, "/rest/v1/rpc/create_booking_with_dispatch", {
     method: "POST",
     accessToken: user.token,
@@ -1913,7 +3332,7 @@ async function listBookings(request, env, user) {
   });
   const rows = await supabaseRequest(env, `/rest/v1/bookings?${query}`, { accessToken: user.token });
   if (!Array.isArray(rows)) fail(502, "booking_invalid_response", "The booking service returned an invalid response.");
-  const bookings = await attachDispatchMetadata(env, user, await attachContacts(env, user, rows));
+  const bookings = await attachDispatchMetadata(env, user, await attachContacts(env, user, await attachRideRatingStatus(env, user, rows)));
   return { bookings };
 }
 
@@ -2268,6 +3687,42 @@ async function getDriverEarnings(env, user) {
       provisional: true,
     };
   });
+  let transferredTips = null;
+  if (featureEnabled(env, "DRIVER_EARNINGS_ENABLED")) {
+    const tipsResult = await supabaseRequest(env, "/rest/v1/rpc/get_driver_tip_earnings", {
+      method: "POST",
+      accessToken: user.token,
+      body: {},
+    });
+    if (!isPlainObject(tipsResult) || !isPlainObject(tipsResult.summary) ||
+      tipsResult.summary.currency !== "USD" || !Number.isSafeInteger(tipsResult.summary.tipCount) ||
+      tipsResult.summary.tipCount < 0 || !Number.isSafeInteger(tipsResult.summary.transferredTipCents) ||
+      tipsResult.summary.transferredTipCents < 0 || !Array.isArray(tipsResult.activity) ||
+      tipsResult.activity.length > 100) {
+      fail(502, "earnings_invalid_response", "The transferred tip summary could not be loaded.");
+    }
+    transferredTips = {
+      summary: {
+        currency: "USD",
+        tipCount: tipsResult.summary.tipCount,
+        transferredTipCents: tipsResult.summary.transferredTipCents,
+      },
+      activity: tipsResult.activity.map((entry) => {
+        if (!isPlainObject(entry) || !validUuid(entry.bookingId) ||
+          !Number.isSafeInteger(entry.amountCents) || entry.amountCents < 50 || entry.amountCents > 10_000 ||
+          typeof entry.createdAt !== "string" || !Number.isFinite(Date.parse(entry.createdAt)) ||
+          entry.currency !== "USD") {
+          fail(502, "earnings_invalid_response", "A transferred tip record is invalid.");
+        }
+        return {
+          bookingId: entry.bookingId,
+          amountCents: entry.amountCents,
+          transferredAt: entry.createdAt,
+          currency: "USD",
+        };
+      }),
+    };
+  }
   return {
     summary: {
       currency: "USD",
@@ -2277,6 +3732,7 @@ async function getDriverEarnings(env, user) {
       description: result.summary.description,
     },
     activity,
+    transferredTips,
   };
 }
 
@@ -2287,10 +3743,11 @@ function requireStripeTestKey(env) {
 }
 
 function requireSupabaseSecretKey(env) {
-  if (typeof env.SUPABASE_SECRET_KEY !== "string" || !env.SUPABASE_SECRET_KEY.startsWith("sb_secret_")) {
+  const key = typeof env.SUPABASE_SECRET_KEY === "string" ? env.SUPABASE_SECRET_KEY.trim() : "";
+  if (!/^sb_secret_[A-Za-z0-9_-]{12,}$/.test(key)) {
     fail(503, "payment_storage_not_configured", "The payment service is not configured for booking updates yet.");
   }
-  return env.SUPABASE_SECRET_KEY;
+  return key;
 }
 
 async function prepareBookingCapture(env, bookingId) {
@@ -2755,6 +4212,137 @@ function stripeEventId(value) {
   return null;
 }
 
+async function handleTipStripeEvent(env, event, object, refundContext = null) {
+  let tipId = object.metadata?.steadlane_tip_id;
+  let attemptId = object.metadata?.steadlane_tip_attempt_id;
+  let paymentIntentId = event.type === "charge.refunded" ? stripeEventId(object.payment_intent) : object.id;
+  let amountCents = Number.isSafeInteger(object.amount) ? object.amount : null;
+  if (event.type === "charge.refunded" && paymentIntentId) {
+    const context = refundContext || await supabaseRequest(env, "/rest/v1/rpc/get_ride_tip_event_context", {
+      method: "POST", secretKey: requireSupabaseSecretKey(env), body: { p_payment_intent_id: paymentIntentId },
+    });
+    if (!isPlainObject(context) || context.found !== true) return { received: true, ignored: true };
+    tipId = context.tipId;
+    attemptId = context.attemptId;
+    amountCents = context.amountCents;
+  }
+  if (!validUuid(tipId) || !validUuid(attemptId) || !/^pi_[A-Za-z0-9]+$/.test(paymentIntentId || "") || !Number.isSafeInteger(amountCents)) {
+    return { received: true, ignored: true };
+  }
+  const result = await supabaseRequest(env, "/rest/v1/rpc/apply_ride_tip_stripe_event", {
+    method: "POST", secretKey: requireSupabaseSecretKey(env),
+    body: {
+      p_event_id: event.id,
+      p_event_type: event.type,
+      p_tip_id: tipId,
+      p_attempt_id: attemptId,
+      p_payment_intent_id: paymentIntentId,
+      p_amount_cents: amountCents,
+      p_currency: typeof object.currency === "string" ? object.currency.toLowerCase() : "usd",
+      p_capture_method: typeof object.capture_method === "string" ? object.capture_method : null,
+      p_intent_status: typeof object.status === "string" ? object.status : null,
+      p_amount_received_cents: Number.isSafeInteger(object.amount_received) ? object.amount_received : null,
+      p_amount_refunded_cents: Number.isSafeInteger(object.amount_refunded) ? object.amount_refunded : null,
+      p_event_created_at: new Date(event.created * 1000).toISOString(),
+    },
+  });
+  if (!isPlainObject(result) || typeof result.duplicate !== "boolean" || typeof result.queuedForSettlement !== "boolean") {
+    fail(502, "tip_invalid_response", "The tip payment notification could not be recorded.");
+  }
+  if (result.queuedForSettlement && tipSettlementProcessorEnabled(env)) {
+    // The webhook event is durably recorded before settlement. If this inline
+    // attempt fails, the scheduled queue drain will retry without asking Stripe
+    // to resend a payment event.
+    try { await drainPendingRideTipTransfers(env); } catch { /* The transfer stays queued for the scheduled retry. */ }
+  }
+  return { received: true, duplicate: result.duplicate, settlementQueued: result.queuedForSettlement };
+}
+
+function tipSettlementProcessorEnabled(env) {
+  const stripeSecret = typeof env.STRIPE_SECRET_KEY === "string" ? env.STRIPE_SECRET_KEY.trim() : "";
+  const supabaseSecret = typeof env.SUPABASE_SECRET_KEY === "string" ? env.SUPABASE_SECRET_KEY.trim() : "";
+  return featureEnabled(env, "STRIPE_TIP_SETTLEMENT_ENABLED") &&
+    /^sk_test_[A-Za-z0-9_]{20,}$/.test(stripeSecret) &&
+    supabaseSecret.startsWith("sb_secret_") &&
+    currentConfig(env) !== null;
+}
+
+async function recordTipTransferRetry(env, claim, failureCode) {
+  try {
+    await supabaseRequest(env, "/rest/v1/rpc/retry_ride_tip_transfer", {
+      method: "POST",
+      secretKey: requireSupabaseSecretKey(env),
+      body: {
+        p_attempt_id: claim.paymentAttemptId,
+        p_claim_token: claim.claimToken,
+        p_failure_code: failureCode,
+      },
+    });
+  } catch {
+    // An unrecorded retry becomes eligible when its database lease expires.
+  }
+}
+
+async function drainPendingRideTipTransfers(env) {
+  if (!tipSettlementProcessorEnabled(env)) return { skipped: true, processed: 0 };
+  const claimsResponse = await supabaseRequest(env, "/rest/v1/rpc/claim_pending_ride_tip_transfers", {
+    method: "POST",
+    secretKey: requireSupabaseSecretKey(env),
+    body: { p_limit: 10 },
+  });
+  if (!isPlainObject(claimsResponse) || typeof claimsResponse.settlementEnabled !== "boolean" ||
+    !Array.isArray(claimsResponse.claims) || claimsResponse.claims.length > 10) {
+    throw new Error("The tip settlement queue returned an invalid response.");
+  }
+  if (!claimsResponse.settlementEnabled) return { skipped: true, processed: 0 };
+
+  let processed = 0;
+  for (const claim of claimsResponse.claims) {
+    if (!isPlainObject(claim) || !validUuid(claim.paymentAttemptId) || !validUuid(claim.bookingId) ||
+      !validUuid(claim.claimToken) || !Number.isSafeInteger(claim.amountCents) ||
+      claim.amountCents < 50 || claim.amountCents > 10_000 ||
+      typeof claim.connectedAccountId !== "string" || !/^acct_[A-Za-z0-9]+$/.test(claim.connectedAccountId)) {
+      throw new Error("The tip settlement queue returned invalid transfer details.");
+    }
+
+    let transfer;
+    try {
+      transfer = await createStripeTipTransfer(env, {
+        paymentAttemptId: claim.paymentAttemptId,
+        bookingId: claim.bookingId,
+        connectedAccountId: claim.connectedAccountId,
+        amountCents: claim.amountCents,
+      });
+    } catch (error) {
+      const failureCode = error instanceof Error && error.message.includes("did not confirm")
+        ? "transfer_invalid_response"
+        : "stripe_unavailable";
+      await recordTipTransferRetry(env, claim, failureCode);
+      continue;
+    }
+
+    try {
+      const completed = await supabaseRequest(env, "/rest/v1/rpc/complete_ride_tip_transfer", {
+        method: "POST",
+        secretKey: requireSupabaseSecretKey(env),
+        body: {
+          p_attempt_id: claim.paymentAttemptId,
+          p_claim_token: claim.claimToken,
+          p_transfer_id: transfer.transferId,
+        },
+      });
+      if (isPlainObject(completed) && completed.recorded === true && completed.status === "transferred") {
+        processed += 1;
+      } else if (!isPlainObject(completed) || completed.recorded !== false || completed.status !== "stale_claim") {
+        await recordTipTransferRetry(env, claim, "storage_unavailable");
+      }
+    } catch {
+      await recordTipTransferRetry(env, claim, "storage_unavailable");
+    }
+  }
+  return { skipped: false, processed };
+}
+
 async function handleStripeWebhook(request, env) {
   if (typeof env.STRIPE_WEBHOOK_SECRET !== "string" || !/^whsec_[A-Za-z0-9_]{20,}$/.test(env.STRIPE_WEBHOOK_SECRET.trim())) {
     fail(503, "stripe_webhook_not_configured", "The payment notification endpoint is not configured yet.");
@@ -2788,6 +4376,7 @@ async function handleStripeWebhook(request, env) {
     "payment_intent.payment_failed",
     "payment_intent.canceled",
     "charge.refunded",
+    "account.updated",
   ]);
   if (!supportedEvents.has(event.type)) return { received: true, ignored: true };
 
@@ -2799,6 +4388,45 @@ async function handleStripeWebhook(request, env) {
     !isPlainObject(object)
   ) {
     fail(400, "invalid_stripe_event", "The payment notification is invalid.");
+  }
+  if (event.type === "account.updated") {
+    if (typeof object.id !== "string" || !/^acct_[A-Za-z0-9]+$/.test(object.id)) return { received: true, ignored: true };
+    const synced = await supabaseRequest(env, "/rest/v1/rpc/sync_driver_stripe_connect_account", {
+      method: "POST", secretKey: requireSupabaseSecretKey(env),
+      body: {
+        p_account_id: object.id,
+        p_details_submitted: object.details_submitted === true,
+        p_payouts_enabled: object.payouts_enabled === true,
+        p_transfers_active: object.capabilities?.transfers === "active",
+      },
+    });
+    if (!isPlainObject(synced) || typeof synced.recorded !== "boolean") {
+      fail(502, "connect_invalid_response", "The payout account update could not be recorded.");
+    }
+    if (synced.recorded && tipSettlementProcessorEnabled(env)) {
+      try { await drainPendingRideTipTransfers(env); } catch { /* The scheduled queue drain retries any pending settlement. */ }
+    }
+    return { received: true, ignored: !synced.recorded };
+  }
+  if (event.type.startsWith("payment_intent.") && validUuid(object.metadata?.steadlane_tip_id)) {
+    if (!new Set([
+      "payment_intent.succeeded",
+      "payment_intent.payment_failed",
+      "payment_intent.canceled",
+    ]).has(event.type)) return { received: true, ignored: true };
+    return handleTipStripeEvent(env, event, object);
+  }
+  if (event.type === "charge.refunded") {
+    const paymentIntentId = stripeEventId(object.payment_intent);
+    if (paymentIntentId) {
+      const context = await supabaseRequest(env, "/rest/v1/rpc/get_ride_tip_event_context", {
+        method: "POST", secretKey: requireSupabaseSecretKey(env), body: { p_payment_intent_id: paymentIntentId },
+      });
+      if (!isPlainObject(context) || typeof context.found !== "boolean") {
+        fail(502, "tip_invalid_response", "The refund notification could not be checked.");
+      }
+      if (context.found) return handleTipStripeEvent(env, event, object, context);
+    }
   }
   const fields = {
     p_event_id: event.id,
@@ -2921,11 +4549,19 @@ async function handleApiRequest(request, env) {
       supabaseUrl: config.supabaseUrl,
       supabasePublishableKey: config.supabasePublishableKey,
       bookingRequestsEnabled: bookingRequestsEnabled(env),
+      stripePaymentsEnabled: stripePaymentsAreEnabled(env),
+      stripeTestMode: stripePaymentsAreEnabled(env),
+      stripePublishableKey: stripePaymentsAreEnabled(env) ? env.STRIPE_PUBLISHABLE_KEY.trim() : null,
       rideLifecycleEnabled: featureEnabled(env, "RIDE_LIFECYCLE_ENABLED"),
       driverTrackingEnabled: featureEnabled(env, "DRIVER_TRACKING_ENABLED"),
       driverEarningsEnabled: featureEnabled(env, "DRIVER_EARNINGS_ENABLED"),
-      supportTicketsEnabled: featureEnabled(env, "SUPPORT_TICKETS_ENABLED"),
-      stripePaymentsEnabled: stripePaymentsAreEnabled(env),
+      supportTicketsEnabled: supportTicketsAreEnabled(env),
+      driverProfilesEnabled: featureEnabled(env, "DRIVER_PROFILES_ENABLED"),
+      driverRouteEstimatesEnabled: featureEnabled(env, "DRIVER_ROUTE_ESTIMATES_ENABLED"),
+      driverFeedbackEnabled: featureEnabled(env, "DRIVER_FEEDBACK_ENABLED"),
+      driverTipsEnabled: tipCheckoutIsEnabled(env),
+      weeklyBookingsEnabled: false,
+      supportAssistantEnabled: supportTicketsAreEnabled(env),
     });
   }
 
@@ -2955,6 +4591,33 @@ async function handleApiRequest(request, env) {
     return jsonResponse({ profile: await patchProfile(request, env, user) });
   }
 
+  if (path === "/api/driver-access-application" && request.method === "GET") {
+    const user = await requireUser(request, env);
+    return jsonResponse(await getMyDriverAccessApplication(env, user));
+  }
+
+  if (path === "/api/driver-access-application" && request.method === "POST") {
+    const user = await requireUser(request, env);
+    return jsonResponse(await submitDriverAccessApplication(request, env, user), 201);
+  }
+
+  if (path === "/api/admin/driver-access-applications" && request.method === "GET") {
+    const user = await requireUser(request, env);
+    return jsonResponse(await listAdminDriverAccessApplications(request, env, user));
+  }
+
+  const driverAccessApplicationMatch = /^\/api\/admin\/driver-access-applications\/([^/]+)$/.exec(path);
+  if (driverAccessApplicationMatch && request.method === "PATCH") {
+    const user = await requireUser(request, env);
+    let applicationId;
+    try {
+      applicationId = decodeURIComponent(driverAccessApplicationMatch[1]);
+    } catch {
+      fail(400, "invalid_driver_access_application_id", "The driver access request ID is invalid.");
+    }
+    return jsonResponse(await reviewAdminDriverAccessApplication(request, env, user, applicationId));
+  }
+
   if (path === "/api/admin/accounts" && request.method === "GET") {
     const user = await requireUser(request, env);
     return jsonResponse(await listAdminAccounts(request, env, user));
@@ -2973,28 +4636,74 @@ async function handleApiRequest(request, env) {
   }
 
   if (path === "/api/customer/drivers" && request.method === "GET") {
+    requireFeatureEnabled(env, "DRIVER_PROFILES_ENABLED", "driver_profiles_not_enabled", "The driver directory is not available yet.");
     const user = await requireUser(request, env);
     return jsonResponse(await listCustomerDrivers(request, env, user));
   }
 
   if (path === "/api/customer/favorites" && request.method === "GET") {
+    requireFeatureEnabled(env, "DRIVER_PROFILES_ENABLED", "driver_profiles_not_enabled", "Driver preferences are not available yet.");
     const user = await requireUser(request, env);
     return jsonResponse(await getCustomerFavorites(env, user));
   }
 
   if (path === "/api/customer/favorites" && request.method === "PUT") {
+    requireFeatureEnabled(env, "DRIVER_PROFILES_ENABLED", "driver_profiles_not_enabled", "Driver preferences are not available yet.");
     const user = await requireUser(request, env);
     return jsonResponse(await setCustomerFavorites(request, env, user));
   }
 
   if (path === "/api/driver/directory-profile" && request.method === "GET") {
+    requireFeatureEnabled(env, "DRIVER_PROFILES_ENABLED", "driver_profiles_not_enabled", "Driver profiles are not available yet.");
     const user = await requireUser(request, env);
     return jsonResponse(await getDirectoryProfile(env, user));
   }
 
   if (path === "/api/driver/directory-profile" && request.method === "PATCH") {
+    requireFeatureEnabled(env, "DRIVER_PROFILES_ENABLED", "driver_profiles_not_enabled", "Driver profiles are not available yet.");
     const user = await requireUser(request, env);
     return jsonResponse(await updateDirectoryProfile(request, env, user));
+  }
+
+  if (path === "/api/driver/directory-profile/photo-upload-url" && request.method === "POST") {
+    requireFeatureEnabled(env, "DRIVER_PROFILES_ENABLED", "driver_profiles_not_enabled", "Driver profiles are not available yet.");
+    const user = await requireUser(request, env);
+    return jsonResponse(await createDriverPhotoUploadUrl(request, env, user), 201);
+  }
+
+  if (path === "/api/driver/directory-profile/photo" && request.method === "POST") {
+    requireFeatureEnabled(env, "DRIVER_PROFILES_ENABLED", "driver_profiles_not_enabled", "Driver profiles are not available yet.");
+    const user = await requireUser(request, env);
+    return jsonResponse(await finalizeDriverPhoto(request, env, user));
+  }
+
+  if (path === "/api/driver/directory-profile/photo" && request.method === "DELETE") {
+    requireFeatureEnabled(env, "DRIVER_PROFILES_ENABLED", "driver_profiles_not_enabled", "Driver profiles are not available yet.");
+    const user = await requireUser(request, env);
+    return jsonResponse(await clearDriverPhoto(env, user));
+  }
+
+  if (path === "/api/driver/route-estimate" && request.method === "POST") {
+    requireFeatureEnabled(env, "DRIVER_ROUTE_ESTIMATES_ENABLED", "driver_route_estimates_not_enabled", "Pickup route estimates are not available yet.");
+    await enforceRateLimit(request, env, "ROUTE_RATE_LIMITER", "Pickup route estimates are not available yet.");
+    const user = await requireUser(request, env);
+    return jsonResponse(await createDriverRouteEstimate(request, env, user));
+  }
+
+  if (path === "/api/driver/feedback" && request.method === "GET") {
+    requireFeatureEnabled(env, "DRIVER_FEEDBACK_ENABLED", "driver_feedback_not_enabled", "Driver feedback is not available yet.");
+    const user = await requireUser(request, env);
+    return jsonResponse(await getDriverFeedback(request, env, user));
+  }
+
+  if (path === "/api/driver/connect-account" && request.method === "GET") {
+    const user = await requireUser(request, env);
+    return jsonResponse(await getDriverConnectAccount(env, user));
+  }
+
+  if (path === "/api/driver/connect-onboarding" && request.method === "POST") {
+    const user = await requireUser(request, env);
+    return jsonResponse(await createDriverConnectOnboarding(request, env, user));
   }
 
   if (path === "/api/admin/rates" && request.method === "PATCH") {
@@ -3024,9 +4733,7 @@ async function handleApiRequest(request, env) {
   }
 
   if (path === "/api/recurring-bookings" && request.method === "POST") {
-    requireBookingRequestsEnabled(env);
-    const user = await requireUser(request, env);
-    return jsonResponse(await createRecurringBooking(request, user, env), 201);
+    fail(503, "weekly_bookings_not_enabled", "Weekly bookings remain unavailable until recurring card authorization and dispatch are verified.");
   }
 
   if (path === "/api/bookings" && request.method === "GET") {
@@ -3040,17 +4747,119 @@ async function handleApiRequest(request, env) {
     return jsonResponse(await createBooking(request, env, user), 201);
   }
 
+  if (path === "/api/support/assistant" && request.method === "POST") {
+    requireSupportEnabled(env);
+    const user = await requireUser(request, env);
+    return jsonResponse(await sendSupportAssistantMessage(request, env, user), 201);
+  }
+
+  const supportConversationMatch = /^\/api\/support\/conversations\/([^/]+)$/.exec(path);
+  if (supportConversationMatch && request.method === "GET") {
+    const user = await requireUser(request, env);
+    let conversationId;
+    try { conversationId = decodeURIComponent(supportConversationMatch[1]); } catch {
+      fail(400, "invalid_conversation_id", "The support conversation ID is invalid.");
+    }
+    return jsonResponse(await getSupportConversation(env, user, conversationId));
+  }
+
+  if (path === "/api/admin/support/conversations" && request.method === "GET") {
+    const user = await requireUser(request, env);
+    return jsonResponse(await listAdminSupportConversations(request, env, user));
+  }
+
+  if (path === "/api/admin/tip-reconciliations" && request.method === "GET") {
+    const user = await requireUser(request, env);
+    return jsonResponse(await listAdminRideTipReconciliations(env, user));
+  }
+
+  const adminSupportMatch = /^\/api\/admin\/support\/conversations\/([^/]+)(?:\/(reply))?$/.exec(path);
+  if (adminSupportMatch && ["GET", "POST", "PATCH"].includes(request.method)) {
+    const user = await requireUser(request, env);
+    let conversationId;
+    try { conversationId = decodeURIComponent(adminSupportMatch[1]); } catch {
+      fail(400, "invalid_conversation_id", "The support conversation ID is invalid.");
+    }
+    if (adminSupportMatch[2] === "reply" && request.method === "POST") {
+      return jsonResponse(await replyAdminSupportConversation(request, env, user, conversationId), 201);
+    }
+    if (!adminSupportMatch[2] && request.method === "GET") {
+      return jsonResponse(await getAdminSupportConversation(env, user, conversationId));
+    }
+    if (!adminSupportMatch[2] && request.method === "PATCH") {
+      return jsonResponse(await setAdminSupportConversationStatus(request, env, user, conversationId));
+    }
+  }
+
+  const bookingDriverProfileMatch = /^\/api\/bookings\/([^/]+)\/driver-profile$/.exec(path);
+  if (bookingDriverProfileMatch && request.method === "GET") {
+    requireFeatureEnabled(env, "DRIVER_PROFILES_ENABLED", "driver_profiles_not_enabled", "Driver profiles are not available yet.");
+    const user = await requireUser(request, env);
+    let bookingId;
+    try { bookingId = decodeURIComponent(bookingDriverProfileMatch[1]); } catch {
+      fail(400, "invalid_booking_id", "The ride request ID is invalid.");
+    }
+    return jsonResponse(await assignedDriverProfile(env, user, bookingId));
+  }
+
+  const bookingRatingMatch = /^\/api\/bookings\/([^/]+)\/rating$/.exec(path);
+  if (bookingRatingMatch && request.method === "POST") {
+    requireFeatureEnabled(env, "DRIVER_FEEDBACK_ENABLED", "driver_feedback_not_enabled", "Ride ratings are not available yet.");
+    const user = await requireUser(request, env);
+    let bookingId;
+    try { bookingId = decodeURIComponent(bookingRatingMatch[1]); } catch {
+      fail(400, "invalid_booking_id", "The ride request ID is invalid.");
+    }
+    return jsonResponse(await submitRideRating(request, env, user, bookingId), 201);
+  }
+
+  const bookingTipPaymentMatch = /^\/api\/bookings\/([^/]+)\/tip-payment-intent$/.exec(path);
+  if (bookingTipPaymentMatch && request.method === "POST") {
+    requireTipCheckoutEnabled(env);
+    const user = await requireUser(request, env);
+    let bookingId;
+    try { bookingId = decodeURIComponent(bookingTipPaymentMatch[1]); } catch {
+      fail(400, "invalid_booking_id", "The ride request ID is invalid.");
+    }
+    return jsonResponse(await createTipPaymentIntent(env, user, bookingId, request), 201);
+  }
+
+  const bookingTipMatch = /^\/api\/bookings\/([^/]+)\/tip$/.exec(path);
+  if (bookingTipMatch && request.method === "GET") {
+    requireFeatureEnabled(env, "STRIPE_TIPS_ENABLED", "tips_not_enabled", "Driver tips are not available yet.");
+    const user = await requireUser(request, env);
+    let bookingId;
+    try { bookingId = decodeURIComponent(bookingTipMatch[1]); } catch {
+      fail(400, "invalid_booking_id", "The ride request ID is invalid.");
+    }
+    return jsonResponse(await getBookingTip(env, user, bookingId));
+  }
+
+  const bookingPaymentIntentMatch = /^\/api\/bookings\/([^/]+)\/payment-intent$/.exec(path);
+  if (bookingPaymentIntentMatch && request.method === "POST") {
+    const user = await requireUser(request, env);
+    let bookingId;
+    try { bookingId = decodeURIComponent(bookingPaymentIntentMatch[1]); } catch {
+      fail(400, "invalid_booking_id", "The ride request ID is invalid.");
+    }
+    const body = await readJson(request);
+    if (Object.keys(body).length !== 0) {
+      fail(400, "invalid_payment_intent_request", "A ride payment intent does not accept client supplied fare details.");
+    }
+    return jsonResponse(await createBookingPaymentIntent(env, user, bookingId), 201);
+  }
+
   if (path === "/api/support" && request.method === "GET") {
-    requireFeatureEnabled(env, "SUPPORT_TICKETS_ENABLED", "support_not_enabled", "Support requests are not available yet.");
+    requireSupportEnabled(env);
     const user = await requireUser(request, env);
     return jsonResponse(await listSupportTickets(env, user));
   }
 
   if (path === "/api/support" && request.method === "POST") {
-    requireFeatureEnabled(env, "SUPPORT_TICKETS_ENABLED", "support_not_enabled", "Support requests are not available yet.");
+    requireSupportEnabled(env);
     await enforceRateLimit(request, env, "SUPPORT_RATE_LIMITER", "Support requests are not available yet.");
-    const user = await requireUser(request, env);
-    return jsonResponse(await createSupportTicket(request, env, user), 201);
+    await requireUser(request, env);
+    fail(410, "support_conversation_required", "Send new support messages through the private support conversation.");
   }
 
   if (path === "/api/driver/earnings" && request.method === "GET") {
@@ -3112,7 +4921,7 @@ async function handleApiRequest(request, env) {
 
   const rideSupportMatch = /^\/api\/bookings\/([^/]+)\/support$/.exec(path);
   if (rideSupportMatch && ["GET", "POST"].includes(request.method)) {
-    requireFeatureEnabled(env, "SUPPORT_TICKETS_ENABLED", "support_not_enabled", "Support requests are not available yet.");
+    requireSupportEnabled(env);
     if (request.method === "POST") {
       await enforceRateLimit(request, env, "SUPPORT_RATE_LIMITER", "Support requests are not available yet.");
     }
@@ -3123,22 +4932,13 @@ async function handleApiRequest(request, env) {
     } catch {
       fail(400, "invalid_booking_id", "The ride request ID is invalid.");
     }
-    return request.method === "GET"
-      ? jsonResponse(await listSupportTickets(env, user, bookingId))
-      : jsonResponse(await createSupportTicket(request, env, user, bookingId), 201);
+    if (request.method === "GET") return jsonResponse(await listSupportTickets(env, user, bookingId));
+    fail(410, "support_conversation_required", "Send new ride support messages through the private support conversation.");
   }
 
   const checkoutMatch = /^\/api\/bookings\/([^/]+)\/checkout-session$/.exec(path);
   if (checkoutMatch && request.method === "POST") {
-    const user = await requireUser(request, env);
-    let bookingId;
-    try {
-      bookingId = decodeURIComponent(checkoutMatch[1]);
-    } catch {
-      fail(400, "invalid_booking_id", "The ride request ID is invalid.");
-    }
-    const result = await createBookingCheckoutSession(request, env, user, bookingId);
-    return jsonResponse(result.payload, result.status);
+    fail(410, "native_checkout_required", "Ride payments use the in-app payment form.");
   }
 
   const cancelMatch = /^\/api\/bookings\/([^/]+)\/cancel$/.exec(path);
@@ -3155,15 +4955,7 @@ async function handleApiRequest(request, env) {
 
   const paymentReceivedMatch = /^\/api\/bookings\/([^/]+)\/payment-received$/.exec(path);
   if (paymentReceivedMatch && request.method === "POST") {
-    requireBookingRequestsEnabled(env);
-    const user = await requireUser(request, env);
-    let bookingId;
-    try {
-      bookingId = decodeURIComponent(paymentReceivedMatch[1]);
-    } catch {
-      fail(400, "invalid_booking_id", "The ride request ID is invalid.");
-    }
-    return jsonResponse(await markBookingPaymentReceived(request, env, user, bookingId));
+    fail(410, "card_payment_only", "Manual and cash payment marking is unavailable. Ride payments use in-app checkout.");
   }
 
   const cancelSeriesMatch = /^\/api\/recurring-bookings\/([^/]+)\/cancel$/.exec(path);
@@ -3189,6 +4981,11 @@ async function handleApiRequest(request, env) {
 }
 
 export default {
+  async scheduled(_event, env, ctx) {
+    const job = drainPendingRideTipTransfers(env);
+    if (ctx?.waitUntil) ctx.waitUntil(job);
+    else await job;
+  },
   async fetch(request, env) {
     const url = new URL(request.url);
     const localHostname = ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);

@@ -17,6 +17,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -47,6 +48,7 @@ import now.steadlane.app.ui.components.SolidPanel
 internal fun AuthenticationScreen(
     graph: AppGraph,
     modifier: Modifier = Modifier,
+    onPlanRoute: () -> Unit = {},
 ) {
     var creatingAccount by rememberSaveable { mutableStateOf(false) }
     var fullName by rememberSaveable { mutableStateOf("") }
@@ -78,11 +80,20 @@ internal fun AuthenticationScreen(
             )
             Spacer(Modifier.height(8.dp))
             Text(
-                text = "Plan a route, follow an active ride, or manage your driver account.",
+                text = "Sign in to follow rides, manage your driver profile, and save favorite drivers.",
                 style = MaterialTheme.typography.bodyLarge,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            Spacer(Modifier.height(28.dp))
+            Spacer(Modifier.height(20.dp))
+
+            OutlinedButton(
+                onClick = onPlanRoute,
+                modifier = Modifier.fillMaxWidth().height(48.dp),
+                enabled = !busy,
+            ) {
+                Text("Plan a route without signing in")
+            }
+            Spacer(Modifier.height(20.dp))
 
             if (creatingAccount) {
                 OutlinedTextField(
