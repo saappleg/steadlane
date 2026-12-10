@@ -888,6 +888,27 @@ function addressList(kind) {
   return $(`#${kind}-options`);
 }
 
+function addressFullSearch(kind) {
+  return $(`#${kind}-full-search`);
+}
+
+function setAddressStatus(kind, message) {
+  text(`#${kind}-search-status`, message);
+}
+
+function updateAddressFullSearch(kind) {
+  const state = autocomplete[kind];
+  const button = addressFullSearch(kind);
+  const shown = state.fullAddressAvailable || state.fullAddressSearching;
+  // Hand keyboard users back to the combobox when their fallback finishes.
+  if (!shown && !button.hidden && document.activeElement === button) {
+    addressInput(kind).focus({ preventScroll: true });
+  }
+  button.hidden = !shown;
+  button.setAttribute("aria-disabled", String(state.fullAddressSearching));
+  button.textContent = state.fullAddressSearching ? "Searching…" : "Search full address";
+}
+
 function clearAutocomplete(kind) {
   const input = addressInput(kind);
   const list = addressList(kind);
@@ -898,6 +919,8 @@ function clearAutocomplete(kind) {
   state.activeIndex = -1;
   state.fullAddressAvailable = false;
   state.fullAddressSearching = false;
+  setAddressStatus(kind, "");
+  updateAddressFullSearch(kind);
   list.replaceChildren();
   list.hidden = true;
   input.setAttribute("aria-expanded", "false");
@@ -954,8 +977,11 @@ function renderSuggestions(kind, suggestions) {
   input.setAttribute("aria-expanded", String(suggestions.length > 0));
   input.removeAttribute("aria-activedescendant");
   if (suggestions.length) {
-    routeStatus.textContent = `${suggestions.length} address suggestions. Use the arrow keys to choose one.`;
+    setAddressStatus(kind, suggestions.length === 1
+      ? "One address found. Choose it below."
+      : `${suggestions.length} addresses found. Choose a match below.`);
   }
+  updateAddressFullSearch(kind);
 }
 
 function selectSuggestion(kind, index) {
@@ -988,19 +1014,18 @@ function queueAddressSearch(kind) {
   invalidateRouteAndQuote("Trip details changed. Get a new route and fare before requesting a ride.");
 
   if (!query) {
-    routeStatus.textContent = "";
     return;
   }
   if (!bookingApi) {
-    routeStatus.textContent = "Address search is not configured yet. Try again later.";
+    setAddressStatus(kind, "Address search is not configured yet. Try again later.");
     return;
   }
   if (query.length < 3) {
-    routeStatus.textContent = "Enter at least three characters to search for an address.";
+    setAddressStatus(kind, "Enter at least three characters to search for an address.");
     return;
   }
 
-  routeStatus.textContent = "Searching for addresses…";
+  setAddressStatus(kind, "Searching for addresses…");
   state.timer = window.setTimeout(async () => {
     const controller = new AbortController();
     state.controller = controller;
@@ -1017,11 +1042,12 @@ function queueAddressSearch(kind) {
       renderSuggestions(kind, suggestions);
       if (!suggestions.length) {
         state.fullAddressAvailable = true;
-        routeStatus.textContent = "No quick matches. Press Enter to search the full address.";
+        setAddressStatus(kind, "No quick matches. Try searching the full address.");
+        updateAddressFullSearch(kind);
       }
     } catch (error) {
       if (controller.signal.aborted) return;
-      routeStatus.textContent = errorMessage(error, "Address search is unavailable. Try again.");
+      setAddressStatus(kind, errorMessage(error, "Address search is unavailable. Try again."));
       closeAutocomplete(kind);
     }
   }, 300);
@@ -1038,7 +1064,8 @@ async function searchFullAddress(kind) {
   state.controller?.abort();
   const controller = new AbortController();
   state.controller = controller;
-  routeStatus.textContent = "Searching the full address…";
+  updateAddressFullSearch(kind);
+  setAddressStatus(kind, "Searching the full address…");
 
   try {
     const result = await bookingApi.searchAddresses(query, {
@@ -1055,16 +1082,18 @@ async function searchFullAddress(kind) {
       : [];
     renderSuggestions(kind, suggestions);
     if (!suggestions.length) {
-      routeStatus.textContent = "No matching addresses. Add the city, state, or ZIP code and try again.";
+      setAddressStatus(kind, "No matching addresses. Add the city, state, or ZIP code and try again.");
     }
   } catch (error) {
     if (controller.signal.aborted) return;
-    routeStatus.textContent = errorMessage(error, "Full address search is unavailable. Try again.");
+    state.fullAddressAvailable = true;
+    setAddressStatus(kind, errorMessage(error, "Full address search is unavailable. Try again."));
     closeAutocomplete(kind);
   } finally {
     if (state.controller === controller) {
       state.controller = null;
       state.fullAddressSearching = false;
+      updateAddressFullSearch(kind);
     }
   }
 }
@@ -1074,22 +1103,25 @@ function setupAutocomplete(kind) {
   const list = addressList(kind);
 
   input.addEventListener("input", () => queueAddressSearch(kind));
+  addressFullSearch(kind).addEventListener("click", () => { void searchFullAddress(kind); });
   input.addEventListener("keydown", (event) => {
+    // Enter may be committing text through a mobile or non-Latin keyboard.
+    if (event.isComposing || event.keyCode === 229) return;
     const state = autocomplete[kind];
-    if (event.key === "ArrowDown" && state.suggestions.length) {
+    if ((event.key === "ArrowDown" || event.key === "ArrowUp") && state.suggestions.length) {
       event.preventDefault();
-      if (list.hidden) list.hidden = false;
-      setActiveSuggestion(kind, state.activeIndex + 1);
-    } else if (event.key === "ArrowUp" && state.suggestions.length) {
-      event.preventDefault();
-      if (list.hidden) list.hidden = false;
-      setActiveSuggestion(kind, state.activeIndex < 0 ? 0 : state.activeIndex - 1);
+      if (list.hidden) {
+        list.hidden = false;
+        input.setAttribute("aria-expanded", "true");
+      }
+      const next = event.key === "ArrowDown" ? state.activeIndex + 1 : Math.max(0, state.activeIndex - 1);
+      setActiveSuggestion(kind, next);
     } else if (event.key === "Enter" && state.activeIndex >= 0 && !list.hidden) {
       event.preventDefault();
       selectSuggestion(kind, state.activeIndex);
-    } else if (event.key === "Enter" && state.fullAddressAvailable) {
+    } else if (event.key === "Enter" && (state.fullAddressAvailable || state.fullAddressSearching)) {
       event.preventDefault();
-      void searchFullAddress(kind);
+      if (!state.fullAddressSearching) void searchFullAddress(kind);
     } else if (event.key === "Escape" && !list.hidden) {
       event.preventDefault();
       closeAutocomplete(kind);

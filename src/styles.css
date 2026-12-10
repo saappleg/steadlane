@@ -1185,6 +1185,20 @@ a:focus-visible {
   border-bottom-left-radius: 0;
 }
 
+.address-search-status:empty {
+  position: absolute;
+  margin: 0;
+}
+
+.address-full-search {
+  justify-self: start;
+  min-height: 44px;
+}
+
+.address-full-search[aria-disabled="true"] {
+  cursor: wait;
+}
+
 .suggestion-list {
   position: absolute;
   z-index: 3;

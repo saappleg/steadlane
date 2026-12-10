@@ -28,8 +28,8 @@
     <link rel="manifest" href="./manifest.webmanifest">
     <link rel="icon" type="image/svg+xml" href="./assets/steadlane-icon.svg">
     <link rel="apple-touch-icon" href="./assets/steadlane-icon.svg">
-    <link rel="stylesheet" href="./src/styles.css?v=17">
-    <script type="module" src="./src/app.js?v=16"></script>
+    <link rel="stylesheet" href="./src/styles.css?v=18">
+    <script type="module" src="./src/app.js?v=17"></script>
   </head>
   <body>
     <a class="skip-link" href="#main-content">Skip to main content</a>
@@ -377,6 +377,8 @@
                     >
                     <p id="pickup-help" class="input-hint">Choose from the suggestions. Pickup, stops, and destination must be in Ohio, Kentucky, or Indiana.</p>
                     <ul id="pickup-options" class="suggestion-list" role="listbox" aria-label="Pickup suggestions" hidden></ul>
+                    <p id="pickup-search-status" class="input-hint address-search-status" role="status" aria-atomic="true"></p>
+                    <button id="pickup-full-search" class="button button--quiet address-full-search" type="button" aria-label="Search full address for pickup" hidden>Search full address</button>
                   </div>
 
                   <div class="form-field location-field">
@@ -397,6 +399,8 @@
                     >
                     <p id="destination-help" class="input-hint">Choose a matching address from the suggestions.</p>
                     <ul id="destination-options" class="suggestion-list" role="listbox" aria-label="Destination suggestions" hidden></ul>
+                    <p id="destination-search-status" class="input-hint address-search-status" role="status" aria-atomic="true"></p>
+                    <button id="destination-full-search" class="button button--quiet address-full-search" type="button" aria-label="Search full address for destination" hidden>Search full address</button>
                   </div>
 
                   <fieldset class="stops-fieldset">
@@ -409,6 +413,8 @@
                       </div>
                       <p id="stop-1-help" class="input-hint">Choose a matching address from the suggestions.</p>
                       <ul id="stop-1-options" class="suggestion-list" role="listbox" aria-label="Stop 1 suggestions" hidden></ul>
+                      <p id="stop-1-search-status" class="input-hint address-search-status" role="status" aria-atomic="true"></p>
+                      <button id="stop-1-full-search" class="button button--quiet address-full-search" type="button" aria-label="Search full address for stop 1" hidden>Search full address</button>
                     </div>
                     <div class="form-field location-field stop-field" id="stop-field-2" hidden>
                       <label for="stop-2">Stop 2</label>
@@ -418,6 +424,8 @@
                       </div>
                       <p id="stop-2-help" class="input-hint">Choose a matching address from the suggestions.</p>
                       <ul id="stop-2-options" class="suggestion-list" role="listbox" aria-label="Stop 2 suggestions" hidden></ul>
+                      <p id="stop-2-search-status" class="input-hint address-search-status" role="status" aria-atomic="true"></p>
+                      <button id="stop-2-full-search" class="button button--quiet address-full-search" type="button" aria-label="Search full address for stop 2" hidden>Search full address</button>
                     </div>
                     <div class="form-field location-field stop-field" id="stop-field-3" hidden>
                       <label for="stop-3">Stop 3</label>
@@ -427,6 +435,8 @@
                       </div>
                       <p id="stop-3-help" class="input-hint">Choose a matching address from the suggestions.</p>
                       <ul id="stop-3-options" class="suggestion-list" role="listbox" aria-label="Stop 3 suggestions" hidden></ul>
+                      <p id="stop-3-search-status" class="input-hint address-search-status" role="status" aria-atomic="true"></p>
+                      <button id="stop-3-full-search" class="button button--quiet address-full-search" type="button" aria-label="Search full address for stop 3" hidden>Search full address</button>
                     </div>
                     <button id="add-stop-button" class="button button--quiet" type="button">Add a stop</button>
                     <p id="stop-warning" class="state-message state-message--warning" hidden>Stop charges are not included in this estimate. The amount shown is a subtotal, and ride requests are unavailable until the stop charge is priced.</p>
