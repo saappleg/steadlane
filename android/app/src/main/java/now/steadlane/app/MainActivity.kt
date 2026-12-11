@@ -1,47 +1,75 @@
 package now.steadlane.app
 
+import android.content.Context
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import now.steadlane.app.ui.SteadlaneApp
+import now.steadlane.app.ui.theme.AppearancePreference
+import now.steadlane.app.ui.theme.AppearanceSettings
+import now.steadlane.app.ui.theme.LocalAppearanceSettings
 import now.steadlane.app.ui.theme.SteadlaneTheme
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        val preferences = getSharedPreferences("steadlane_appearance", Context.MODE_PRIVATE)
         setContent {
-            SteadlaneTheme {
-                val application = application as SteadlaneApplication
-                val startup by application.startup.collectAsState()
-                Surface(color = MaterialTheme.colorScheme.background) {
-                    when (val state = startup) {
-                        StartupState.Loading -> Box(
-                            Modifier.fillMaxSize(),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            CircularProgressIndicator(
-                                color = MaterialTheme.colorScheme.primary,
-                                strokeWidth = 3.dp,
+            var theme by remember {
+                mutableStateOf(AppearancePreference.fromStored(preferences.getString("theme", null)))
+            }
+            var reduceMotion by remember { mutableStateOf(preferences.getBoolean("reduce_motion", false)) }
+            val appearance = AppearanceSettings(
+                theme = theme,
+                reduceMotion = reduceMotion,
+                setTheme = { selection ->
+                    preferences.edit().putString("theme", selection.name).apply()
+                    theme = selection
+                },
+                setReduceMotion = { reduce ->
+                    preferences.edit().putBoolean("reduce_motion", reduce).apply()
+                    reduceMotion = reduce
+                },
+            )
+            CompositionLocalProvider(LocalAppearanceSettings provides appearance) {
+                SteadlaneTheme(darkTheme = theme.isDark(isSystemInDarkTheme())) {
+                    val application = application as SteadlaneApplication
+                    val startup by application.startup.collectAsState()
+                    Surface(color = MaterialTheme.colorScheme.background) {
+                        when (val state = startup) {
+                            StartupState.Loading -> Box(
+                                Modifier.fillMaxSize(),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                CircularProgressIndicator(
+                                    color = MaterialTheme.colorScheme.primary,
+                                    strokeWidth = 3.dp,
+                                )
+                            }
+                            is StartupState.Failed -> SteadlaneApp.StartupError(
+                                message = state.message,
+                                onRetry = application::retryInitialization,
+                            )
+                            is StartupState.Ready -> SteadlaneApp.Root(
+                                graph = state.graph,
+                                modifier = Modifier.fillMaxSize(),
                             )
                         }
-                        is StartupState.Failed -> SteadlaneApp.StartupError(
-                            message = state.message,
-                            onRetry = application::retryInitialization,
-                        )
-                        is StartupState.Ready -> SteadlaneApp.Root(
-                            graph = state.graph,
-                            modifier = Modifier.fillMaxSize(),
-                        )
                     }
                 }
             }

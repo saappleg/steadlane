@@ -81,6 +81,8 @@ import now.steadlane.app.location.DriverLocationService
 import now.steadlane.app.location.DriverReservationMonitorService
 import now.steadlane.app.data.Profile
 import now.steadlane.app.ui.components.BrandLockup
+import now.steadlane.app.ui.theme.LocalAppearanceSettings
+import now.steadlane.app.ui.theme.navigationMotionAllowed
 import java.util.function.Consumer
 
 @Composable
@@ -279,7 +281,7 @@ private enum class AppTab(val label: String, val glyph: Glyph) {
     QUEUE("Queue", Glyph.Queue),
     AVAILABILITY("Schedule", Glyph.Schedule),
     EARNINGS("Fares", Glyph.Fares),
-    ACCOUNT("Account", Glyph.Account),
+    ACCOUNT("Settings", Glyph.Account),
 }
 
 private enum class Glyph { Route, Rides, Support, Queue, Schedule, Fares, Account }
@@ -331,9 +333,13 @@ private fun SignedInShell(
     }
     var selectedTabName by rememberSaveable(profile.id, mode.name) { mutableStateOf(tabs.first().name) }
     var openBookingId by rememberSaveable(profile.id) { mutableStateOf<String?>(null) }
+    var showDriverSettings by rememberSaveable(profile.id, mode.name) { mutableStateOf(false) }
     val selected = tabs.firstOrNull { it.name == selectedTabName } ?: tabs.first()
     val screenMotionKey = "${mode.name}:${openBookingId ?: selected.name}"
-    val animationsEnabled = ValueAnimator.areAnimatorsEnabled()
+    val animationsEnabled = navigationMotionAllowed(
+        systemAllows = ValueAnimator.areAnimatorsEnabled(),
+        reduceMotion = LocalAppearanceSettings.current.reduceMotion,
+    )
     var screenVisible by remember(screenMotionKey) { mutableStateOf(!animationsEnabled) }
     LaunchedEffect(screenMotionKey) { screenVisible = true }
     val enterOffsetPx = with(LocalDensity.current) { 4.dp.roundToPx() }
@@ -467,7 +473,10 @@ private fun SignedInShell(
                         tabs.forEach { tab ->
                             NavigationBarItem(
                                 selected = selected == tab,
-                                onClick = { selectedTabName = tab.name },
+                                onClick = {
+                                    showDriverSettings = false
+                                    selectedTabName = tab.name
+                                },
                                 icon = { NavGlyph(tab.glyph, selected == tab, Modifier.size(22.dp)) },
                                 label = { Text(tab.label, maxLines = 1) },
                                 colors = NavigationBarItemDefaults.colors(
@@ -504,7 +513,10 @@ private fun SignedInShell(
                         tabs.forEach { tab ->
                             NavigationRailItem(
                                 selected = selected == tab,
-                                onClick = { selectedTabName = tab.name },
+                                onClick = {
+                                    showDriverSettings = false
+                                    selectedTabName = tab.name
+                                },
                                 icon = { NavGlyph(tab.glyph, selected == tab, Modifier.size(22.dp)) },
                                 label = { Text(tab.label) },
                                 alwaysShowLabel = true,
@@ -546,12 +558,16 @@ private fun SignedInShell(
                                         graph = graph,
                                         profileId = profile.id,
                                         onOpenRide = { bookingId -> openBookingId = bookingId },
-                                        onOpenDriverProfile = { selectedTabName = AppTab.ACCOUNT.name },
+                                        onOpenDriverProfile = {
+                                            showDriverSettings = true
+                                            selectedTabName = AppTab.ACCOUNT.name
+                                        },
                                     )
                                 }
                                 AppTab.AVAILABILITY -> DriverAvailabilityScreen(graph)
                                 AppTab.EARNINGS -> DriverEarningsScreen(graph)
                                 AppTab.ACCOUNT -> AccountScreen(
+                                    initialSection = SettingsSection.DRIVER.takeIf { showDriverSettings },
                                     profile = profile,
                                     graph = graph,
                                     onRefresh = onRefresh,

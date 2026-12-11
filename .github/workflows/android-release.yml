@@ -2,6 +2,8 @@ name: Android APK release
 
 on:
   push:
+    branches:
+      - "codex/steadlane-android-settings-beta7"
     tags:
       - "v0.1.0-beta.*"
 
@@ -19,7 +21,7 @@ jobs:
     permissions:
       contents: read
     steps:
-      - name: Check out the tagged source
+      - name: Check out the exact release source
         uses: actions/checkout@v4
         with:
           persist-credentials: false
@@ -31,17 +33,31 @@ jobs:
           java-version: "17"
           cache: gradle
 
-      - name: Check release tag and prepare signing key
+      - name: Verify web and Worker regression tests
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Run web and Worker tests
+        run: npm test
+
+      - name: Check release version and prepare signing key
         env:
           KEYSTORE_BASE64: ${{ secrets.STEADLANE_RELEASE_KEYSTORE_BASE64 }}
           STEADLANE_RELEASE_STORE_PASSWORD: ${{ secrets.STEADLANE_RELEASE_STORE_PASSWORD }}
         run: |
           set -euo pipefail
           version_name="$(sed -n 's/^[[:space:]]*versionName = "\([^"]*\)"/\1/p' android/app/build.gradle.kts)"
-          if [[ -z "$version_name" || "$GITHUB_REF_NAME" != "v$version_name" ]]; then
+          if [[ "$GITHUB_REF_TYPE" == "branch" ]]; then
+            if [[ "$GITHUB_REF_NAME" != "codex/steadlane-android-settings-beta7" || "$version_name" != "0.1.0-beta.7" ]]; then
+              echo "This branch can only release the exact beta.7 version."
+              exit 1
+            fi
+          elif [[ -z "$version_name" || "$GITHUB_REF_NAME" != "v$version_name" ]]; then
             echo "The Git tag must match the Android versionName."
             exit 1
           fi
+          printf 'RELEASE_VERSION=%s\n' "$version_name" >> "$GITHUB_ENV"
           if [[ -z "$KEYSTORE_BASE64" || -z "$STEADLANE_RELEASE_STORE_PASSWORD" ]]; then
             echo "Android release signing secrets are not configured."
             exit 1
@@ -62,7 +78,7 @@ jobs:
         working-directory: android
         run: ./gradlew --no-daemon assembleRelease
 
-      - name: Verify APK signatures
+      - name: Verify APK identity, versions, and signatures
         run: |
           set -euo pipefail
           sdk_root="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
@@ -76,7 +92,22 @@ jobs:
             exit 1
           fi
           "$apksigner" verify --verbose android/app/build/outputs/apk/debug/app-debug.apk
-          "$apksigner" verify --verbose android/app/build/outputs/apk/release/app-release.apk
+          release_apk=android/app/build/outputs/apk/release/app-release.apk
+          "$apksigner" verify --verbose --print-certs "$release_apk" > "$RUNNER_TEMP/release-cert.txt"
+          # This digest is the verified signing certificate from the published beta.6 release.
+          expected_certificate=e40cbd417ff52443598fedf61e6b078bd4eaee74a3f36f26c5521cc53697de31
+          signer_digests="$(awk -F ': ' '/Signer.*certificate SHA-256 digest: / {print $NF}' "$RUNNER_TEMP/release-cert.txt" | sort -u)"
+          if ! grep -qx "Number of signers: 1" "$RUNNER_TEMP/release-cert.txt" || [[ "$signer_digests" != "$expected_certificate" ]]; then
+            echo "The release APK is not signed by the existing beta.6 signing identity."
+            exit 1
+          fi
+          package="$("${apksigner%/*}/aapt" dump badging "$release_apk" | sed -n '/^package:/p')"
+          version_name="$RELEASE_VERSION"
+          version_code="$(sed -n 's/^[[:space:]]*versionCode = \([0-9][0-9]*\)$/\1/p' android/app/build.gradle.kts)"
+          if [[ -z "$version_code" || "$package" != "package: name='now.steadlane.app' versionCode='$version_code' versionName='$version_name'"* ]]; then
+            echo "The APK package ID, version code, or version name does not match the release."
+            exit 1
+          fi
 
       - name: Stage APKs for release
         run: |
@@ -110,7 +141,20 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          version_name="${GITHUB_REF_NAME#v}"
+          if [[ "$GITHUB_REF_TYPE" == "branch" ]]; then
+            [[ "$GITHUB_REF_NAME" == "codex/steadlane-android-settings-beta7" ]]
+            tag="v0.1.0-beta.7"
+            # Never overwrite an older release or publish an existing ref at the wrong commit.
+            if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" --silent 2>/dev/null; then
+              echo "The beta.7 tag already exists; refusing to publish again."
+              exit 1
+            fi
+            tag_args=(--target "$GITHUB_SHA")
+          else
+            tag="$GITHUB_REF_NAME"
+            tag_args=(--verify-tag)
+          fi
+          version_name="${tag#v}"
           release_apk="$RUNNER_TEMP/apks/steadlane-android-release.apk"
           debug_apk="$RUNNER_TEMP/apks/steadlane-android-debug.apk"
           test -s "$release_apk"
@@ -118,13 +162,16 @@ jobs:
           cat > "$RUNNER_TEMP/release-notes.md" <<EOF
           Steadlane Android ${version_name} beta.
 
+          Beta.7 adds a dedicated Settings screen, a system/light/dark theme choice, and a reduced-navigation-motion option.
+
           Signed releases from 0.1.0-beta.3 onward use the current signing identity and can be updated in place. Versions 0.1.0-beta.2 and earlier use a different identity; uninstall them before installing this release. The debug APK uses the debug signing key for testing and cannot update the signed release APK.
           EOF
-          gh release create "$GITHUB_REF_NAME" \
+          gh release create "$tag" \
             "$release_apk#Steadlane Android ${version_name} signed release APK" \
             "$debug_apk#Steadlane Android ${version_name} debug APK" \
             --repo "$GITHUB_REPOSITORY" \
             --title "Steadlane Android ${version_name}" \
             --notes-file "$RUNNER_TEMP/release-notes.md" \
             --prerelease \
-            --verify-tag
+            --latest=false \
+            "${tag_args[@]}"

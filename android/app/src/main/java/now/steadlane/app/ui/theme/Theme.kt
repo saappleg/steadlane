@@ -158,3 +158,14 @@ fun SteadlaneTheme(
         content = content,
     )
 }
+
+internal data class AppearanceSettings(
+    val theme: AppearancePreference,
+    val reduceMotion: Boolean,
+    val setTheme: (AppearancePreference) -> Unit,
+    val setReduceMotion: (Boolean) -> Unit,
+)
+
+internal val LocalAppearanceSettings = androidx.compose.runtime.staticCompositionLocalOf<AppearanceSettings> {
+    error("Appearance settings are not available outside the Steadlane activity")
+}

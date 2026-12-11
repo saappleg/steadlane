@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
@@ -41,6 +42,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -1254,42 +1256,68 @@ internal fun AccountScreen(
     onRefresh: () -> Unit,
     refreshing: Boolean,
     onSignOut: () -> Unit,
+    initialSection: SettingsSection? = null,
 ) {
+    var selectedName by rememberSaveable(profile.id, initialSection?.name) {
+        mutableStateOf(initialSection?.name)
+    }
+    val section = SettingsSection.entries.firstOrNull { it.name == selectedName }
+        ?.takeIf { it != SettingsSection.OWNER || profile.pricingAdmin }
     var ownerSupportOpen by rememberSaveable(profile.id) { mutableStateOf(false) }
-    if (ownerSupportOpen) {
+    BackHandler(enabled = section != null) {
+        if (ownerSupportOpen) ownerSupportOpen = false else selectedName = null
+    }
+    if (section == SettingsSection.OWNER && ownerSupportOpen) {
         OwnerSupportInbox(graph) { ownerSupportOpen = false }
         return
     }
-    ScreenContent(modifier = Modifier.verticalScroll(rememberScrollState())) {
-        ScreenHeading("Account", "Your account", "Sign-in and profile details for this Steadlane account.")
-        SolidPanel {
-            Text(profile.fullName?.takeIf(String::isNotBlank) ?: "Name not set", style = MaterialTheme.typography.headlineSmall)
-            Text(profile.email ?: "Email not available", style = MaterialTheme.typography.bodyLarge)
-            Text(
-                if (profile.role == "driver") "Driver + passenger access" else "Passenger only",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+    key(section) {
+        ScreenContent(modifier = Modifier.verticalScroll(rememberScrollState())) {
+            if (section != null) {
+                TextButton(onClick = { selectedName = null }, modifier = Modifier.heightIn(min = 48.dp)) {
+                    Text("All settings")
+                }
+                SettingsSectionHeading(section.label, section.description)
+            }
+            when (section) {
+                null -> {
+                    SettingsSectionHeading("Settings", "Make Steadlane work the way you want.")
+                    SettingsSection.entries
+                        .filter { it != SettingsSection.OWNER || profile.pricingAdmin }
+                        .forEach { option -> SettingsTile(option) { selectedName = option.name } }
+                }
+                SettingsSection.APPEARANCE -> AppearanceSettingsPanel()
+                SettingsSection.ACCOUNT -> {
+                    SolidPanel {
+                        Text(profile.fullName?.takeIf(String::isNotBlank) ?: "Name not set", style = MaterialTheme.typography.headlineSmall)
+                        Text(profile.email ?: "Email not available", style = MaterialTheme.typography.bodyLarge)
+                        Text(
+                            if (profile.role == "driver") "Driver + passenger access" else "Passenger only",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    OutlinedButton(onClick = onRefresh, enabled = !refreshing, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+                        Text(if (refreshing) "Refreshing account…" else "Refresh account")
+                    }
+                    Button(onClick = onSignOut, modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)) { Text("Sign out") }
+                }
+                SettingsSection.DRIVER -> {
+                    if (profile.role == "driver") SolidPanel { DriverDirectoryEditor(graph) }
+                    SolidPanel { DriverAccessApplicationPanel(graph, onRefresh, canRequest = profile.role == "passenger") }
+                }
+                SettingsSection.OWNER -> {
+                    SolidPanel { OwnerRatesEditor(graph) }
+                    SolidPanel { OwnerDriverAccessApplications(graph) }
+                    SolidPanel { OwnerAccountRoleManager(graph, profile.id, onRefresh) }
+                    SolidPanel { OwnerTipReconciliationPanel(graph) }
+                    OutlinedButton(
+                        onClick = { ownerSupportOpen = true },
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                    ) { Text("Open owner support inbox") }
+                }
+            }
         }
-        if (profile.role == "driver") {
-            SolidPanel { DriverDirectoryEditor(graph) }
-        }
-        SolidPanel { DriverAccessApplicationPanel(graph, onRefresh, canRequest = profile.role == "passenger") }
-        if (profile.pricingAdmin) {
-            SolidPanel { OwnerRatesEditor(graph) }
-            SolidPanel { OwnerDriverAccessApplications(graph) }
-            SolidPanel { OwnerAccountRoleManager(graph, profile.id, onRefresh) }
-            SolidPanel { OwnerTipReconciliationPanel(graph) }
-            OutlinedButton(
-                onClick = { ownerSupportOpen = true },
-                modifier = Modifier.fillMaxWidth().height(48.dp),
-            ) { Text("Open owner support inbox") }
-        }
-        OutlinedButton(onClick = onRefresh, enabled = !refreshing, modifier = Modifier.fillMaxWidth().height(48.dp)) {
-            Text(if (refreshing) "Refreshing account…" else "Refresh account")
-        }
-        Text("Your ride and account data is loaded from the Steadlane service after sign-in.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        Button(onClick = onSignOut, modifier = Modifier.fillMaxWidth().height(52.dp)) { Text("Sign out") }
     }
 }
 
