@@ -2,9 +2,9 @@ export const DEFAULT_RATES = Object.freeze({
   baseFare: 3,
   perMile: 1.8,
   perMinute: 0.3,
-  minimumFare: 8,
+  minimumFare: 5,
   bookingFee: 1,
-  stopFeePerStop: null,
+  stopFeePerStop: 2,
 });
 
 const RATE_KEYS = Object.freeze([

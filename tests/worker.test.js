@@ -417,7 +417,7 @@ test("support creation fails closed when its limiter binding is unavailable", as
   assert.equal(upstreamCalls, 0);
 });
 
-test("GET /api/rates reports the known schedule and leaves stop pricing unset", async (t) => {
+test("GET /api/rates reports the known schedule and includes the approved stop price", async (t) => {
   installFetchMock(t, async (input) => {
     assert.fail(`Unexpected request other than the legacy pricing RPC fallback: ${input}`);
   });
@@ -435,9 +435,9 @@ test("GET /api/rates reports the known schedule and leaves stop pricing unset", 
       baseFare: 3,
       perMile: 1.8,
       perMinute: 0.3,
-      minimumFare: 8,
+      minimumFare: 5,
       bookingFee: 1,
-      stopFeePerStop: null,
+      stopFeePerStop: 2,
     },
   });
   const pricedStopResponse = await worker.fetch(
@@ -1283,7 +1283,7 @@ test("anonymous route estimates work without Supabase and never persist a quote"
   assert.equal(payload.quote.expiresAt, null);
   assert.equal(payload.quote.bookingEligible, false);
   assert.equal(payload.quote.fare.bookable, true);
-  assert.equal(payload.quote.fare.total, 9);
+  assert.equal(payload.quote.fare.total, 6.1);
   assert.equal(calls.length, 3);
   assert.equal(calls.some((url) => url.origin === SUPABASE_URL), false);
 });
@@ -1473,7 +1473,7 @@ test("route quotes do not retry non-placement Geoapify errors", async (t) => {
   assert.equal(nameSearchCalls, 0);
 });
 
-test("multi-stop route estimates preserve stops, flatten route legs, and remain unbookable without a stop fee", async (t) => {
+test("multi-stop route estimates preserve stops, flatten route legs, and include the stop fee without opening bookings", async (t) => {
   const calls = [];
   installFetchMock(t, async (input) => {
     const url = new URL(input);
@@ -1532,10 +1532,10 @@ test("multi-stop route estimates preserve stops, flatten route legs, and remain 
     [-84.86, 39.09],
   ]);
   assert.equal(payload.quote.fare.stopCount, 1);
-  assert.equal(payload.quote.fare.stopCharge, null);
+  assert.equal(payload.quote.fare.stopCharge, 2);
   assert.equal(payload.quote.fare.knownSubtotal, 28);
-  assert.equal(payload.quote.fare.bookable, false);
-  assert.equal(payload.quote.fare.total, null);
+  assert.equal(payload.quote.fare.bookable, true);
+  assert.equal(payload.quote.fare.total, 30);
   assert.equal(payload.quote.bookingEligible, false);
   assert.equal(calls.length, 4);
 });

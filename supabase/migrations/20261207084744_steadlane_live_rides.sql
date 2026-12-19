@@ -2778,7 +2778,7 @@ alter table private.pricing_rate_schedule enable row level security;
 revoke all on table private.pricing_rate_schedule from public, anon, authenticated, service_role;
 insert into private.pricing_rate_schedule (
   singleton, base_fare, per_mile, per_minute, minimum_fare, booking_fee, stop_fee_per_stop
-) values (true, 3.00, 1.80, 0.30, 8.00, 1.00, null)
+) values (true, 3.00, 1.80, 0.30, 5.00, 1.00, 2.00)
 on conflict (singleton) do nothing;
 
 create or replace function public.get_pricing_schedule()

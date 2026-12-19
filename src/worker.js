@@ -402,7 +402,7 @@ function fareRates(env) {
   const configuredStopFee = stopFeeCents(env);
   return {
     ...DEFAULT_RATES,
-    stopFeePerStop: configuredStopFee === null ? null : configuredStopFee / 100,
+    stopFeePerStop: configuredStopFee === null ? DEFAULT_RATES.stopFeePerStop : configuredStopFee / 100,
   };
 }
 

@@ -17,13 +17,13 @@ test("the minimum fare and booking fee apply to a zero-length trip", () => {
     baseFare: 3,
     distanceCharge: 0,
     durationCharge: 0,
-    minimumAdjustment: 5,
+    minimumAdjustment: 2,
     bookingFee: 1,
     stopCount: 0,
     stopCharge: 0,
-    knownSubtotal: 9,
+    knownSubtotal: 6,
     bookable: true,
-    total: 9,
+    total: 6,
   });
 });
 
@@ -52,15 +52,15 @@ test("custom rates are supported without changing the defaults", () => {
     baseFare: 3,
     perMile: 1.8,
     perMinute: 0.3,
-    minimumFare: 8,
+    minimumFare: 5,
     bookingFee: 1,
-    stopFeePerStop: null,
+    stopFeePerStop: 2,
   });
 });
 
 test("stops without configured pricing return an incomplete non-bookable fare", () => {
   const trip = { distanceMiles: 10, durationMinutes: 20, stopCount: 2 };
-  const breakdown = calculateFareBreakdown(trip);
+  const breakdown = calculateFareBreakdown(trip, { ...DEFAULT_RATES, stopFeePerStop: null });
 
   assert.equal(breakdown.stopCount, 2);
   assert.equal(breakdown.stopCharge, null);
@@ -68,7 +68,7 @@ test("stops without configured pricing return an incomplete non-bookable fare", 
   assert.equal(breakdown.bookable, false);
   assert.equal(breakdown.total, null);
   assert.throws(
-    () => calculateFare(trip),
+    () => calculateFare(trip, { ...DEFAULT_RATES, stopFeePerStop: null }),
     /Fare cannot be finalized until stop pricing is configured/,
   );
 });
@@ -94,8 +94,8 @@ test("configured stop fees can be absorbed by the minimum fare", () => {
   );
 
   assert.equal(breakdown.stopCharge, 2);
-  assert.equal(breakdown.minimumAdjustment, 3);
-  assert.equal(breakdown.total, 9);
+  assert.equal(breakdown.minimumAdjustment, 0);
+  assert.equal(breakdown.total, 6);
 });
 
 test("rejects stop counts outside the supported range", () => {
