@@ -284,7 +284,7 @@ test("robots and sitemap expose only the canonical public root with response sec
   assert.equal(robotsResponse.headers.get("content-type"), "text/plain; charset=utf-8");
   assert.equal(robotsResponse.headers.get("strict-transport-security"), "max-age=31536000");
   assert.equal(robotsResponse.headers.get("x-content-type-options"), "nosniff");
-  assert.match(robotsBody, /^User-agent: \*\nDisallow: \/api\/\nSitemap: https:\/\/steadlane\.sapplegater\.workers\.dev\/sitemap\.xml\n$/);
+  assert.match(robotsBody, /^User-agent: \*\nDisallow: \/api\/\nSitemap: https:\/\/steadlane\.now\/sitemap\.xml\n$/);
 
   const sitemapResponse = await worker.fetch(apiRequest("/sitemap.xml"), env);
   const sitemapBody = await sitemapResponse.text();
@@ -294,7 +294,7 @@ test("robots and sitemap expose only the canonical public root with response sec
   assert.equal(sitemapResponse.headers.get("content-type"), "application/xml; charset=utf-8");
   assert.equal(sitemapResponse.headers.get("strict-transport-security"), "max-age=31536000");
   assert.equal(sitemapResponse.headers.get("x-content-type-options"), "nosniff");
-  assert.deepEqual(indexedLocations, ["https://steadlane.sapplegater.workers.dev/"]);
+  assert.deepEqual(indexedLocations, ["https://steadlane.now/"]);
   assert.equal(assetCalls, 0);
 });
 
@@ -4530,9 +4530,9 @@ test("support messages fall back to the owner queue when AI is unavailable", asy
       assert.equal(email.subject, "Steadlane support conversation needs review");
       assert.deepEqual(email.to, [SUPPORT_ALERT_TO]);
       assert.match(email.text, new RegExp(conversationId));
-      assert.match(email.text, /steadlane\.sapplegater\.workers\.dev\/\?supportReview=/);
+      assert.match(email.text, /steadlane\.now\/\?supportReview=/);
       assert.match(email.html, new RegExp(conversationId));
-      assert.match(email.html, /href="https:\/\/steadlane\.sapplegater\.workers\.dev\/\?supportReview=/);
+      assert.match(email.html, /href="https:\/\/steadlane\.now\/\?supportReview=/);
       const emailContent = email.text + email.html + email.subject;
       assert.equal(emailContent.includes("My driver is running late."), false);
       assert.equal(emailContent.includes("passenger@example.test"), false);

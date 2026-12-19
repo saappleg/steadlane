@@ -34,7 +34,7 @@ const MAX_DISTANCE_MILES = 2_500;
 const MAX_DURATION_MINUTES = 1_440;
 const QUOTE_LIFETIME_MS = 10 * 60 * 1000;
 const PRICING_VERSION = "sample-v1";
-const CANONICAL_PUBLIC_ROOT = "https://steadlane.sapplegater.workers.dev/";
+const CANONICAL_PUBLIC_ROOT = "https://steadlane.now/";
 const ROBOTS_CONTENT = [
   "User-agent: *",
   "Disallow: /api/",

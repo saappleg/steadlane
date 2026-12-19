@@ -399,3 +399,17 @@ The support migration now reads the existing conversation and message into a sin
 3. Verify sign-in, reset and delivery alignment. Exercise the complete ride, cancellation, capture, refund, tip, escalation and reconciliation paths in test mode. Verify real-time tracking stops at completion and cancellation. Keep weekly bookings closed.
 4. Stripe integration still enforces test mode. Live processing requires a reviewed implementation across clients, Worker, webhooks and database with separate credentials and settlement records. Never substitute live keys into the test deployment.
 5. Approve operating coverage, driver screening, fares, tax treatment, refunds, support coverage, data retention and final policies. Verify the deployed planner, rates, privacy, terms, 404, alerts and rollback before opening customer access.
+
+### Closed beta access handoff
+
+Production was resumed on December 19. The hosted migration ledger still has only the two November entries. An authorized temporary EXECUTE revocation for authenticated users was verified on the nine functions below. It is an access change outside the migration ledger. Include that state in any rehearsal. Compare effective privileges again after migrations, which can regrant access. Keep the legacy ride-status function disabled permanently. Restore other calls individually only once their database gates and role checks have passed. The two payment-attempt tables have distinct dependencies. Preserve both until reconciliation is complete.
+
+- `advance_booking_ride_status(uuid,text)`
+- `cancel_booking(uuid)`
+- `cancel_recurring_booking_series(uuid)`
+- `create_booking_from_quote(uuid,uuid)`
+- `create_recurring_bookings_from_quote(uuid,uuid,smallint[],date,date,time without time zone)`
+- `mark_booking_payment_received(uuid)`
+- `prepare_booking_checkout(uuid)`
+- `respond_to_booking(uuid,text)`
+- `set_booking_payment_method(uuid[],text)`
