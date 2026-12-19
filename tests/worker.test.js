@@ -3,6 +3,7 @@ import { createHmac } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
 import { createBookingApi } from "../src/booking-api.js";
+import { DEFAULT_RATES } from "../src/pricing.js";
 import worker from "../src/worker.js";
 
 const SUPABASE_URL = "https://steadlane-test.supabase.co";
@@ -84,7 +85,7 @@ function installFetchMock(t, handler, { handlePricingSchedule = false, handleDis
       !handlePricingSchedule && url.origin === SUPABASE_URL &&
       url.pathname === "/rest/v1/rpc/get_pricing_schedule"
     ) {
-      return Promise.resolve(jsonResponse({ code: "PGRST202", message: "Function not found" }, 404));
+      return Promise.resolve(jsonResponse({ currency: "USD", provisional: true, pricingVersion: "sample-v1", rates: DEFAULT_RATES }));
     }
     if (
       !handleDispatchMetadata && url.origin === SUPABASE_URL &&
@@ -305,7 +306,7 @@ test("missing static paths return the branded asset with status 404 and common s
       fetch: async (request) => {
         const path = new URL(request.url).pathname;
         assetCalls.push(path);
-        if (path === "/404.html") {
+        if (path === "/404") {
           return new Response(brandedBody, {
             status: 200,
             headers: { "content-type": "text/html; charset=utf-8" },
@@ -324,7 +325,7 @@ test("missing static paths return the branded asset with status 404 and common s
   assert.equal(response.headers.get("strict-transport-security"), "max-age=31536000");
   assert.equal(response.headers.get("x-content-type-options"), "nosniff");
   assert.equal(await response.text(), brandedBody);
-  assert.deepEqual(assetCalls, ["/missing-asset.js", "/404.html"]);
+  assert.deepEqual(assetCalls, ["/missing-asset.js", "/404"]);
 });
 
 test("clean privacy and terms routes are served directly without redirecting to themselves", async () => {
@@ -441,7 +442,7 @@ test("GET /api/rates reports the known schedule and leaves stop pricing unset", 
   });
   const pricedStopResponse = await worker.fetch(
     apiRequest("/api/rates"),
-    makeEnv({ STOP_FEE_CENTS: "275" }),
+    makeEnv({ STOP_FEE_CENTS: "275", SUPABASE_URL: "" }),
   );
   const pricedStopPayload = await pricedStopResponse.json();
   assert.equal(pricedStopPayload.rates.stopFeePerStop, 2.75);
@@ -5119,5 +5120,30 @@ test("profile, tip, and support migrations keep privacy and card-only rules in t
   assert.match(supportSql, /grant execute on function public\.admin_list_support_conversations\(text, timestamptz, uuid, integer\) to authenticated/);
   for (const sql of [profileSql, paymentSql, supportSql]) {
     assert.deepEqual([...sql.matchAll(/^(begin|commit);$/gm)].map(([statement]) => statement), ["begin;", "commit;"]);
+  }
+});
+
+test("missing or unreachable pricing can only fall back to local rates in preview", async (t) => {
+  let status;
+  installFetchMock(t, async () => {
+    if (!status) throw new Error("offline");
+    return jsonResponse({ code: "PGRST202" }, status);
+  }, { handlePricingSchedule: true });
+  for (status of [404, 503, 0]) {
+    const preview = await worker.fetch(apiRequest("/api/rates"), makeEnv({ BOOKING_ENABLED: "false" }));
+    assert.equal(preview.status, 200);
+    assert.deepEqual((await preview.json()).rates, DEFAULT_RATES);
+    const open = await worker.fetch(apiRequest("/api/rates"), makeBookingEnabledTestEnv());
+    assert.equal(open.status, 502);
+    assert.equal((await open.json()).error.code, "pricing_unavailable");
+  }
+});
+
+test("support and privacy contacts remain reachable with in-app support disabled", async () => {
+  for (const name of ["index", "terms", "privacy"]) {
+    const page = await readFile(new URL(`../${name}.html`, import.meta.url), "utf8");
+    assert.ok(page.includes('href="mailto:support@steadlane.now"'));
+    assert.ok(page.includes('href="/privacy"'));
+    if (name !== "index") assert.ok(page.includes('href="mailto:privacy@steadlane.now"'));
   }
 });

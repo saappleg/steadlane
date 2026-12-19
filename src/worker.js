@@ -228,7 +228,7 @@ async function fetchAssetWithBrandedNotFound(request, env) {
 
   let notFoundAsset;
   try {
-    notFoundAsset = await env.ASSETS.fetch(new Request(new URL("/404.html", request.url)));
+    notFoundAsset = await env.ASSETS.fetch(new Request(new URL("/404", request.url)));
   } catch {
     return response;
   }
@@ -452,7 +452,13 @@ function normalizePricingSchedule(payload) {
 
 async function getPricingSchedule(env) {
   const config = currentConfig(env);
-  if (!config) return samplePricingSchedule(env);
+  // A preview may show local sample rates. Never issue a bookable quote
+  // when the authoritative schedule is missing or unreachable.
+  const preview = env.BOOKING_ENABLED !== "true";
+  if (!config) {
+    if (preview) return samplePricingSchedule(env);
+    fail(503, "pricing_unavailable", "The fare schedule is not configured.");
+  }
   let response;
   try {
     response = await fetch(`${config.supabaseUrl}/rest/v1/rpc/get_pricing_schedule`, {
@@ -467,6 +473,7 @@ async function getPricingSchedule(env) {
       cache: "no-store",
     });
   } catch {
+    if (preview) return samplePricingSchedule(env);
     fail(502, "pricing_unavailable", "The fare schedule could not be reached.");
   }
   let payload = null;
@@ -476,8 +483,9 @@ async function getPricingSchedule(env) {
     if (response.ok) fail(502, "pricing_invalid_response", "The pricing service returned an invalid schedule.");
   }
   if (!response.ok) {
-    if (response.status === 404 && payload?.code === "PGRST202") return samplePricingSchedule(env);
-    readUpstreamJson(new Response(JSON.stringify(payload), { status: response.status }), "database");
+    if (preview && (response.status >= 500 || (response.status === 404 && payload?.code === "PGRST202"))) {
+      return samplePricingSchedule(env);
+    }
     fail(502, "pricing_unavailable", "The fare schedule could not be read.");
   }
   return normalizePricingSchedule(payload);

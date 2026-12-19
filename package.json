@@ -1,1 +1,1 @@
-{"name":"steadlane","private":true,"type":"module","scripts":{"test":"node --test"},"engines":{"node":">=20"}}
+{"name":"steadlane","private":true,"type":"module","scripts":{"test":"node --test","test:db":"node scripts/rehearse.mjs","check":"npm test && npm run test:db"},"engines":{"node":">=20"},"devDependencies":{"@electric-sql/pglite":"0.6.3"}}

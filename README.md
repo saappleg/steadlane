@@ -385,3 +385,17 @@ This entry supersedes the Dec 9 planning bullets above where they describe drive
 - Production's most recent read-only check reported booking, lifecycle, tracking, earnings, support, and Stripe switches false and had HSTS/security headers; `/privacy` and `/terms` returned 404. Resend DNS records are present, but provider verification and aligned Gmail/Outlook delivery are unproven. No code was deployed and no production setting was changed.
 
 Production is **not ready to accept rides**. Before any launch, verify the live migration history and ACLs, close and verify legacy RPC paths, enable leaked-password protection, confirm backup restore/recovery and monitoring, publish approved privacy/terms routes, verify jurisdictional TNC permits/insurance/screening and driver operations, run signed-in end-to-end test-mode checkout and support flows, confirm current Cloudflare settings, and approve final fares and customer policies. Keep booking, lifecycle, and payment gates disabled until those checks pass.
+
+## Launch preparation · December 19, 2026
+
+Use Node 22 or newer for the repository checks. Run `npm ci` and `npm run check`. The latter runs the Worker and client tests followed by an in-memory PostgreSQL rehearsal. The rehearsal uses PGlite with minimal Auth, Storage, migration-ledger and cron fixtures. It executes the cleanup SQL directly. Hosted scheduling, actual email delivery, database drift and recovery still require separate verification.
+
+The support migration now reads the existing conversation and message into a single record for safe retries. The public pages link to support@steadlane.now and privacy@steadlane.now. Confirm both inboxes receive mail before launch. Closed booking previews can show provisional local rates during a pricing outage. With BOOKING_ENABLED=true, a missing or unreachable schedule blocks estimates. Check the upstream pricing RPC separately even when preview rates are visible.
+
+### Production checklist
+
+1. Verify the project identity and run [the read-only audit](supabase/launch-audit.sql) as the database owner. Review all result sets and count notices. Compare with a restored, isolated copy. Resolve any duplicate payment tables, unexpected grants, legacy functions and pending rides before applying migrations. Establish a tested recovery point first.
+2. On the copy, apply only missing migrations in timestamp order. Verify grants, row policies, disabled flags and cron execution with real Supabase services. Test passenger, driver and owner roles independently. Repeat the audit after any approved production migration.
+3. Verify sign-in, reset and delivery alignment. Exercise the complete ride, cancellation, capture, refund, tip, escalation and reconciliation paths in test mode. Verify real-time tracking stops at completion and cancellation. Keep weekly bookings closed.
+4. Stripe integration still enforces test mode. Live processing requires a reviewed implementation across clients, Worker, webhooks and database with separate credentials and settlement records. Never substitute live keys into the test deployment.
+5. Approve operating coverage, driver screening, fares, tax treatment, refunds, support coverage, data retention and final policies. Verify the deployed planner, rates, privacy, terms, 404, alerts and rollback before opening customer access.

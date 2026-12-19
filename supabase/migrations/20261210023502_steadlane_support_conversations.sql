@@ -50,6 +50,7 @@ declare
   v_conversation private.support_conversations%rowtype;
   v_message private.support_messages%rowtype;
   v_booking_id uuid := p_booking_id;
+  v_existing record;
 begin
   perform private.require_live_ride_feature('support');
   if v_user_id is null then raise exception using errcode = '42501', message = 'Authentication required'; end if;
@@ -60,11 +61,13 @@ begin
     select 1 from public.bookings booking where booking.id = p_booking_id
       and (booking.passenger_id = v_user_id or booking.assigned_driver_id = v_user_id)
   ) then raise exception using errcode = '42501', message = 'Ride request not found'; end if;
-  select conversation, message into v_conversation, v_message
+  select conversation as thread, message as item into v_existing
   from private.support_messages message
   join private.support_conversations conversation on conversation.id = message.conversation_id
   where message.client_message_id = p_client_message_id and conversation.user_id = v_user_id;
   if found then
+    v_conversation := v_existing.thread;
+    v_message := v_existing.item;
     if v_message.content <> pg_catalog.btrim(p_message)
       or (p_conversation_id is not null and p_conversation_id <> v_conversation.id)
       or (p_booking_id is not null and p_booking_id is distinct from v_conversation.booking_id) then
