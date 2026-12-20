@@ -26,8 +26,8 @@ android {
         applicationId = "now.steadlane.app"
         minSdk = 26
         targetSdk = 36
-        versionCode = 17
-        versionName = "0.1.0-beta.17"
+        versionCode = 18
+        versionName = "0.1.0-beta.18"
     }
 
     buildFeatures {
@@ -47,6 +47,11 @@ android {
     }
 
     buildTypes {
+        debug {
+            applicationIdSuffix = ".debug"
+            versionNameSuffix = "-debug"
+        }
+
         release {
             if (releaseSigningEnabled) {
                 signingConfig = signingConfigs.getByName("release")
