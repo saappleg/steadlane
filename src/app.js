@@ -810,7 +810,7 @@ function showRoleView(profile, email) {
   hidden("#owner-driver-access-manager", !pricingAdmin);
   hidden("#owner-support-manager", !pricingAdmin || !supportTicketsEnabled);
   if (!pricingAdmin) resetOwnerAccountManager();
-  if (!pricingAdmin || !supportTicketsEnabled) resetOwnerSupportState();
+  if (!pricingAdmin || !supportTicketsEnabled) clearOwnerSupportState();
   hidden("#owner-rate-form", !pricingAdmin);
   if (pricingAdmin && currentRateSchedule) renderPricingSchedule(currentRateSchedule);
 

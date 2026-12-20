@@ -5254,9 +5254,9 @@ test("PWA service worker and app include opt-in driver-status notifications", as
   const sw = await readFile(new URL("../service-worker.js", import.meta.url), "utf8");
   const html = await readFile(new URL("../index.html", import.meta.url), "utf8");
   const app = await readFile(new URL("../src/app.js", import.meta.url), "utf8");
-  assert.match(sw, /steadlane-shell-v20/);
-  assert.match(sw, /\/src\/app\.js\?v=19/);
-  assert.match(html, /src="\.\/src\/app\.js\?v=19"/);
+  assert.match(sw, /steadlane-shell-v21/);
+  assert.match(sw, /\/src\/app\.js\?v=21/);
+  assert.match(html, /src="\.\/src\/app\.js\?v=21"/);
   assert.match(sw, /addEventListener\("push"/);
   assert.match(sw, /addEventListener\("notificationclick"/);
   assert.match(sw, /target\.origin === self\.location\.origin/);
@@ -5265,6 +5265,7 @@ test("PWA service worker and app include opt-in driver-status notifications", as
   assert.match(app, /if \(\$\("#passenger-history-panel"\)\.hidden && !areRideAlertsEnabled\(\)\) return;/);
   assert.match(app, /Your driver is on the way/);
   assert.match(app, /Your driver has arrived/);
+  assert.doesNotMatch(app, /resetOwnerSupportState/);
 });
 
 test("driver wait timer endpoint validates action and seconds and calls RPC", async (t) => {
