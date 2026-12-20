@@ -875,7 +875,11 @@ private fun FareLine(label: String, amount: Double?, currency: String) {
 }
 
 @Composable
-internal fun PassengerRidesScreen(graph: AppGraph, onOpenRide: (String) -> Unit) {
+internal fun PassengerRidesScreen(
+    graph: AppGraph,
+    onOpenRide: (String) -> Unit,
+    onBookAgain: ((Booking) -> Unit)? = null,
+) {
     var bookings by remember { mutableStateOf<List<Booking>?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     var loading by remember { mutableStateOf(true) }
@@ -909,14 +913,23 @@ internal fun PassengerRidesScreen(graph: AppGraph, onOpenRide: (String) -> Unit)
         }
         val visibleRows = rows.orEmpty()
         visibleRows.forEachIndexed { index, booking ->
-            BookingRow(booking, onOpen = { onOpenRide(booking.id) })
+            BookingRow(
+                booking = booking,
+                onOpen = { onOpenRide(booking.id) },
+                onBookAgain = if (onBookAgain != null &&
+                    booking.status in setOf("completed", "cancelled", "declined") &&
+                    booking.stops.size >= 2
+                ) {
+                    { onBookAgain(booking) }
+                } else null,
+            )
             if (index != visibleRows.lastIndex) Divider(color = MaterialTheme.colorScheme.outlineVariant)
         }
     }
 }
 
 @Composable
-private fun BookingRow(booking: Booking, onOpen: () -> Unit) {
+private fun BookingRow(booking: Booking, onOpen: () -> Unit, onBookAgain: (() -> Unit)? = null) {
     Column(verticalArrangement = Arrangement.spacedBy(5.dp), modifier = Modifier.fillMaxWidth()) {
         Text(booking.destinationLabel, style = MaterialTheme.typography.titleLarge)
         Text("From ${booking.pickupLabel}", style = MaterialTheme.typography.bodyMedium)
@@ -944,6 +957,11 @@ private fun BookingRow(booking: Booking, onOpen: () -> Unit) {
             )
         }
         Text(paymentStatusLabel(booking.paymentStatus), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        TextButton(onClick = onOpen, modifier = Modifier.height(48.dp)) { Text("Ride details") }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            TextButton(onClick = onOpen, modifier = Modifier.height(48.dp)) { Text("Ride details") }
+            if (onBookAgain != null) {
+                TextButton(onClick = onBookAgain, modifier = Modifier.height(48.dp)) { Text("Book again") }
+            }
+        }
     }
 }

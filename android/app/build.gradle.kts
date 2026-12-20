@@ -26,8 +26,8 @@ android {
         applicationId = "now.steadlane.app"
         minSdk = 26
         targetSdk = 36
-        versionCode = 13
-        versionName = "0.1.0-beta.13"
+        versionCode = 14
+        versionName = "0.1.0-beta.14"
     }
 
     buildFeatures {

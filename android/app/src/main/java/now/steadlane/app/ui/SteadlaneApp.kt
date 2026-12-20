@@ -559,7 +559,14 @@ private fun SignedInShell(
                                     rebookBooking = rebookDraft,
                                     onRebookConsumed = { rebookDraft = null },
                                 )
-                                AppTab.RIDES -> PassengerRidesScreen(graph) { bookingId -> openBookingId = bookingId }
+                                AppTab.RIDES -> PassengerRidesScreen(
+                                    graph = graph,
+                                    onOpenRide = { bookingId -> openBookingId = bookingId },
+                                    onBookAgain = { ride ->
+                                        rebookDraft = ride
+                                        selectedTabName = AppTab.PLAN.name
+                                    },
+                                )
                                 AppTab.SUPPORT -> SupportScreen(graph, bookingId = null)
                                 AppTab.QUEUE -> key(profile.id) {
                                     DriverQueueScreen(
