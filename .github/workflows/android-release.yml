@@ -155,6 +155,7 @@ jobs:
             tag_args=(--verify-tag)
           fi
           version_name="${tag#v}"
+          release_summary="$(git log -1 --format=%s "$GITHUB_SHA")"
           release_apk="$RUNNER_TEMP/apks/steadlane-android-release.apk"
           debug_apk="$RUNNER_TEMP/apks/steadlane-android-debug.apk"
           test -s "$release_apk"
@@ -162,7 +163,7 @@ jobs:
           cat > "$RUNNER_TEMP/release-notes.md" <<EOF
           Steadlane Android ${version_name} beta.
 
-          Beta.8 adds optional on-the-way and arrival alerts, a live ride map with automatic status refresh, and payment mode validation. Ride requests depend on service availability.
+          ${release_summary}
 
           Signed releases from 0.1.0-beta.3 onward use the current signing identity and can be updated in place. Versions 0.1.0-beta.2 and earlier use a different identity; uninstall them before installing this release. The debug APK uses the debug signing key for testing and cannot update the signed release APK.
           EOF
