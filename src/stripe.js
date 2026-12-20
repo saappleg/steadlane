@@ -182,9 +182,8 @@ export async function retrieveStripeRidePaymentIntent(env, paymentIntentId, amou
   };
 }
 
-/** Create a card-only, test-mode, automatically captured post-ride tip intent. */
+/** Create a card-only automatically captured post-ride tip intent. */
 export async function createStripeTipPaymentIntent(env, { tipId, paymentAttemptId, bookingId, amountCents, receiptEmail = null }) {
-  if (liveRides(env)) throw new Error("Live tips are disabled.");
   if (!uuid(tipId) || !uuid(paymentAttemptId) || !uuid(bookingId) || !Number.isSafeInteger(amountCents) || amountCents < 50 || amountCents > 10_000) {
     throw new Error("Tip payment details are invalid.");
   }
@@ -206,7 +205,7 @@ export async function createStripeTipPaymentIntent(env, { tipId, paymentAttemptI
     method: "POST",
     body,
     idempotencyKey: `steadlane-tip-${paymentAttemptId}`,
-  }), { amountCents, captureMethod: "automatic" });
+  }), { amountCents, live: liveRides(env), captureMethod: "automatic" });
   return {
     paymentIntentId: paymentIntent.id,
     clientSecret: paymentIntent.client_secret,
@@ -223,6 +222,7 @@ export async function retrieveStripeTipPaymentIntent(env, paymentIntentId, amoun
   const validated = validatePaymentIntent(paymentIntent, {
     expectedId: paymentIntentId,
     amountCents,
+    live: liveRides(env),
     captureMethod: "automatic",
   });
   if (!["requires_payment_method", "requires_confirmation", "requires_action", "processing", "succeeded"].includes(validated.status)) {

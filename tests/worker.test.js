@@ -199,7 +199,7 @@ test("GET /api/config exposes only the public Supabase URL and publishable key",
     STRIPE_PUBLISHABLE_KEY: "pk_test_steadlane_test_worker_publishable_key_001",
     STRIPE_WEBHOOK_SECRET,
   }));
-  assert.equal((await settlementClosed.json()).driverTipsEnabled, false);
+  assert.equal((await settlementClosed.json()).driverTipsEnabled, true);
   const taxEnabled = await worker.fetch(apiRequest("/api/config"), makeEnv({
     STRIPE_PAYMENTS_ENABLED: "true",
     STRIPE_SECRET_KEY,
@@ -2713,7 +2713,7 @@ test("live Stripe credentials in test mode and client-supplied payment amounts f
   assert.equal(stripeCalls, 0);
 });
 
-test("tip checkout stays closed when the settlement gate is off", async (t) => {
+test("tip checkout stays closed when tips gate is off", async (t) => {
   let externalCalls = 0;
   installFetchMock(t, async () => {
     externalCalls += 1;
@@ -2722,7 +2722,7 @@ test("tip checkout stays closed when the settlement gate is off", async (t) => {
   const response = await worker.fetch(apiRequest("/api/bookings/22222222-2222-4222-8222-222222222222/tip-payment-intent", {
     method: "POST", headers: { authorization: `Bearer ${USER_TOKEN}` }, body: { amountCents: 2_500 },
   }), makeEnv({
-    STRIPE_PAYMENTS_ENABLED: "true", STRIPE_TIPS_ENABLED: "true", STRIPE_TIP_SETTLEMENT_ENABLED: "false",
+    STRIPE_PAYMENTS_ENABLED: "true", STRIPE_TIPS_ENABLED: "false", STRIPE_TIP_SETTLEMENT_ENABLED: "false",
     STRIPE_SECRET_KEY, STRIPE_PUBLISHABLE_KEY, STRIPE_WEBHOOK_SECRET,
   }));
   assert.equal(response.status, 503);
@@ -5248,7 +5248,7 @@ test("solo web launch needs matching keys, approval, lifecycle and a ready datab
   assert.equal(open.bookingRequestsEnabled,true);
   assert.equal(open.stripeTestMode,false);
   assert.equal(open.weeklyBookingsEnabled,false);
-  assert.equal(open.driverTipsEnabled,false);
+  assert.equal(open.driverTipsEnabled,true);
   for (const change of [{STRIPE_SECRET_KEY},{STRIPE_PUBLISHABLE_KEY},{SOLO_LAUNCH_APPROVED:"false"},{RIDE_LIFECYCLE_ENABLED:"false"},{STRIPE_REFUNDS_ENABLED:"false"}]) {
     assert.equal((await config(change)).bookingRequestsEnabled,false);
   }

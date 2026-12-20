@@ -336,8 +336,7 @@ function bookingRequestsEnabled(env) {
 }
 
 function tipCheckoutIsEnabled(env) {
-  return !liveRides(env) && featureEnabled(env, "STRIPE_TIPS_ENABLED") &&
-    featureEnabled(env, "STRIPE_TIP_SETTLEMENT_ENABLED") &&
+  return featureEnabled(env, "STRIPE_TIPS_ENABLED") &&
     stripePaymentsAreEnabled(env);
 }
 
@@ -4472,7 +4471,7 @@ async function handleStripeWebhook(request, env) {
     fail(400, "invalid_stripe_event", "The payment notification is invalid.");
   }
   if (liveRides(env) && (event.type === "account.updated" || event.type.startsWith("checkout.") ||
-      object.metadata?.steadlane_tip_id || object.livemode !== true)) return { received: true, ignored: true };
+      object.livemode !== true)) return { received: true, ignored: true };
   if (event.type === "account.updated") {
     if (typeof object.id !== "string" || !/^acct_[A-Za-z0-9]+$/.test(object.id)) return { received: true, ignored: true };
     const synced = await supabaseRequest(env, "/rest/v1/rpc/sync_driver_stripe_connect_account", {
