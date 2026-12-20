@@ -3937,6 +3937,12 @@ async function loadHistory({ quiet = false } = {}) {
         bookAgainButton.onclick = canBookAgain ? () => bookAgainFromHistory(booking) : null;
         bookAgainButton.setAttribute("aria-label", `Book again from ${booking.pickupLabel || "pickup"} to ${booking.destinationLabel || "destination"}`);
       }
+      const receiptButton = fragment.querySelector("[data-history-receipt]");
+      const receiptStatus = fragment.querySelector("[data-history-receipt-status]");
+      if (receiptButton) {
+        receiptButton.hidden = !completed;
+        receiptButton.onclick = completed ? () => void copyRideReceipt(booking, receiptStatus) : null;
+      }
       const driverDetailsButton = fragment.querySelector("[data-history-driver-details]");
       driverDetailsButton.dataset.bookingId = booking.id;
       driverDetailsButton.hidden = !driverProfilesEnabled || !assigned;
@@ -3999,6 +4005,33 @@ async function loadHistory({ quiet = false } = {}) {
     text("#history-error", errorMessage(error, "We couldn’t load your rides. Try again."));
   } finally {
     isLoadingHistory = false;
+  }
+}
+
+async function copyRideReceipt(booking, statusEl) {
+  const lines = [
+    "Steadlane Ride Receipt",
+    `Ride ID: ${booking.id}`,
+    `Date: ${formatPickupTime(booking.pickupAt)}`,
+    `From: ${booking.pickupLabel || "Pickup"}`,
+    `To: ${booking.destinationLabel || "Destination"}`,
+    `Passengers: ${booking.passengerCount}`,
+    booking.driverName ? `Driver: ${booking.driverName}` : null,
+    `Fare total: ${formatCurrency(booking.fareTotal, booking.currency)}`,
+    `Payment: ${historyPaymentCopy(booking)}`,
+  ].filter(Boolean);
+  const textReceipt = lines.join("\n");
+  try {
+    await navigator.clipboard.writeText(textReceipt);
+    if (statusEl) {
+      statusEl.hidden = false;
+      statusEl.textContent = "Receipt copied.";
+    }
+  } catch {
+    if (statusEl) {
+      statusEl.hidden = false;
+      statusEl.textContent = textReceipt;
+    }
   }
 }
 

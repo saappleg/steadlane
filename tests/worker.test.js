@@ -5258,9 +5258,9 @@ test("PWA service worker and app include opt-in driver-status notifications", as
   const sw = await readFile(new URL("../service-worker.js", import.meta.url), "utf8");
   const html = await readFile(new URL("../index.html", import.meta.url), "utf8");
   const app = await readFile(new URL("../src/app.js", import.meta.url), "utf8");
-  assert.match(sw, /steadlane-shell-v22/);
-  assert.match(sw, /\/src\/app\.js\?v=22/);
-  assert.match(html, /src="\.\/src\/app\.js\?v=22"/);
+  assert.match(sw, /steadlane-shell-v23/);
+  assert.match(sw, /\/src\/app\.js\?v=23/);
+  assert.match(html, /src="\.\/src\/app\.js\?v=23"/);
   assert.match(sw, /addEventListener\("push"/);
   assert.match(sw, /addEventListener\("notificationclick"/);
   assert.match(sw, /target\.origin === self\.location\.origin/);
@@ -5272,6 +5272,8 @@ test("PWA service worker and app include opt-in driver-status notifications", as
   assert.doesNotMatch(app, /resetOwnerSupportState/);
   assert.match(html, /data-history-book-again/);
   assert.match(app, /function bookAgainFromHistory/);
+  assert.match(html, /data-history-receipt/);
+  assert.match(app, /function copyRideReceipt/);
 });
 
 test("Supabase Auth 403 bad_jwt maps to 401 sign_in_required instead of 502", async (t) => {

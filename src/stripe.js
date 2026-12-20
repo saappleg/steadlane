@@ -128,7 +128,7 @@ function validateStripeTestPublishableKey(value) {
 }
 
 /** Create a card-only manual authorization for an in-app ride payment sheet. */
-export async function createStripeRidePaymentIntent(env, { paymentAttemptId, bookingId, amountCents }) {
+export async function createStripeRidePaymentIntent(env, { paymentAttemptId, bookingId, amountCents, receiptEmail = null }) {
   if (!uuid(paymentAttemptId) || !uuid(bookingId) || !Number.isSafeInteger(amountCents) || amountCents < 1 || amountCents > 500_000) {
     throw new Error("Ride payment details are invalid.");
   }
@@ -143,6 +143,10 @@ export async function createStripeRidePaymentIntent(env, { paymentAttemptId, boo
     "metadata[payment_attempt_id]": paymentAttemptId,
     "metadata[booking_id]": bookingId,
   });
+  const safeEmail = typeof receiptEmail === "string" ? receiptEmail.trim() : "";
+  if (safeEmail && safeEmail.length <= 254 && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(safeEmail)) {
+    body.set("receipt_email", safeEmail);
+  }
   const paymentIntent = validatePaymentIntent(await stripeRequest(env, "/v1/payment_intents", {
     method: "POST",
     body,
@@ -179,7 +183,7 @@ export async function retrieveStripeRidePaymentIntent(env, paymentIntentId, amou
 }
 
 /** Create a card-only, test-mode, automatically captured post-ride tip intent. */
-export async function createStripeTipPaymentIntent(env, { tipId, paymentAttemptId, bookingId, amountCents }) {
+export async function createStripeTipPaymentIntent(env, { tipId, paymentAttemptId, bookingId, amountCents, receiptEmail = null }) {
   if (liveRides(env)) throw new Error("Live tips are disabled.");
   if (!uuid(tipId) || !uuid(paymentAttemptId) || !uuid(bookingId) || !Number.isSafeInteger(amountCents) || amountCents < 50 || amountCents > 10_000) {
     throw new Error("Tip payment details are invalid.");
@@ -194,6 +198,10 @@ export async function createStripeTipPaymentIntent(env, { tipId, paymentAttemptI
     "metadata[steadlane_tip_attempt_id]": paymentAttemptId,
     "metadata[steadlane_booking_id]": bookingId,
   });
+  const safeEmail = typeof receiptEmail === "string" ? receiptEmail.trim() : "";
+  if (safeEmail && safeEmail.length <= 254 && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(safeEmail)) {
+    body.set("receipt_email", safeEmail);
+  }
   const paymentIntent = validatePaymentIntent(await stripeRequest(env, "/v1/payment_intents", {
     method: "POST",
     body,

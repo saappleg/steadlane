@@ -1879,6 +1879,7 @@ async function createBookingPaymentIntent(env, user, bookingId) {
         paymentAttemptId: prepared.payment_attempt_id,
         bookingId,
         amountCents: prepared.amount_cents,
+        receiptEmail: user.email,
       });
   } catch (cause) {
     if (!prepared.payment_intent_id) {
@@ -1997,6 +1998,7 @@ async function createTipPaymentIntent(env, user, bookingId, request) {
         paymentAttemptId: prepared.paymentAttemptId,
         bookingId,
         amountCents: prepared.amountCents,
+        receiptEmail: user.email,
       });
   } catch {
     fail(502, "stripe_unavailable", "The test-mode tip payment could not be prepared.");

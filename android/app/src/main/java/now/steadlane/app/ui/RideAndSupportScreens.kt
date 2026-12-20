@@ -979,6 +979,7 @@ private fun RideCompletionActions(
 ) {
     if (ride.status != "completed") return
 
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var selectedStars by rememberSaveable(ride.id) { mutableStateOf(ride.myRatingStars ?: 0) }
     var comment by rememberSaveable(ride.id) { mutableStateOf("") }
@@ -1018,6 +1019,55 @@ private fun RideCompletionActions(
     }
 
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        SolidPanel {
+            Text("Ride receipt", style = MaterialTheme.typography.titleLarge)
+            Text(
+                "${ride.pickupLabel} → ${ride.destinationLabel}",
+                style = MaterialTheme.typography.bodyMedium,
+            )
+            ride.fareTotalCents?.let { total ->
+                Text("Fare total: ${formatMoneyCents(total, ride.currency)}", style = MaterialTheme.typography.titleMedium)
+            }
+            if (ride.waitSeconds > 0) {
+                Text(
+                    "Recorded stop wait: ${formatWaitClock(ride.waitSeconds)} (${formatMoneyCents(ride.waitFeeCents.toLong(), ride.currency)})",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Text(
+                "Payment status: ${ride.paymentStatus?.replace('_', ' ') ?: "Unavailable"}",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            OutlinedButton(
+                onClick = {
+                    val receiptText = buildList {
+                        add("Steadlane Ride Receipt")
+                        add("Ride ID: ${ride.id}")
+                        ride.pickupAt?.let { add("Date: ${formatRideTime(it)}") }
+                        add("From: ${ride.pickupLabel}")
+                        add("To: ${ride.destinationLabel}")
+                        add("Passengers: ${ride.passengerCount}")
+                        ride.driverName?.takeIf(String::isNotBlank)?.let { add("Driver: $it") }
+                        ride.fareTotalCents?.let { add("Fare total: ${formatMoneyCents(it, ride.currency)}") }
+                        if (ride.waitSeconds > 0) {
+                            add("Recorded stop wait: ${formatWaitClock(ride.waitSeconds)} (${formatMoneyCents(ride.waitFeeCents.toLong(), ride.currency)})")
+                        }
+                        add("Payment status: ${ride.paymentStatus?.replace('_', ' ') ?: "Unavailable"}")
+                    }.joinToString("\n")
+                    val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                        type = "text/plain"
+                        putExtra(Intent.EXTRA_SUBJECT, "Steadlane Ride Receipt")
+                        putExtra(Intent.EXTRA_TEXT, receiptText)
+                    }
+                    runCatching {
+                        context.startActivity(Intent.createChooser(sendIntent, "Share receipt"))
+                    }
+                },
+                modifier = Modifier.fillMaxWidth().height(48.dp),
+            ) { Text("Share receipt") }
+        }
         if (!graph.config.driverFeedbackEnabled) {
             FeatureClosed("Ride ratings are closed", "A rating can be left here after the feedback launch gate passes.")
         } else {
