@@ -1,4 +1,3 @@
-release workflow shell syntax passed
 name: Android APK release
 
 on:
@@ -7,6 +6,12 @@ on:
       - "codex/steadlane-android-alerts-beta8"
     tags:
       - "v0.1.0-beta.*"
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Existing beta tag to build and publish
+        required: true
+        type: string
 
 permissions:
   contents: read
@@ -46,19 +51,31 @@ jobs:
         env:
           KEYSTORE_BASE64: ${{ secrets.STEADLANE_RELEASE_KEYSTORE_BASE64 }}
           STEADLANE_RELEASE_STORE_PASSWORD: ${{ secrets.STEADLANE_RELEASE_STORE_PASSWORD }}
+          RELEASE_TAG: ${{ github.event.inputs.release_tag }}
         run: |
           set -euo pipefail
           version_name="$(sed -n 's/^[[:space:]]*versionName = "\([^"]*\)"/\1/p' android/app/build.gradle.kts)"
-          if [[ "$GITHUB_REF_TYPE" == "branch" ]]; then
+          if [[ "$GITHUB_EVENT_NAME" == "workflow_dispatch" ]]; then
+            tag="$RELEASE_TAG"
+            if [[ "$GITHUB_REF_TYPE" != "branch" || -z "$version_name" || "$tag" != "v$version_name" ]]; then
+              echo "The selected release tag must match the Android versionName."
+              exit 1
+            fi
+          elif [[ "$GITHUB_REF_TYPE" == "branch" ]]; then
             if [[ "$GITHUB_REF_NAME" != "codex/steadlane-android-alerts-beta8" || "$version_name" != "0.1.0-beta.8" ]]; then
               echo "This branch can only release the exact beta.8 version."
               exit 1
             fi
-          elif [[ -z "$version_name" || "$GITHUB_REF_NAME" != "v$version_name" ]]; then
-            echo "The Git tag must match the Android versionName."
-            exit 1
+            tag="v$version_name"
+          else
+            tag="$GITHUB_REF_NAME"
+            if [[ -z "$version_name" || "$tag" != "v$version_name" ]]; then
+              echo "The Git tag must match the Android versionName."
+              exit 1
+            fi
           fi
           printf 'RELEASE_VERSION=%s\n' "$version_name" >> "$GITHUB_ENV"
+          printf 'RELEASE_TAG=%s\n' "$tag" >> "$GITHUB_ENV"
           if [[ -z "$KEYSTORE_BASE64" || -z "$STEADLANE_RELEASE_STORE_PASSWORD" ]]; then
             echo "Android release signing secrets are not configured."
             exit 1
@@ -140,9 +157,13 @@ jobs:
       - name: Publish APKs to the GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.event.inputs.release_tag }}
         run: |
           set -euo pipefail
-          if [[ "$GITHUB_REF_TYPE" == "branch" ]]; then
+          if [[ "$GITHUB_EVENT_NAME" == "workflow_dispatch" ]]; then
+            tag="$RELEASE_TAG"
+            tag_args=(--verify-tag)
+          elif [[ "$GITHUB_REF_TYPE" == "branch" ]]; then
             [[ "$GITHUB_REF_NAME" == "codex/steadlane-android-alerts-beta8" ]]
             tag="v0.1.0-beta.8"
             # Never overwrite an older release or publish an existing ref at the wrong commit.
