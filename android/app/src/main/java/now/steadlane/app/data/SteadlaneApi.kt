@@ -296,11 +296,37 @@ class SteadlaneApi internal constructor(
                     put("minimumFare", rates.minimumFare)
                     put("bookingFee", rates.bookingFee)
                     put("stopFeePerStop", rates.stopFeePerStop?.let { JsonPrimitive(it) } ?: JsonNull)
+                    put("stopWaitPerMinute", rates.stopWaitPerMinute)
                 })
             },
             Method.PATCH,
         )
         return rateSchedule(payload)
+    }
+
+    suspend fun updateWaitTimer(
+        bookingId: String,
+        action: String,
+        seconds: Int? = null,
+    ): WaitTimerState {
+        require(action in setOf("start", "stop", "adjust")) { "Invalid wait timer action." }
+        if (action == "adjust") require(seconds != null && seconds in 0..86_400) { "Wait time must be between 0 and 86,400 seconds." }
+        val payload = request(
+            "/api/bookings/$bookingId/wait-timer",
+            buildJsonObject {
+                put("action", action)
+                if (action == "adjust" && seconds != null) put("seconds", seconds)
+            },
+            Method.POST,
+        )
+        val item = requiredObject(payload, "waitTimer")
+        return WaitTimerState(
+            bookingId = item.string("bookingId"),
+            waitStartedAt = item.stringOrNull("waitStartedAt"),
+            waitSeconds = item.intOrNull("waitSeconds") ?: 0,
+            waitRatePerMinute = item.doubleOrNull("waitRatePerMinute") ?: 0.30,
+            waitFeeCents = item.intOrNull("waitFeeCents") ?: 0,
+        )
     }
 
     suspend fun listAdminAccounts(
@@ -1112,6 +1138,10 @@ class SteadlaneApi internal constructor(
                 ?.takeIf { it.isFinite() && it in 0.0..86_400.0 },
             hasRated = item.boolean("hasRated", "has_rated"),
             myRatingStars = item.intOrNull("myRatingStars", "my_rating_stars")?.takeIf { it in 1..5 },
+            waitStartedAt = item.stringOrNull("wait_started_at", "waitStartedAt"),
+            waitSeconds = (item.intOrNull("wait_seconds", "waitSeconds") ?: 0).coerceIn(0, 86_400),
+            waitRatePerMinute = item.doubleOrNull("wait_rate_per_minute", "waitRatePerMinute"),
+            waitFeeCents = (item.intOrNull("wait_fee_cents", "waitFeeCents") ?: 0).coerceIn(0, 100_000),
         )
     }
 
@@ -1188,6 +1218,7 @@ class SteadlaneApi internal constructor(
             minimumFare = item.double("minimumFare"),
             bookingFee = item.double("bookingFee"),
             stopFeePerStop = item.doubleOrNull("stopFeePerStop"),
+            stopWaitPerMinute = item.doubleOrNull("stopWaitPerMinute") ?: 0.30,
         ).also(::validateRates)
     }
 
@@ -1199,6 +1230,7 @@ class SteadlaneApi internal constructor(
             rates.perMinute,
             rates.minimumFare,
             rates.bookingFee,
+            rates.stopWaitPerMinute,
         ) + listOfNotNull(rates.stopFeePerStop)
         require(values.all { it.isFinite() && it >= 0.0 }) { "Rates must be finite, non-negative amounts." }
     }

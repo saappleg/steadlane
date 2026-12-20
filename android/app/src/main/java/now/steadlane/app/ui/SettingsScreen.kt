@@ -41,10 +41,11 @@ import now.steadlane.app.ui.theme.AppearancePreference
 import now.steadlane.app.ui.theme.LocalAppearanceSettings
 
 internal enum class SettingsSection(val label: String, val description: String) {
-    APPEARANCE("Appearance & accessibility", "Color theme and navigation motion"),
+    APPEARANCE("Appearance & accessibility", "Color theme, navigation app and motion"),
     ACCOUNT("Account", "Sign-in details and session"),
     DRIVER("Driver access", "Driver profile, listing and access request"),
-    OWNER("Owner tools", "Fares, roles and support"),
+    FARES("Fares & fees", "Base fare, mileage, driving, wait and stop fees"),
+    OWNER("Owner tools", "Roles, applications and support"),
 }
 
 @Composable
@@ -123,6 +124,12 @@ private fun SettingsGlyph(section: SettingsSection, modifier: Modifier) {
                 drawLine(color, center, Offset(width * 0.14f, height * 0.37f), line, StrokeCap.Round)
                 drawLine(color, center, Offset(width * 0.86f, height * 0.37f), line, StrokeCap.Round)
                 drawLine(color, center, Offset(width * 0.50f, height * 0.86f), line, StrokeCap.Round)
+            }
+            SettingsSection.FARES -> {
+                drawCircle(color, width * 0.36f, style = Stroke(line))
+                drawLine(color, Offset(width * 0.5f, height * 0.24f), Offset(width * 0.5f, height * 0.76f), line, StrokeCap.Round)
+                drawLine(color, Offset(width * 0.38f, height * 0.38f), Offset(width * 0.62f, height * 0.38f), line, StrokeCap.Round)
+                drawLine(color, Offset(width * 0.38f, height * 0.62f), Offset(width * 0.62f, height * 0.62f), line, StrokeCap.Round)
             }
             SettingsSection.OWNER -> {
                 drawRoundRect(color, Offset(width * 0.14f, height * 0.25f), Size(width * 0.72f, height * 0.55f), CornerRadius(width * 0.09f), style = Stroke(line))

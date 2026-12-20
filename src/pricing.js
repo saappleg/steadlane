@@ -5,6 +5,7 @@ export const DEFAULT_RATES = Object.freeze({
   minimumFare: 5,
   bookingFee: 1,
   stopFeePerStop: 2,
+  stopWaitPerMinute: 0.3,
 });
 
 const RATE_KEYS = Object.freeze([

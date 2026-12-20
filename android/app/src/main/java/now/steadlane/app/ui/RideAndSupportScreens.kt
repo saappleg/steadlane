@@ -782,6 +782,23 @@ internal fun RideDetailScreen(
                 }
             }
 
+            if (isAssignedDriver && ride.status in setOf("arrived", "in_progress", "completed")) {
+                DriverWaitTimerPanel(
+                    graph = graph,
+                    ride = ride,
+                    onUpdated = { state ->
+                        booking = ride.copy(
+                            waitStartedAt = state.waitStartedAt,
+                            waitSeconds = state.waitSeconds,
+                            waitRatePerMinute = state.waitRatePerMinute,
+                            waitFeeCents = state.waitFeeCents,
+                        )
+                    },
+                )
+            } else if (!isAssignedDriver && (ride.waitSeconds > 0 || ride.waitStartedAt != null)) {
+                PassengerWaitSummaryPanel(ride)
+            }
+
             if (graph.config.supportTicketsEnabled) {
                 TextButton(onClick = { showSupport = true }, modifier = Modifier.height(48.dp)) { Text("Contact ride support") }
             }
@@ -791,6 +808,155 @@ internal fun RideDetailScreen(
             TextButton(onClick = ::refreshRide, enabled = !loading, modifier = Modifier.height(48.dp)) { Text("Refresh ride details") }
         }
     }
+}
+
+@Composable
+private fun DriverWaitTimerPanel(
+    graph: AppGraph,
+    ride: Booking,
+    onUpdated: (now.steadlane.app.data.WaitTimerState) -> Unit,
+) {
+    val scope = rememberCoroutineScope()
+    var busy by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var message by remember { mutableStateOf<String?>(null) }
+    var showAdjust by remember { mutableStateOf(false) }
+    var adjustSeconds by remember { mutableStateOf(ride.waitSeconds) }
+    var tick by remember { mutableStateOf(System.currentTimeMillis()) }
+
+    val running = !ride.waitStartedAt.isNullOrBlank()
+    val startedMs = remember(ride.waitStartedAt) {
+        ride.waitStartedAt?.let { runCatching { java.time.Instant.parse(it).toEpochMilli() }.getOrNull() }
+    }
+    LaunchedEffect(running, startedMs) {
+        while (running && startedMs != null) {
+            tick = System.currentTimeMillis()
+            delay(1_000)
+        }
+    }
+    val liveElapsed = if (running && startedMs != null) {
+        ((tick - startedMs) / 1000L).coerceAtLeast(0L).toInt()
+    } else {
+        0
+    }
+    val totalSeconds = (ride.waitSeconds + liveElapsed).coerceIn(0, 86_400)
+    val ratePerMinute = ride.waitRatePerMinute ?: 0.30
+    val liveFeeCents = kotlin.math.round((totalSeconds / 60.0) * ratePerMinute * 100.0).toInt().coerceIn(0, 100_000)
+
+    fun runAction(action: String, seconds: Int? = null) {
+        busy = true
+        error = null
+        message = null
+        scope.launch {
+            try {
+                val state = graph.api.updateWaitTimer(ride.id, action, seconds)
+                onUpdated(state)
+                message = when (action) {
+                    "start" -> "Wait timer started."
+                    "stop" -> "Wait timer paused."
+                    else -> "Wait time updated."
+                }
+            } catch (cause: Exception) {
+                error = cause.message ?: "Wait timer could not be updated."
+            } finally {
+                busy = false
+            }
+        }
+    }
+
+    SolidPanel {
+        Text("Stop wait timer", style = MaterialTheme.typography.titleLarge)
+        Text(
+            "${formatWaitClock(totalSeconds)} · ${formatMoneyCents(liveFeeCents.toLong(), ride.currency)} (${formatMoneyCents(kotlin.math.round(ratePerMinute * 100.0).toLong(), ride.currency)}/min)",
+            style = MaterialTheme.typography.headlineSmall,
+        )
+        Text(
+            "Tracks waiting time at a stop. Upfront card capture covers the quoted fare only; recorded wait adjustments are tracked on this ride and are not silently charged off-session.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium) }
+        message?.let { Text(it, color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodyMedium) }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (ride.status in setOf("arrived", "in_progress")) {
+                Button(
+                    onClick = { runAction(if (running) "stop" else "start") },
+                    enabled = !busy,
+                    modifier = Modifier.weight(1f).height(48.dp),
+                ) { Text(if (running) "Pause timer" else "Start wait timer") }
+            }
+            OutlinedButton(
+                onClick = {
+                    adjustSeconds = totalSeconds
+                    showAdjust = true
+                },
+                enabled = !busy,
+                modifier = Modifier.weight(1f).height(48.dp),
+            ) { Text("Adjust time") }
+        }
+    }
+
+    if (showAdjust) {
+        val previewFeeCents = kotlin.math.round((adjustSeconds / 60.0) * ratePerMinute * 100.0).toInt().coerceIn(0, 100_000)
+        AlertDialog(
+            onDismissRequest = { if (!busy) showAdjust = false },
+            title = { Text("Adjust stop wait time") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text(
+                        "${formatWaitClock(adjustSeconds)} · ${formatMoneyCents(previewFeeCents.toLong(), ride.currency)}",
+                        style = MaterialTheme.typography.headlineSmall,
+                    )
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(onClick = { adjustSeconds = (adjustSeconds - 60).coerceAtLeast(0) }, modifier = Modifier.weight(1f)) { Text("-1 min") }
+                        OutlinedButton(onClick = { adjustSeconds = (adjustSeconds + 60).coerceAtMost(86_400) }, modifier = Modifier.weight(1f)) { Text("+1 min") }
+                    }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(onClick = { adjustSeconds = (adjustSeconds - 15).coerceAtLeast(0) }, modifier = Modifier.weight(1f)) { Text("-15 sec") }
+                        OutlinedButton(onClick = { adjustSeconds = (adjustSeconds + 15).coerceAtMost(86_400) }, modifier = Modifier.weight(1f)) { Text("+15 sec") }
+                    }
+                    TextButton(onClick = { adjustSeconds = 0 }) { Text("Reset to 0:00") }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showAdjust = false
+                        runAction("adjust", adjustSeconds)
+                    },
+                    enabled = !busy,
+                ) { Text("Save") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showAdjust = false }, enabled = !busy) { Text("Cancel") }
+            },
+        )
+    }
+}
+
+@Composable
+private fun PassengerWaitSummaryPanel(ride: Booking) {
+    val rate = ride.waitRatePerMinute ?: 0.30
+    SolidPanel {
+        Text("Stop wait time", style = MaterialTheme.typography.titleMedium)
+        Text(
+            "${formatWaitClock(ride.waitSeconds)} · ${formatMoneyCents(ride.waitFeeCents.toLong(), ride.currency)} (${formatMoneyCents(kotlin.math.round(rate * 100.0).toLong(), ride.currency)}/min)",
+            style = MaterialTheme.typography.titleLarge,
+        )
+        Text(
+            if (!ride.waitStartedAt.isNullOrBlank()) "Your driver’s stop wait timer is currently running."
+            else "Recorded stop wait time for this ride. Upfront card capture covers the quoted fare only.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
+private fun formatWaitClock(totalSeconds: Int): String {
+    val safe = totalSeconds.coerceAtLeast(0)
+    val mins = safe / 60
+    val secs = safe % 60
+    return "%d:%02d".format(mins, secs)
 }
 
 @Composable
@@ -1376,7 +1542,7 @@ internal fun AccountScreen(
         mutableStateOf(initialSection?.name)
     }
     val section = SettingsSection.entries.firstOrNull { it.name == selectedName }
-        ?.takeIf { it != SettingsSection.OWNER || profile.pricingAdmin }
+        ?.takeIf { (it != SettingsSection.OWNER && it != SettingsSection.FARES) || profile.pricingAdmin }
     var ownerSupportOpen by rememberSaveable(profile.id) { mutableStateOf(false) }
     BackHandler(enabled = section != null) {
         if (ownerSupportOpen) ownerSupportOpen = false else selectedName = null
@@ -1397,7 +1563,7 @@ internal fun AccountScreen(
                 null -> {
                     SettingsSectionHeading("Settings", "Make Steadlane work the way you want.")
                     SettingsSection.entries
-                        .filter { it != SettingsSection.OWNER || profile.pricingAdmin }
+                        .filter { (it != SettingsSection.OWNER && it != SettingsSection.FARES) || profile.pricingAdmin }
                         .forEach { option -> SettingsTile(option) { selectedName = option.name } }
                 }
                 SettingsSection.APPEARANCE -> AppearanceSettingsPanel()
@@ -1420,8 +1586,10 @@ internal fun AccountScreen(
                     if (profile.role == "driver") SolidPanel { DriverDirectoryEditor(graph) }
                     SolidPanel { DriverAccessApplicationPanel(graph, onRefresh, canRequest = profile.role == "passenger") }
                 }
-                SettingsSection.OWNER -> {
+                SettingsSection.FARES -> {
                     SolidPanel { OwnerRatesEditor(graph) }
+                }
+                SettingsSection.OWNER -> {
                     SolidPanel { OwnerDriverAccessApplications(graph) }
                     SolidPanel { OwnerAccountRoleManager(graph, profile.id, onRefresh) }
                     SolidPanel { OwnerTipReconciliationPanel(graph) }

@@ -55,6 +55,7 @@ test("custom rates are supported without changing the defaults", () => {
     minimumFare: 5,
     bookingFee: 1,
     stopFeePerStop: 2,
+    stopWaitPerMinute: 0.3,
   });
 });
 

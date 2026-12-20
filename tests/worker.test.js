@@ -440,6 +440,7 @@ test("GET /api/rates reports the known schedule and includes the approved stop p
       minimumFare: 5,
       bookingFee: 1,
       stopFeePerStop: 2,
+      stopWaitPerMinute: 0.3,
     },
   });
   const pricedStopResponse = await worker.fetch(
@@ -566,10 +567,10 @@ test("pricing admin comes from the database and rate changes version future quot
   }), makeEnv());
   assert.deepEqual(await updateResponse.json(), {
     currency: "USD", provisional: true,
-    rates: { baseFare: 3, perMile: 2, perMinute: 0.4, minimumFare: 9, bookingFee: 1.25, stopFeePerStop: 2.5 },
+    rates: { baseFare: 3, perMile: 2, perMinute: 0.4, minimumFare: 9, bookingFee: 1.25, stopFeePerStop: 2.5, stopWaitPerMinute: 0.3 },
   });
   const publicResponse = await worker.fetch(apiRequest("/api/rates"), makeEnv());
-  assert.deepEqual((await publicResponse.json()).rates, rates);
+  assert.deepEqual((await publicResponse.json()).rates, { ...rates, stopWaitPerMinute: 0.3 });
   assert.equal(calls.filter(({ path }) => path === "/rest/v1/rpc/update_pricing_schedule").length, 1);
 });
 
@@ -622,11 +623,11 @@ test("pricing validation accepts real cents and rejects fractional cents", async
     body: { rates },
   }), makeEnv());
   assert.equal(updateResponse.status, 200);
-  assert.deepEqual((await updateResponse.json()).rates, rates);
+  assert.deepEqual((await updateResponse.json()).rates, { ...rates, stopWaitPerMinute: 0.3 });
 
   const publicResponse = await worker.fetch(apiRequest("/api/rates"), makeEnv());
   assert.equal(publicResponse.status, 200);
-  assert.deepEqual((await publicResponse.json()).rates, rates);
+  assert.deepEqual((await publicResponse.json()).rates, { ...rates, stopWaitPerMinute: 0.3 });
 
   const fractionalUpdateResponse = await worker.fetch(apiRequest("/api/admin/rates", {
     method: "PATCH",
@@ -5264,4 +5265,45 @@ test("PWA service worker and app include opt-in driver-status notifications", as
   assert.match(app, /if \(\$\("#passenger-history-panel"\)\.hidden && !areRideAlertsEnabled\(\)\) return;/);
   assert.match(app, /Your driver is on the way/);
   assert.match(app, /Your driver has arrived/);
+});
+
+test("driver wait timer endpoint validates action and seconds and calls RPC", async (t) => {
+  const bookingId = "22222222-2222-4222-8222-222222222222";
+  const calls = [];
+  installFetchMock(t, async (input, init = {}) => {
+    const url = new URL(input);
+    calls.push({ path: url.pathname, body: init.body ? JSON.parse(init.body) : null });
+    if (url.pathname === "/auth/v1/user") return jsonResponse({ id: "11111111-1111-4111-8111-111111111111", email: "driver@example.com" });
+    if (url.pathname === "/rest/v1/rpc/update_booking_wait_timer") {
+      return jsonResponse({
+        bookingId,
+        waitStartedAt: null,
+        waitSeconds: 180,
+        waitRatePerMinute: 0.3,
+        waitFeeCents: 90,
+      });
+    }
+    assert.fail(`Unexpected fetch: ${url.href}`);
+  });
+  const env = makeEnv({ RIDE_LIFECYCLE_ENABLED: "true" });
+  const bad = await worker.fetch(apiRequest(`/api/bookings/${bookingId}/wait-timer`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${USER_TOKEN}` },
+    body: { action: "adjust", seconds: -5 },
+  }), env);
+  assert.equal(bad.status, 400);
+
+  const ok = await worker.fetch(apiRequest(`/api/bookings/${bookingId}/wait-timer`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${USER_TOKEN}` },
+    body: { action: "adjust", seconds: 180 },
+  }), env);
+  assert.equal(ok.status, 200);
+  const payload = await ok.json();
+  assert.equal(payload.waitTimer.waitFeeCents, 90);
+  assert.deepEqual(calls.find((c) => c.path === "/rest/v1/rpc/update_booking_wait_timer").body, {
+    p_booking_id: bookingId,
+    p_action: "adjust",
+    p_seconds: 180,
+  });
 });

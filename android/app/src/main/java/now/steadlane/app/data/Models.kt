@@ -96,6 +96,18 @@ data class Booking(
     val durationMinutes: Double? = null,
     val hasRated: Boolean = false,
     val myRatingStars: Int? = null,
+    val waitStartedAt: String? = null,
+    val waitSeconds: Int = 0,
+    val waitRatePerMinute: Double? = null,
+    val waitFeeCents: Int = 0,
+)
+
+data class WaitTimerState(
+    val bookingId: String,
+    val waitStartedAt: String?,
+    val waitSeconds: Int,
+    val waitRatePerMinute: Double,
+    val waitFeeCents: Int,
 )
 
 data class DriverVehicle(
@@ -302,6 +314,7 @@ data class RateSchedule(
     val minimumFare: Double,
     val bookingFee: Double,
     val stopFeePerStop: Double?,
+    val stopWaitPerMinute: Double = 0.30,
 )
 
 data class AvailabilityWindow(

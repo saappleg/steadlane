@@ -109,6 +109,10 @@ const BOOKING_COLUMNS = [
   "created_at",
   "route_geometry",
   "stops",
+  "wait_started_at",
+  "wait_seconds",
+  "wait_rate_per_minute",
+  "wait_fee_cents",
 ].join(",");
 
 class HttpError extends Error {
@@ -423,11 +427,13 @@ function isWholeCentAmount(value) {
 }
 
 function validatePricingRates(rates) {
-  const keys = ["baseFare", "perMile", "perMinute", "minimumFare", "bookingFee", "stopFeePerStop"];
-  if (!isPlainObject(rates) || Object.keys(rates).length !== keys.length || keys.some((key) => !Object.hasOwn(rates, key))) {
+  const requiredKeys = ["baseFare", "perMile", "perMinute", "minimumFare", "bookingFee", "stopFeePerStop"];
+  const hasWait = isPlainObject(rates) && Object.hasOwn(rates, "stopWaitPerMinute");
+  const expectedLength = requiredKeys.length + (hasWait ? 1 : 0);
+  if (!isPlainObject(rates) || Object.keys(rates).length !== expectedLength || requiredKeys.some((key) => !Object.hasOwn(rates, key))) {
     fail(502, "pricing_invalid_response", "The pricing service returned an invalid schedule.");
   }
-  for (const key of keys.slice(0, 5)) {
+  for (const key of requiredKeys.slice(0, 5)) {
     const value = rates[key];
     if (!Number.isFinite(value) || value < 0 || value > 5_000 || !isWholeCentAmount(value)) {
       fail(502, "pricing_invalid_response", "The pricing service returned an invalid schedule.");
@@ -439,7 +445,13 @@ function validatePricingRates(rates) {
   )) {
     fail(502, "pricing_invalid_response", "The pricing service returned an invalid schedule.");
   }
-  return { ...rates };
+  if (hasWait && (
+    !Number.isFinite(rates.stopWaitPerMinute) || rates.stopWaitPerMinute < 0 || rates.stopWaitPerMinute > 5_000 ||
+    !isWholeCentAmount(rates.stopWaitPerMinute)
+  )) {
+    fail(502, "pricing_invalid_response", "The pricing service returned an invalid schedule.");
+  }
+  return { ...rates, stopWaitPerMinute: hasWait ? rates.stopWaitPerMinute : DEFAULT_RATES.stopWaitPerMinute };
 }
 
 function samplePricingSchedule(env) {
@@ -512,6 +524,7 @@ function ratePayload(schedule) {
       minimumFare: rates.minimumFare,
       bookingFee: rates.bookingFee,
       stopFeePerStop: rates.stopFeePerStop,
+      stopWaitPerMinute: Number.isFinite(rates.stopWaitPerMinute) ? rates.stopWaitPerMinute : DEFAULT_RATES.stopWaitPerMinute,
     },
   };
 }
@@ -1311,11 +1324,13 @@ function formatProfile(user, profile, pricingAdmin = false) {
 }
 
 function validateRateUpdate(rates) {
-  const keys = ["baseFare", "perMile", "perMinute", "minimumFare", "bookingFee", "stopFeePerStop"];
-  if (!isPlainObject(rates) || Object.keys(rates).length !== keys.length || keys.some((key) => !Object.hasOwn(rates, key))) {
-    fail(400, "invalid_rates", "Enter all six fare values using whole cents.");
+  const requiredKeys = ["baseFare", "perMile", "perMinute", "minimumFare", "bookingFee", "stopFeePerStop"];
+  const hasWait = isPlainObject(rates) && Object.hasOwn(rates, "stopWaitPerMinute");
+  const expectedLength = requiredKeys.length + (hasWait ? 1 : 0);
+  if (!isPlainObject(rates) || Object.keys(rates).length !== expectedLength || requiredKeys.some((key) => !Object.hasOwn(rates, key))) {
+    fail(400, "invalid_rates", "Enter all fare values using whole cents.");
   }
-  for (const key of keys.slice(0, 5)) {
+  for (const key of requiredKeys.slice(0, 5)) {
     if (!Number.isFinite(rates[key]) || rates[key] < 0 || rates[key] > 5_000 || !isWholeCentAmount(rates[key])) {
       fail(400, "invalid_rates", "Fare values must be between $0 and $5,000 using whole cents.");
     }
@@ -1325,6 +1340,12 @@ function validateRateUpdate(rates) {
     !isWholeCentAmount(rates.stopFeePerStop)
   )) {
     fail(400, "invalid_rates", "The optional stop fee must be null or between $0.01 and $5,000 using whole cents.");
+  }
+  if (hasWait && (
+    !Number.isFinite(rates.stopWaitPerMinute) || rates.stopWaitPerMinute < 0 || rates.stopWaitPerMinute > 5_000 ||
+    !isWholeCentAmount(rates.stopWaitPerMinute)
+  )) {
+    fail(400, "invalid_rates", "Stop wait rate must be between $0 and $5,000 using whole cents.");
   }
   return { ...rates };
 }
@@ -4945,6 +4966,40 @@ async function handleApiRequest(request, env) {
       fail(400, "invalid_booking_id", "The ride request ID is invalid.");
     }
     return jsonResponse(await updateBookingLifecycle(request, env, user, bookingId));
+  }
+
+  const waitTimerMatch = /^\/api\/bookings\/([^/]+)\/wait-timer$/.exec(path);
+  if (waitTimerMatch && request.method === "POST") {
+    requireFeatureEnabled(env, "RIDE_LIFECYCLE_ENABLED", "ride_lifecycle_not_enabled", "Ride status updates are not available yet.");
+    const user = await requireUser(request, env);
+    let bookingId;
+    try {
+      bookingId = decodeURIComponent(waitTimerMatch[1]);
+    } catch {
+      fail(400, "invalid_booking_id", "The ride request ID is invalid.");
+    }
+    if (!validUuid(bookingId)) fail(400, "invalid_booking_id", "The ride request ID is invalid.");
+    const body = await readJson(request);
+    const action = body?.action;
+    if (!["start", "stop", "adjust"].includes(action)) {
+      fail(400, "invalid_wait_timer_action", "Choose start, stop, or adjust for the wait timer.");
+    }
+    let seconds = null;
+    if (action === "adjust") {
+      if (!Number.isInteger(body.seconds) || body.seconds < 0 || body.seconds > 86_400) {
+        fail(400, "invalid_wait_seconds", "Wait time must be a whole number of seconds between 0 and 86,400.");
+      }
+      seconds = body.seconds;
+    }
+    const result = await supabaseRequest(env, "/rest/v1/rpc/update_booking_wait_timer", {
+      method: "POST",
+      accessToken: user.token,
+      body: { p_booking_id: bookingId, p_action: action, p_seconds: seconds },
+    });
+    if (!isPlainObject(result) || !validUuid(result.bookingId)) {
+      fail(502, "wait_timer_invalid_response", "The wait timer service returned an invalid response.");
+    }
+    return jsonResponse({ waitTimer: result });
   }
 
   const locationMatch = /^\/api\/bookings\/([^/]+)\/location$/.exec(path);

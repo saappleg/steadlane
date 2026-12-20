@@ -1668,6 +1668,7 @@ internal fun OwnerRatesEditor(graph: AppGraph) {
     var minimumFare by remember { mutableStateOf("") }
     var bookingFee by remember { mutableStateOf("") }
     var stopFee by remember { mutableStateOf("") }
+    var stopWaitPerMinute by remember { mutableStateOf("") }
     var loading by remember { mutableStateOf(true) }
     var saving by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -1683,6 +1684,7 @@ internal fun OwnerRatesEditor(graph: AppGraph) {
         minimumFare = schedule.minimumFare.toString()
         bookingFee = schedule.bookingFee.toString()
         stopFee = schedule.stopFeePerStop?.toString().orEmpty()
+        stopWaitPerMinute = schedule.stopWaitPerMinute.toString()
     }
 
     fun load() {
@@ -1722,24 +1724,27 @@ internal fun OwnerRatesEditor(graph: AppGraph) {
             }
             RateField("Base fare", baseFare, !saving) { baseFare = it; message = null; error = null }
             RateField("Per mile", perMile, !saving) { perMile = it; message = null; error = null }
-            RateField("Per minute", perMinute, !saving) { perMinute = it; message = null; error = null }
+            RateField("Per minute driving", perMinute, !saving) { perMinute = it; message = null; error = null }
+            RateField("Per minute waiting at a stop", stopWaitPerMinute, !saving) { stopWaitPerMinute = it; message = null; error = null }
             RateField("Minimum fare", minimumFare, !saving) { minimumFare = it; message = null; error = null }
             RateField("Booking fee", bookingFee, !saving) { bookingFee = it; message = null; error = null }
             RateField("Stop fee per stop (blank means unset)", stopFee, !saving) { stopFee = it; message = null; error = null }
-            Text("Amounts are in ${current.currency}.", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text("Amounts are in ${current.currency}. Stop-wait rate applies to the driver wait timer during rides.", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             message?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary) }
             val parsedBase = number(baseFare)
             val parsedMile = number(perMile)
             val parsedMinute = number(perMinute)
+            val parsedStopWait = number(stopWaitPerMinute)
             val parsedMinimum = number(minimumFare)
             val parsedBookingFee = number(bookingFee)
             val parsedStopFee = if (stopFee.isBlank()) null else number(stopFee)
             val ratesChanged = baseFare != current.baseFare.toString() || perMile != current.perMile.toString() ||
-                perMinute != current.perMinute.toString() || minimumFare != current.minimumFare.toString() ||
-                bookingFee != current.bookingFee.toString() || stopFee != current.stopFeePerStop?.toString().orEmpty()
+                perMinute != current.perMinute.toString() || stopWaitPerMinute != current.stopWaitPerMinute.toString() ||
+                minimumFare != current.minimumFare.toString() || bookingFee != current.bookingFee.toString() ||
+                stopFee != current.stopFeePerStop?.toString().orEmpty()
             Button(
                 onClick = {
-                    if (parsedBase == null || parsedMile == null || parsedMinute == null || parsedMinimum == null || parsedBookingFee == null || (stopFee.isNotBlank() && parsedStopFee == null)) {
+                    if (parsedBase == null || parsedMile == null || parsedMinute == null || parsedStopWait == null || parsedMinimum == null || parsedBookingFee == null || (stopFee.isNotBlank() && parsedStopFee == null)) {
                         error = "Enter finite, non-negative amounts. Leave the stop fee blank only when stop pricing is unset."
                     } else {
                         error = null
@@ -1753,6 +1758,7 @@ internal fun OwnerRatesEditor(graph: AppGraph) {
                             minimumFare = parsedMinimum,
                             bookingFee = parsedBookingFee,
                             stopFeePerStop = parsedStopFee,
+                            stopWaitPerMinute = parsedStopWait,
                         )
                     }
                 },
