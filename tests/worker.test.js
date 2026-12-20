@@ -5272,6 +5272,21 @@ test("PWA service worker and app include opt-in driver-status notifications", as
   assert.doesNotMatch(app, /resetOwnerSupportState/);
 });
 
+test("Supabase Auth 403 bad_jwt maps to 401 sign_in_required instead of 502", async (t) => {
+  installFetchMock(t, async (input) => {
+    const url = new URL(input);
+    if (url.pathname === "/auth/v1/user") {
+      return jsonResponse({ code: 403, error_code: "bad_jwt", msg: "invalid JWT" }, 403);
+    }
+    assert.fail(`Unexpected fetch: ${url.href}`);
+  });
+  const response = await worker.fetch(apiRequest("/api/me", {
+    headers: { authorization: `Bearer ${USER_TOKEN}` },
+  }), makeEnv());
+  assert.equal(response.status, 401);
+  assert.equal((await response.json()).error.code, "sign_in_required");
+});
+
 test("driver wait timer endpoint validates action and seconds and calls RPC", async (t) => {
   const bookingId = "22222222-2222-4222-8222-222222222222";
   const calls = [];

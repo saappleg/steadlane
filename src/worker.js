@@ -619,7 +619,7 @@ async function readUpstreamJson(response, serviceName) {
     // The upstream may return a non-JSON failure page. It is never relayed.
   }
   if (!response.ok) {
-    if (serviceName === "auth" && response.status === 401) {
+    if (serviceName === "auth" && (response.status === 401 || response.status === 403)) {
       fail(401, "sign_in_required", "Sign in again to continue.");
     }
     if (serviceName === "database" && response.status === 401) {
