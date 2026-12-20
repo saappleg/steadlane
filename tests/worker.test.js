@@ -5248,3 +5248,20 @@ test("solo web launch needs matching keys, approval, lifecycle and a ready datab
     assert.equal((await config(change)).bookingRequestsEnabled,false);
   }
 });
+
+test("PWA service worker and app include opt-in driver-status notifications", async () => {
+  const sw = await readFile(new URL("../service-worker.js", import.meta.url), "utf8");
+  const html = await readFile(new URL("../index.html", import.meta.url), "utf8");
+  const app = await readFile(new URL("../src/app.js", import.meta.url), "utf8");
+  assert.match(sw, /steadlane-shell-v19/);
+  assert.match(sw, /\/src\/app\.js\?v=19/);
+  assert.match(html, /src="\.\/src\/app\.js\?v=19"/);
+  assert.match(sw, /addEventListener\("push"/);
+  assert.match(sw, /addEventListener\("notificationclick"/);
+  assert.match(sw, /target\.origin === self\.location\.origin/);
+  assert.match(html, /id="ride-tracking-alerts"/);
+  assert.match(app, /maybeNotifyRideStatus/);
+  assert.match(app, /if \(\$\("#passenger-history-panel"\)\.hidden && !areRideAlertsEnabled\(\)\) return;/);
+  assert.match(app, /Your driver is on the way/);
+  assert.match(app, /Your driver has arrived/);
+});

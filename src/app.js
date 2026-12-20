@@ -166,6 +166,8 @@ let isSubmittingSupport = false;
 let driverLocationSession = null;
 let supportRequestSequence = 0;
 const cachedTrackingByBooking = new Map();
+const RIDE_ALERTS_STORAGE_KEY = "steadlane.rideAlerts";
+const rideAlertStatusByBooking = new Map();
 const cachedSupportBySelection = new Map();
 let cachedDriverEarnings = null;
 let preferredDriverId = null;
@@ -581,6 +583,7 @@ function clearPassengerSessionState() {
   historyBookings.clear();
   checkoutConfirmationPending.clear();
   cachedTrackingByBooking.clear();
+  rideAlertStatusByBooking.clear();
   cachedSupportBySelection.clear();
   cachedDriverEarnings = null;
   preferredDriverId = null;
@@ -2800,6 +2803,121 @@ function syncActiveRideSelection(bookings) {
   }
 }
 
+function rideAlertsSupported() {
+  return typeof window !== "undefined" && "Notification" in window;
+}
+
+function areRideAlertsEnabled() {
+  if (!rideAlertsSupported() || Notification.permission !== "granted") return false;
+  try {
+    return localStorage.getItem(RIDE_ALERTS_STORAGE_KEY) === "on";
+  } catch {
+    return false;
+  }
+}
+
+function setRideAlertsPreference(enabled) {
+  try {
+    if (enabled) {
+      localStorage.setItem(RIDE_ALERTS_STORAGE_KEY, "on");
+    } else {
+      localStorage.removeItem(RIDE_ALERTS_STORAGE_KEY);
+    }
+  } catch {
+    // Ignore storage errors in restricted browsing modes.
+  }
+}
+
+function syncRideAlertsControl() {
+  const button = $("#ride-tracking-alerts");
+  const statusEl = $("#ride-tracking-alerts-status");
+  if (!button || !statusEl) return;
+  const show = driverTrackingEnabled && rideAlertsSupported();
+  button.hidden = !show;
+  if (!show) {
+    statusEl.hidden = true;
+    return;
+  }
+  const enabled = areRideAlertsEnabled();
+  button.setAttribute("aria-pressed", String(enabled));
+  if (Notification.permission === "denied") {
+    button.textContent = "Ride alerts blocked";
+    button.disabled = true;
+    statusEl.textContent = "Allow notifications in your browser settings to get on-the-way and arrival alerts.";
+    statusEl.hidden = false;
+  } else if (enabled) {
+    button.textContent = "Ride alerts on";
+    button.disabled = false;
+    statusEl.textContent = "You’ll be notified when your driver is on the way and when they arrive.";
+    statusEl.hidden = false;
+  } else {
+    button.textContent = "Turn on ride alerts";
+    button.disabled = false;
+    statusEl.hidden = true;
+  }
+}
+
+async function toggleRideAlerts() {
+  if (!rideAlertsSupported()) return;
+  if (areRideAlertsEnabled()) {
+    setRideAlertsPreference(false);
+    syncRideAlertsControl();
+    return;
+  }
+  if (Notification.permission === "denied") {
+    syncRideAlertsControl();
+    return;
+  }
+  const permission = Notification.permission === "granted"
+    ? "granted"
+    : await Notification.requestPermission();
+  setRideAlertsPreference(permission === "granted");
+  syncRideAlertsControl();
+}
+
+function maybeNotifyRideStatus(bookingId, tracking) {
+  const status = String(tracking?.status || "").toLowerCase();
+  if (!bookingId || !["driver_en_route", "arrived"].includes(status)) return;
+  const previous = rideAlertStatusByBooking.get(bookingId);
+  rideAlertStatusByBooking.set(bookingId, status);
+  if (previous === status || !areRideAlertsEnabled()) return;
+
+  const title = status === "arrived" ? "Your driver has arrived" : "Your driver is on the way";
+  const etaMinutes = Number.isFinite(tracking?.etaSeconds) && tracking.etaSeconds > 0
+    ? Math.ceil(tracking.etaSeconds / 60)
+    : null;
+  const body = status === "arrived"
+    ? "Meet your driver at the pickup point."
+    : etaMinutes
+      ? `About ${etaMinutes} min to pickup.`
+      : "Open Steadlane for the live map.";
+  const options = {
+    body,
+    tag: `steadlane-ride-${bookingId}`,
+    renotify: true,
+    icon: "/assets/steadlane-icon.svg",
+    badge: "/assets/steadlane-icon.svg",
+    data: { url: "/#ride-tracking-section" },
+  };
+  if ("serviceWorker" in navigator) {
+    navigator.serviceWorker.ready
+      .then((registration) => registration.showNotification(title, options))
+      .catch(() => {
+        try {
+          new Notification(title, { body, tag: options.tag, icon: options.icon });
+        } catch {
+          // Ignore notification errors.
+        }
+      });
+    return;
+  }
+  try {
+    new Notification(title, { body, tag: options.tag, icon: options.icon });
+  } catch {
+    // Ignore notification errors.
+  }
+}
+
 async function loadSelectedRideTracking({ quiet = false } = {}) {
   const bookingId = selectedTrackingBookingId;
   const booking = historyBookings.get(bookingId);
@@ -2824,6 +2942,7 @@ async function loadSelectedRideTracking({ quiet = false } = {}) {
     cachedTrackingByBooking.set(bookingId, { tracking, fetchedAt: Date.now() });
     setTrackingState("");
     renderRideTracking(tracking, booking);
+    maybeNotifyRideStatus(bookingId, tracking);
   } catch (error) {
     if (sequence !== trackingRequestSequence || selectedTrackingBookingId !== bookingId) return;
     const cached = cachedTrackingByBooking.get(bookingId);
@@ -6325,6 +6444,7 @@ function updateNetworkState() {
     button.disabled = !navigator.onLine || !driverTrackingEnabled;
   }
   $("#ride-tracking-refresh").disabled = !navigator.onLine || !driverTrackingEnabled || !selectedTrackingBookingId || Boolean(trackingBookingInFlight);
+  syncRideAlertsControl();
   $("#driver-earnings-refresh").disabled = !navigator.onLine || !driverEarningsEnabled || isLoadingDriverEarnings;
   $("#driver-feedback-refresh").disabled = !navigator.onLine || !driverFeedbackEnabled || isLoadingDriverFeedback;
   $("#driver-feedback-load-more").disabled = !navigator.onLine || isLoadingDriverFeedback || !driverFeedbackCursor;
@@ -6690,6 +6810,7 @@ $("#ride-tracking-booking").addEventListener("change", () => {
   if (selectedTrackingBookingId) void loadSelectedRideTracking();
 });
 $("#ride-tracking-refresh").addEventListener("click", () => void loadSelectedRideTracking());
+$("#ride-tracking-alerts")?.addEventListener("click", () => void toggleRideAlerts());
 $("#driver-earnings-refresh").addEventListener("click", () => void loadDriverEarnings());
 $("#driver-feedback-refresh").addEventListener("click", () => void loadDriverFeedback());
 $("#driver-feedback-load-more").addEventListener("click", () => void loadDriverFeedback({ append: true }));
@@ -6914,7 +7035,8 @@ window.setInterval(() => {
 }, 30_000);
 
 window.setInterval(() => {
-  if (!navigator.onLine || passengerView.hidden || $("#passenger-history-panel").hidden || !driverTrackingEnabled) return;
+  if (!navigator.onLine || passengerView.hidden || !driverTrackingEnabled || !selectedTrackingBookingId) return;
+  if ($("#passenger-history-panel").hidden && !areRideAlertsEnabled()) return;
   void loadSelectedRideTracking({ quiet: true });
 }, 15_000);
 

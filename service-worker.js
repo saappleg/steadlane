@@ -1,11 +1,11 @@
-const CACHE_NAME = "steadlane-shell-v18";
+const CACHE_NAME = "steadlane-shell-v19";
 const APP_SHELL = [
   "/",
   "/index.html",
   "/privacy",
   "/terms",
   "/src/styles.css?v=18",
-  "/src/app.js?v=18",
+  "/src/app.js?v=19",
   "/src/auth.js",
   "/src/booking-api.js?v=15",
   "/src/map.js",
@@ -71,4 +71,63 @@ self.addEventListener("fetch", (event) => {
       return response;
     }),
   );
+});
+
+function safeNotificationUrl(rawUrl) {
+  try {
+    const target = new URL(typeof rawUrl === "string" && rawUrl ? rawUrl : "/#ride-tracking-section", self.location.origin);
+    return target.origin === self.location.origin ? target.href : new URL("/#ride-tracking-section", self.location.origin).href;
+  } catch {
+    return new URL("/#ride-tracking-section", self.location.origin).href;
+  }
+}
+
+self.addEventListener("push", (event) => {
+  let payload = {};
+  if (event.data) {
+    try {
+      payload = event.data.json() || {};
+    } catch {
+      payload = { body: event.data.text() };
+    }
+  }
+  const title = typeof payload.title === "string" && payload.title.trim()
+    ? payload.title.trim()
+    : "Steadlane ride update";
+  const body = typeof payload.body === "string" && payload.body.trim()
+    ? payload.body.trim()
+    : "Open Steadlane to check your ride status.";
+  const tag = typeof payload.tag === "string" && payload.tag.trim()
+    ? payload.tag.trim()
+    : "steadlane-ride-status";
+  event.waitUntil(
+    self.registration.showNotification(title, {
+      body,
+      tag,
+      renotify: true,
+      icon: "/assets/steadlane-icon.svg",
+      badge: "/assets/steadlane-icon.svg",
+      data: { url: safeNotificationUrl(payload.url) },
+    }),
+  );
+});
+
+self.addEventListener("notificationclick", (event) => {
+  event.notification.close();
+  const targetUrl = safeNotificationUrl(event.notification.data?.url);
+  event.waitUntil((async () => {
+    const windowClients = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
+    for (const client of windowClients) {
+      if (new URL(client.url).origin === self.location.origin && "focus" in client) {
+        await client.focus();
+        if ("navigate" in client && targetUrl !== client.url) {
+          await client.navigate(targetUrl).catch(() => {});
+        }
+        return;
+      }
+    }
+    if (self.clients.openWindow) {
+      await self.clients.openWindow(targetUrl);
+    }
+  })());
 });

@@ -29,7 +29,7 @@
     <link rel="icon" type="image/svg+xml" href="./assets/steadlane-icon.svg">
     <link rel="apple-touch-icon" href="./assets/steadlane-icon.svg">
     <link rel="stylesheet" href="./src/styles.css?v=18">
-    <script type="module" src="./src/app.js?v=18"></script>
+    <script type="module" src="./src/app.js?v=19"></script>
   </head>
   <body>
     <a class="skip-link" href="#main-content">Skip to main content</a>
@@ -741,6 +741,14 @@
                   data-api-operation="get-tracking"
                   aria-controls="ride-tracking-content ride-activity-list"
                 >Refresh status</button>
+                <button
+                  id="ride-tracking-alerts"
+                  class="button button--quiet"
+                  type="button"
+                  aria-pressed="false"
+                  hidden
+                >Turn on ride alerts</button>
+                <span id="ride-tracking-alerts-status" class="field-hint" role="status" aria-live="polite" hidden></span>
               </div>
               <p id="ride-tracking-loading" class="state-message state-message--loading" role="status" hidden>Loading ride status…</p>
               <p id="ride-tracking-empty" class="state-message" hidden>There’s no active ride to track. Status appears here when a driver accepts a request.</p>
