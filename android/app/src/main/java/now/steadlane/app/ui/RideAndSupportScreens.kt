@@ -204,8 +204,11 @@ internal fun RideDetailScreen(
     }
 
     val passengerCanTrack = !driverMode && currentBooking?.isOwnRequest == true && currentBooking?.status?.let { it in activeRideStatuses } == true
-    LaunchedEffect(bookingId, currentBooking?.status, graph.config.driverTrackingEnabled, passengerCanTrack, lifecycleOwner) {
-        if (passengerCanTrack && graph.config.driverTrackingEnabled) {
+    val driverCanTrack = driverMode && profile.role == "driver" && currentBooking?.driverId == profile.id &&
+        currentBooking?.status?.let { it in setOf("driver_en_route", "arrived", "in_progress") } == true
+    val liveTrackActive = passengerCanTrack || driverCanTrack
+    LaunchedEffect(bookingId, currentBooking?.status, graph.config.driverTrackingEnabled, liveTrackActive, lifecycleOwner) {
+        if (liveTrackActive && graph.config.driverTrackingEnabled) {
             lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
                 while (isActive) {
                     try {
@@ -216,7 +219,7 @@ internal fun RideDetailScreen(
                     } catch (cause: Exception) {
                         trackingError = cause.message ?: "Live ride details are temporarily unavailable."
                     }
-                    delay(8_000)
+                    delay(if (booking?.status in setOf("driver_en_route", "arrived", "in_progress")) 5_000 else 10_000)
                 }
             }
         } else {
@@ -314,7 +317,7 @@ internal fun RideDetailScreen(
                     driverLocation = tracking?.location?.let { now.steadlane.app.data.MapLocation(it.latitude, it.longitude) },
                     mapDescription = "Map showing the ride route${if (tracking?.location != null) " and the driver's latest shared location" else ""}.",
                     heightDp = if (mapLedActiveRide) 400 else 360,
-                    overlay = if (passengerCanTrack && graph.config.driverTrackingEnabled) {
+                    overlay = if (liveTrackActive && graph.config.driverTrackingEnabled) {
                         {
                             tracking?.let { liveTracking ->
                                 FrostedOverlayPanel(
@@ -746,7 +749,7 @@ internal fun RideDetailScreen(
                     } else if (liveTracking == null && trackingError == null) {
                         LoadingMessage("Loading live ride updates…")
                     }
-                    if (ride.status != "in_progress") {
+                    if (ride.status in activeRideStatuses) {
                         notificationPermissionError?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium) }
                         if (Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
                             OutlinedButton(
@@ -764,9 +767,9 @@ internal fun RideDetailScreen(
                                     enableAlerts()
                                 },
                                 modifier = Modifier.fillMaxWidth().height(48.dp),
-                            ) { Text("Notify me at pickup") }
+                            ) { Text("Notify me with live updates") }
                         }
-                    Text("Get alerts when your driver leaves and arrives. Monitoring runs for up to two hours, including with the screen locked.", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("Get alerts when your driver leaves, arrives, starts the trip, and completes your ride—including with the screen locked.", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
             if (tracking?.activity?.isNotEmpty() == true) {
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {

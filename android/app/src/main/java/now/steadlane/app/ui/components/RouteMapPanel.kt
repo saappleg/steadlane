@@ -86,23 +86,28 @@ internal fun RouteMapPanel(
     val colorScheme = MaterialTheme.colorScheme
     val widthDp = with(displayDensity) { size.width.toDp().value.toDouble() }
     val heightDpValue = with(displayDensity) { size.height.toDp().value.toDouble() }
-    val plan = remember(geometry, stops, widthDp, heightDpValue) {
-        if (widthDp > 0 && heightDpValue > 0) makePlan(geometry, stops, widthDp, heightDpValue) else null
+    val plan = remember(geometry, stops, driverLocation?.latitude, driverLocation?.longitude, widthDp, heightDpValue) {
+        if (widthDp > 0 && heightDpValue > 0) makePlan(geometry, stops, driverLocation, widthDp, heightDpValue) else null
     }
-    var tiles by remember(plan) { mutableStateOf<Map<Pair<Int, Int>, androidx.compose.ui.graphics.ImageBitmap>>(emptyMap()) }
+    var tiles by remember { mutableStateOf<Map<Triple<Int, Int, Int>, androidx.compose.ui.graphics.ImageBitmap>>(emptyMap()) }
     var mapFailed by remember(plan) { mutableStateOf(false) }
     var loadedCount by remember(plan) { mutableStateOf(0) }
-    var mapLoading by remember(plan) { mutableStateOf(plan != null) }
+    var mapLoading by remember(plan) { mutableStateOf(false) }
 
     LaunchedEffect(plan) {
-        if (plan == null) return@LaunchedEffect
+        val currentPlan = plan ?: return@LaunchedEffect
+        val missing = currentPlan.tiles.filter { !tiles.containsKey(Triple(it.zoom, it.x, it.y)) }
+        if (missing.isEmpty()) {
+            loadedCount = currentPlan.tiles.size
+            mapFailed = false
+            mapLoading = false
+            return@LaunchedEffect
+        }
         mapFailed = false
-        loadedCount = 0
-        mapLoading = true
-        tiles = emptyMap()
-        val loaded = mutableMapOf<Pair<Int, Int>, androidx.compose.ui.graphics.ImageBitmap>()
+        mapLoading = tiles.isEmpty()
+        val updated = tiles.toMutableMap()
         coroutineScope {
-            val results = plan.tiles.map { tile ->
+            val results = missing.map { tile ->
                 async(Dispatchers.IO) {
                     runCatching {
                         val bytes = graph.api.loadMapTile(tile.zoom, tile.x, tile.y)
@@ -113,12 +118,13 @@ internal fun RouteMapPanel(
             }.awaitAll()
             results.forEach { result ->
                 result.getOrNull()?.let { (tile, image) ->
-                    loaded[tile.x to tile.y] = image
-                    loadedCount = loaded.size
+                    updated[Triple(tile.zoom, tile.x, tile.y)] = image
                 }
             }
-            tiles = loaded
-            mapFailed = loaded.isEmpty() || results.any { it.isFailure }
+            // Keep the cache bounded while retaining tiles across smooth live updates.
+            tiles = if (updated.size > 64) updated.entries.toList().takeLast(48).associate { it.toPair() } else updated
+            loadedCount = currentPlan.tiles.count { tiles.containsKey(Triple(it.zoom, it.x, it.y)) }
+            mapFailed = loadedCount == 0 || results.any { it.isFailure }
             mapLoading = false
         }
     }
@@ -139,7 +145,7 @@ internal fun RouteMapPanel(
             drawRect(colorScheme.surfaceVariant)
             val currentPlan = plan ?: return@Canvas
             currentPlan.tiles.forEach { tile ->
-                val image = tiles[tile.x to tile.y] ?: return@forEach
+                val image = tiles[Triple(tile.zoom, tile.x, tile.y)] ?: return@forEach
                 val left = (tile.leftDp * displayDensity.density).roundToInt()
                 val top = (tile.topDp * displayDensity.density).roundToInt()
                 val tilePx = (TILE_SIZE_DP * displayDensity.density).roundToInt()
@@ -356,6 +362,7 @@ private fun makePreviewRoute(geometry: RouteGeometry): List<ProjectedPoint>? {
 private fun makePlan(
     geometry: RouteGeometry,
     stops: List<RouteStop>,
+    driverLocation: MapLocation?,
     widthDp: Double,
     heightDp: Double,
 ): TilePlan? {
@@ -379,7 +386,13 @@ private fun makePlan(
             while (x - routeCenterX < -0.5) x += 1.0
             point.copy(x = x)
         }
-    val bounds = projectedRoute + projectedStops
+    val projectedDriver = driverLocation?.let { project(it.longitude, it.latitude) }?.let { point ->
+        var x = point.x
+        while (x - routeCenterX > 0.5) x -= 1.0
+        while (x - routeCenterX < -0.5) x += 1.0
+        point.copy(x = x)
+    }
+    val bounds = projectedRoute + projectedStops + listOfNotNull(projectedDriver)
     val minX = bounds.minOf(ProjectedPoint::x)
     val maxX = bounds.maxOf(ProjectedPoint::x)
     val minY = bounds.minOf(ProjectedPoint::y)

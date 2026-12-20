@@ -27,6 +27,7 @@ class SteadlaneApplication : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        now.steadlane.app.location.PassengerRideService.ensureChannels(this)
         initialize()
     }
 
