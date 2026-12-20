@@ -177,7 +177,7 @@ jobs:
             tag_args=(--verify-tag)
           fi
           version_name="${tag#v}"
-          release_summary="$(git log -1 --format=%s "$GITHUB_SHA")"
+          release_summary="$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA" --jq '.commit.message | split("\n")[0]')"
           release_apk="$RUNNER_TEMP/apks/steadlane-android-release.apk"
           debug_apk="$RUNNER_TEMP/apks/steadlane-android-debug.apk"
           test -s "$release_apk"
