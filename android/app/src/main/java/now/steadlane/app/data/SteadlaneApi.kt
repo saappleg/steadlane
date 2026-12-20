@@ -56,6 +56,7 @@ class SteadlaneApi internal constructor(
     private val http: HttpClient,
     private val supabase: SupabaseClient,
     private val supabaseUrl: String,
+    private val paymentConfig: WorkerConfig = WorkerConfig(),
 ) {
     suspend fun getProfile(): Profile {
         val profile = requiredObject(request("/api/me"), "profile")
@@ -1120,8 +1121,12 @@ class SteadlaneApi internal constructor(
         val clientSecret = item.stringOrNull("clientSecret")?.takeIf {
             it.length in 30..512 && it.startsWith("pi_") && "_secret_" in it
         } ?: throw IllegalStateException("Stripe did not return a valid payment request.")
-        val publishableKey = item.stringOrNull("publishableKey")?.takeIf { it.startsWith("pk_test_") && it.length <= 255 }
-            ?: throw IllegalStateException("Card payments are available only in the test environment.")
+        val test = item.booleanOrNull("testMode") ?: error("Missing payment environment.")
+        val publishableKey = item.stringOrNull("publishableKey") ?: error("Missing payment key.")
+        require(paymentConfig.stripePaymentsEnabled && test == paymentConfig.stripeTestMode &&
+            publishableKey == paymentConfig.stripePublishableKey && publishableKey.length in 28..255 &&
+            publishableKey.startsWith(if (test) "pk_test_" else "pk_live_") &&
+            clientSecret.startsWith(id + "_secret_") && (!expectedTip || test)) { "Payment configuration changed. Reopen Steadlane." }
         val amountCents = item.intOrNull("amountCents")?.takeIf { it in 1..100_000_000 }
             ?: throw IllegalStateException("Stripe returned an invalid payment amount.")
         if (expectedTip && amountCents !in 50..10_000) {
@@ -1129,13 +1134,10 @@ class SteadlaneApi internal constructor(
         }
         val currency = item.stringOrNull("currency")?.lowercase()?.takeIf { it == "usd" }
             ?: throw IllegalStateException("Stripe returned an unsupported payment currency.")
-        if (!item.boolean("testMode")) {
-            throw IllegalStateException("Live card payments are disabled in this app build.")
-        }
         val tipId = item.stringOrNull("tipId")?.takeIf(::isUuid)
         if (expectedTip && tipId == null) throw IllegalStateException("Stripe did not return a valid tip payment.")
         if (!expectedTip && tipId != null) throw IllegalStateException("Stripe returned an invalid ride payment.")
-        return PaymentIntentDetails(id, clientSecret, publishableKey, amountCents, currency, true, tipId)
+        return PaymentIntentDetails(id, clientSecret, publishableKey, amountCents, currency, test, tipId)
     }
 
     private fun supportConversation(item: JsonObject): SupportConversation? {

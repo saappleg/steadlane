@@ -41,7 +41,7 @@ internal fun StripePaymentSheet(
             currentResult.value(NativePaymentOutcome.Failed)
             return@LaunchedEffect
         }
-        if (!details.testMode || !details.publishableKey.startsWith("pk_test_")) {
+        if (!details.publishableKey.startsWith(if (details.testMode) "pk_test_" else "pk_live_")) {
             currentResult.value(NativePaymentOutcome.Failed)
             return@LaunchedEffect
         }

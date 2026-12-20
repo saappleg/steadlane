@@ -583,6 +583,7 @@ private fun SignedInShell(
                                                     Toast.LENGTH_LONG,
                                                 ).show()
                                             }
+                                            now.steadlane.app.location.PassengerRideService.stop(context)
                                             graph.supabase.auth.signOut()
                                         }
                                     },

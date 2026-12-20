@@ -1,0 +1,106 @@
+package now.steadlane.app.location
+
+import android.app.*
+import android.content.Context
+import android.content.Intent
+import android.os.SystemClock
+import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
+import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.MutableStateFlow
+import now.steadlane.app.MainActivity
+import now.steadlane.app.R
+import now.steadlane.app.SteadlaneApplication
+
+/** Passenger-initiated pickup monitoring. Never requests the passenger's location. */
+class PassengerRideService : Service() {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private var watching: Job? = null
+    private val manager by lazy { getSystemService(NotificationManager::class.java) }
+    override fun onBind(intent: Intent?) = null
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        val ride = intent?.getStringExtra("ride")
+        if (ride == null) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        manager.createNotificationChannel(NotificationChannel("pickup_watch", "Pickup monitoring", NotificationManager.IMPORTANCE_LOW))
+        manager.createNotificationChannel(NotificationChannel("pickup_alerts", "Driver on the way and arrival", NotificationManager.IMPORTANCE_HIGH))
+        startForeground(WATCH, notification("Checking your pickup", "Open Steadlane for the live map"))
+        watching?.cancel()
+        manager.cancel(ALERT)
+        active.value = ride
+        watching = scope.launch {
+            val start = SystemClock.elapsedRealtime()
+            var previous = ""
+            var failures = 0
+            val api = (application as SteadlaneApplication).graph?.api
+            while (isActive && api != null && SystemClock.elapsedRealtime() - start < 7_200_000L) {
+                try {
+                    val info = api.getTracking(ride)
+                    ensureActive()
+                    if (info.bookingId != ride || info.status !in setOf("assigned", "driver_en_route", "arrived")) break
+                    val title = when (info.status) {
+                        "driver_en_route" -> "Your driver is on the way"
+                        "arrived" -> "Your driver has arrived"
+                        else -> "Driver assigned"
+                    }
+                    val detail = when (info.status) {
+                        "arrived" -> "Meet your driver at the pickup point."
+                        "driver_en_route" -> info.etaSeconds?.takeIf { info.location != null && it > 0 }?.let {
+                            "About " + ((it + 59) / 60) + " min to pickup"
+                        } ?: "Open Steadlane for the latest ride status."
+                        else -> "Waiting for your driver to leave."
+                    }
+                    manager.notify(WATCH, notification(title, detail))
+                    if (info.status != previous && info.status != "assigned") {
+                        manager.notify(ALERT, notification(title, detail, true))
+                    }
+                    previous = info.status
+                    failures = 0
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    if (++failures >= 4 || !manager.areNotificationsEnabled()) break
+                    manager.notify(WATCH, notification("Reconnecting", "Open Steadlane to refresh your ride."))
+                }
+                delay(10_000)
+            }
+            stopSelf(startId)
+        }
+        return START_NOT_STICKY
+    }
+
+    private fun notification(title: String, detail: String, alert: Boolean = false): Notification {
+        val open = PendingIntent.getActivity(this, WATCH, Intent(this, MainActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP), PendingIntent.FLAG_IMMUTABLE)
+        val stop = PendingIntent.getService(this, WATCH, Intent(this, PassengerRideService::class.java), PendingIntent.FLAG_IMMUTABLE)
+        return NotificationCompat.Builder(this, if (alert) "pickup_alerts" else "pickup_watch")
+            .setSmallIcon(R.drawable.ic_steadlane).setContentTitle(title).setContentText(detail)
+            .setContentIntent(open).setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+            .setOngoing(!alert).setOnlyAlertOnce(!alert).setAutoCancel(alert)
+            .apply { if (!alert) addAction(0, "Stop alerts", stop) else setTimeoutAfter(120_000L) }
+            .build()
+    }
+
+    override fun onTimeout(startId: Int, fgsType: Int) { stopSelf() }
+    override fun onDestroy() {
+        scope.cancel()
+        active.value = null
+        manager.cancel(ALERT)
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        super.onDestroy()
+    }
+
+    companion object {
+        private const val WATCH = 2910
+        private const val ALERT = 2911
+        val active = MutableStateFlow<String?>(null)
+        fun start(context: Context, ride: String) {
+            check(context.getSystemService(NotificationManager::class.java).areNotificationsEnabled())
+            ContextCompat.startForegroundService(context, Intent(context, PassengerRideService::class.java).putExtra("ride", ride))
+        }
+        fun stop(context: Context) { context.stopService(Intent(context, PassengerRideService::class.java)) }
+    }
+}

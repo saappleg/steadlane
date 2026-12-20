@@ -7,6 +7,8 @@ data class WorkerConfig(
     val supabaseUrl: String = "",
     val supabasePublishableKey: String = "",
     val bookingRequestsEnabled: Boolean = false,
+    val stripeTestMode: Boolean? = null,
+    val stripePublishableKey: String? = null,
     val stripePaymentsEnabled: Boolean = false,
     val rideLifecycleEnabled: Boolean = false,
     val driverTrackingEnabled: Boolean = false,

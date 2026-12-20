@@ -39,7 +39,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -88,7 +88,7 @@ import now.steadlane.app.data.AdminSupportConversationSummary
 import now.steadlane.app.data.AdminTipReconciliation
 import now.steadlane.app.data.SupportTicket
 import now.steadlane.app.location.DriverLocationService
-import now.steadlane.app.location.RideNotifications
+import now.steadlane.app.location.PassengerRideService
 import now.steadlane.app.ui.components.EmptyMessage
 import now.steadlane.app.ui.components.ErrorMessage
 import now.steadlane.app.ui.components.FeatureClosed
@@ -128,7 +128,8 @@ internal fun RideDetailScreen(
     var actionMessage by rememberSaveable(bookingId) { mutableStateOf<String?>(null) }
     var sharing by remember(bookingId) { mutableStateOf(DriverLocationService.isSharing(context, bookingId)) }
     var showSupport by rememberSaveable(bookingId) { mutableStateOf(false) }
-    var notificationEnabled by rememberSaveable(bookingId) { mutableStateOf(false) }
+    val monitoredRide by PassengerRideService.active.collectAsState()
+    val notificationEnabled = monitoredRide == bookingId
     var notificationPermissionError by remember(bookingId) { mutableStateOf<String?>(null) }
     var paymentIntent by remember(bookingId) { mutableStateOf<PaymentIntentDetails?>(null) }
     var paymentWorking by rememberSaveable(bookingId) { mutableStateOf(false) }
@@ -198,13 +199,15 @@ internal fun RideDetailScreen(
         }
     }
 
-    val passengerCanTrack = !driverMode && currentBooking?.status?.let { it in activeRideStatuses } == true
+    val passengerCanTrack = !driverMode && currentBooking?.isOwnRequest == true && currentBooking?.status?.let { it in activeRideStatuses } == true
     LaunchedEffect(bookingId, currentBooking?.status, graph.config.driverTrackingEnabled, passengerCanTrack, lifecycleOwner) {
         if (passengerCanTrack && graph.config.driverTrackingEnabled) {
             lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
                 while (isActive) {
                     try {
-                        tracking = graph.api.getTracking(bookingId)
+                        val latest = graph.api.getTracking(bookingId)
+                        tracking = latest
+                        if (latest.status != booking?.status) booking = booking?.copy(status = latest.status)
                         trackingError = null
                     } catch (cause: Exception) {
                         trackingError = cause.message ?: "Live ride details are temporarily unavailable."
@@ -216,18 +219,6 @@ internal fun RideDetailScreen(
             tracking = null
             trackingError = null
         }
-    }
-
-    LaunchedEffect(notificationEnabled, tracking?.status, tracking?.location, tracking?.etaSeconds, tracking?.etaUpdatedAt, tracking?.activity) {
-        val current = tracking
-        if (notificationEnabled && current != null && current.status in activeRideStatuses) {
-            RideNotifications.showPassengerUpdate(context, current)
-        } else {
-            RideNotifications.cancelPassengerUpdate(context)
-        }
-    }
-    DisposableEffect(bookingId) {
-        onDispose { RideNotifications.cancelPassengerUpdate(context) }
     }
 
     if (showSupport) {
@@ -270,11 +261,14 @@ internal fun RideDetailScreen(
         }
     }
 
+    fun enableAlerts() {
+        notificationPermissionError = null
+        runCatching { PassengerRideService.start(context, bookingId) }
+            .onFailure { notificationPermissionError = "Allow notifications in Android settings and try again." }
+    }
     val notificationLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted) {
-            notificationEnabled = true
-            tracking?.let { RideNotifications.showPassengerUpdate(context, it) }
-            notificationPermissionError = null
+            enableAlerts()
         } else {
             notificationPermissionError = "Notifications are off. Allow them in Android settings to see ride updates outside the app."
         }
@@ -513,7 +507,7 @@ internal fun RideDetailScreen(
                                 actionMessage = "Card authorization confirmed. The request can now be offered to drivers."
                                 refreshRide()
                             } else {
-                                actionError = "Stripe completed the test authorization. Steadlane is waiting for its signed confirmation; refresh before retrying."
+                                actionError = "Stripe completed the card authorization. Steadlane is waiting for its signed confirmation; refresh before retrying."
                                 refreshRide()
                             }
                         }
@@ -542,7 +536,7 @@ internal fun RideDetailScreen(
                                     if (updated.status in setOf("completed", "cancelled")) {
                                         DriverLocationService.stopLocal(context)
                                         sharing = false
-                                        RideNotifications.cancelPassengerUpdate(context)
+                                        if (notificationEnabled) PassengerRideService.stop(context)
                                     }
                                     if (locationClearFailed) {
                                         actionError = "Ride status updated. The service could not confirm clearing the last location before completion; refresh the ride and ask the passenger to refresh too."
@@ -632,27 +626,28 @@ internal fun RideDetailScreen(
                     } else if (liveTracking == null && trackingError == null) {
                         LoadingMessage("Loading live ride updates…")
                     }
-                    if (Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                    if (ride.status != "in_progress") {
                         notificationPermissionError?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium) }
-                        OutlinedButton(
-                            onClick = { notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) },
-                            modifier = Modifier.fillMaxWidth().height(48.dp),
-                        ) { Text("Allow ride notifications") }
-                    } else if (notificationEnabled) {
-                        OutlinedButton(
-                            onClick = { notificationEnabled = false; RideNotifications.cancelPassengerUpdate(context) },
-                            modifier = Modifier.fillMaxWidth().height(48.dp),
-                        ) { Text("Turn off ride notification") }
-                    } else {
-                        OutlinedButton(
-                            onClick = {
-                                notificationEnabled = true
-                                tracking?.let { RideNotifications.showPassengerUpdate(context, it) }
-                            },
-                            modifier = Modifier.fillMaxWidth().height(48.dp),
-                        ) { Text("Show ride notification") }
+                        if (Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                            OutlinedButton(
+                                onClick = { notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) },
+                                modifier = Modifier.fillMaxWidth().height(48.dp),
+                            ) { Text("Allow ride notifications") }
+                        } else if (notificationEnabled) {
+                            OutlinedButton(
+                                onClick = { PassengerRideService.stop(context) },
+                                modifier = Modifier.fillMaxWidth().height(48.dp),
+                            ) { Text("Turn off ride notification") }
+                        } else {
+                            OutlinedButton(
+                                onClick = {
+                                    enableAlerts()
+                                },
+                                modifier = Modifier.fillMaxWidth().height(48.dp),
+                            ) { Text("Notify me at pickup") }
+                        }
+                    Text("Get alerts when your driver leaves and arrives. Monitoring runs for up to two hours, including with the screen locked.", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
-                    Text("Android may show this as a Live Update when supported; otherwise it remains a standard ongoing notification.", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             if (tracking?.activity?.isNotEmpty() == true) {
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text("Ride activity", style = MaterialTheme.typography.titleLarge)

@@ -631,12 +631,12 @@ private fun CustomerDispatchRequestSection(
         if (!graph.config.bookingRequestsEnabled) {
             FeatureClosed("Ride requests are closed", "You can review the route and driver options while booking remains disabled.")
         } else if (!graph.config.stripePaymentsEnabled) {
-            FeatureClosed("In-app card payment is closed", "Ride requests stay unavailable until test-mode card authorization and the payment launch checks are ready.")
+            FeatureClosed("In-app card payment is closed", "Ride requests stay unavailable until card authorization and the payment launch checks are ready.")
         } else {
             Divider(color = MaterialTheme.colorScheme.outlineVariant)
             Text("Pay in Steadlane", style = MaterialTheme.typography.titleLarge)
             Text(
-                "A test-mode card authorization is placed before the ride goes to drivers. It is not captured until a driver accepts. Weekly rides and off-app payment methods are unavailable.",
+                "Your card is authorized before your driver receives the request. You are charged when your driver accepts.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -688,7 +688,7 @@ private fun CustomerDispatchRequestSection(
                 TextButton(onClick = { onOpenRide(rideId) }, modifier = Modifier.height(48.dp)) { Text("Open ride request") }
             }
             paymentIntent?.let { details ->
-                Text("Confirm your test card in the secure Stripe sheet.", style = MaterialTheme.typography.bodyMedium)
+                Text(if (graph.config.stripeTestMode == true) "Test mode · Use a Stripe test card." else "Confirm the card hold in Stripe.", style = MaterialTheme.typography.bodyMedium)
                 StripePaymentSheet(details) { result ->
                 paymentIntent = null
                 when (result) {
@@ -716,7 +716,7 @@ private fun CustomerDispatchRequestSection(
                                 if (authorized) {
                                     paymentBookingId = null
                                 } else {
-                                    requestError = "Stripe completed the test authorization. Steadlane is still waiting for its signed payment confirmation; refresh the ride details before trying again."
+                                    requestError = "Stripe completed the card authorization. Steadlane is still waiting for its signed payment confirmation; refresh the ride details before trying again."
                                 }
                                 onOpenRide(rideId)
                             }
