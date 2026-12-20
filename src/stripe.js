@@ -135,7 +135,8 @@ export async function createStripeRidePaymentIntent(env, { paymentAttemptId, boo
   const body = new URLSearchParams({
     amount: String(amountCents),
     currency: "usd",
-    "payment_method_types[0]": "card",
+    "automatic_payment_methods[enabled]": "true",
+    "automatic_payment_methods[allow_redirects]": "never",
     capture_method: "manual",
     "metadata[steadlane_payment_attempt_id]": paymentAttemptId,
     "metadata[steadlane_booking_id]": bookingId,
@@ -186,7 +187,8 @@ export async function createStripeTipPaymentIntent(env, { tipId, paymentAttemptI
   const body = new URLSearchParams({
     amount: String(amountCents),
     currency: "usd",
-    "payment_method_types[0]": "card",
+    "automatic_payment_methods[enabled]": "true",
+    "automatic_payment_methods[allow_redirects]": "never",
     capture_method: "automatic",
     "metadata[steadlane_tip_id]": tipId,
     "metadata[steadlane_tip_attempt_id]": paymentAttemptId,

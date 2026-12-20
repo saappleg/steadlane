@@ -2661,7 +2661,9 @@ test("booking PaymentIntent is in test mode by default, card-only, and persisted
       assert.equal(form.get("amount"), "2800");
       assert.equal(form.get("currency"), "usd");
       assert.equal(form.get("capture_method"), "manual");
-      assert.equal(form.get("payment_method_types[0]"), "card");
+      assert.equal(form.get("automatic_payment_methods[enabled]"), "true");
+      assert.equal(form.get("automatic_payment_methods[allow_redirects]"), "never");
+      assert.equal(form.has("payment_method_types[0]"), false);
       assert.equal(form.get("metadata[steadlane_booking_id]"), bookingId);
       return jsonResponse({ id: paymentIntentId, client_secret: clientSecret, livemode: false, currency: "usd", amount: 2_800, capture_method: "manual", status: "requires_payment_method" });
     }
@@ -2751,7 +2753,9 @@ test("post-completion tips create only test-mode PaymentIntents within the engin
       assert.equal(headers.get("idempotency-key"), `steadlane-tip-${attemptId}`);
       assert.equal(form.get("amount"), "2500");
       assert.equal(form.get("capture_method"), "automatic");
-      assert.equal(form.get("payment_method_types[0]"), "card");
+      assert.equal(form.get("automatic_payment_methods[enabled]"), "true");
+      assert.equal(form.get("automatic_payment_methods[allow_redirects]"), "never");
+      assert.equal(form.has("payment_method_types[0]"), false);
       assert.equal(form.has("application_fee_amount"), false);
       return jsonResponse({ id: paymentIntentId, client_secret: clientSecret, livemode: false, currency: "usd", amount: 2_500, capture_method: "automatic", status: "requires_payment_method" });
     }

@@ -41,7 +41,9 @@ test("ride PaymentIntents use test-mode manual card authorization and idempotenc
     assert.equal(form.get("amount"), "2800");
     assert.equal(form.get("currency"), "usd");
     assert.equal(form.get("capture_method"), "manual");
-    assert.equal(form.get("payment_method_types[0]"), "card");
+    assert.equal(form.get("automatic_payment_methods[enabled]"), "true");
+    assert.equal(form.get("automatic_payment_methods[allow_redirects]"), "never");
+    assert.equal(form.has("payment_method_types[0]"), false);
     assert.equal(form.get("metadata[steadlane_booking_id]"), BOOKING_ID);
     assert.equal(form.get("metadata[steadlane_payment_attempt_id]"), PAYMENT_ATTEMPT_ID);
     assert.equal(form.has("application_fee_amount"), false);
@@ -69,7 +71,9 @@ test("tip PaymentIntents automatically charge one optional card tip with no plat
     const form = new URLSearchParams(init.body);
     assert.equal(form.get("amount"), "500");
     assert.equal(form.get("capture_method"), "automatic");
-    assert.equal(form.get("payment_method_types[0]"), "card");
+    assert.equal(form.get("automatic_payment_methods[enabled]"), "true");
+    assert.equal(form.get("automatic_payment_methods[allow_redirects]"), "never");
+    assert.equal(form.has("payment_method_types[0]"), false);
     assert.equal(form.get("metadata[steadlane_tip_id]"), TIP_ID);
     assert.equal(form.get("metadata[steadlane_booking_id]"), BOOKING_ID);
     assert.equal(form.has("application_fee_amount"), false);
