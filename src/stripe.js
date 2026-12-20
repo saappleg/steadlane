@@ -81,11 +81,15 @@ async function stripeRequest(env, path, { method = "GET", body, idempotencyKey }
   }
   if (!response.ok || !isPlainObject(payload)) {
     const err = isPlainObject(payload?.error) ? payload.error : null;
+    const rawMsg = typeof err?.message === "string"
+      ? err.message.replace(/\b(?:sk|rk|pk|whsec)_[A-Za-z0-9_]+\b/g, "[redacted]").replace(/\s+/g, " ").trim().slice(0, 160)
+      : null;
     const parts = [
       `HTTP ${response.status}`,
       typeof err?.type === "string" ? err.type : null,
       typeof err?.code === "string" ? err.code : null,
       typeof err?.param === "string" ? `param=${err.param}` : null,
+      rawMsg,
     ].filter(Boolean);
     const error = new Error("Stripe could not complete the payment request.");
     error.stripeDetail = parts.join(" ");
