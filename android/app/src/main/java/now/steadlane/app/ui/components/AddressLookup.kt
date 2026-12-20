@@ -19,6 +19,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -48,6 +49,7 @@ internal fun AddressLookup(
     onSelectionChanged: (PlaceSuggestion?) -> Unit,
     modifier: Modifier = Modifier,
     endpoint: AddressEndpoint? = null,
+    initialSelection: PlaceSuggestion? = null,
 ) {
     var query by rememberSaveable(label) { mutableStateOf("") }
     var selected by remember(label) { mutableStateOf<PlaceSuggestion?>(null) }
@@ -55,6 +57,15 @@ internal fun AddressLookup(
     var loading by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
+
+    LaunchedEffect(initialSelection) {
+        if (initialSelection != null && selected != initialSelection) {
+            query = initialSelection.label
+            selected = initialSelection
+            suggestions = emptyList()
+            error = null
+        }
+    }
 
     fun search() {
         val searchText = query.trim()

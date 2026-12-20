@@ -333,6 +333,7 @@ private fun SignedInShell(
     }
     var selectedTabName by rememberSaveable(profile.id, mode.name) { mutableStateOf(tabs.first().name) }
     var openBookingId by rememberSaveable(profile.id) { mutableStateOf<String?>(null) }
+    var rebookDraft by remember(profile.id) { mutableStateOf<now.steadlane.app.data.Booking?>(null) }
     var showDriverSettings by rememberSaveable(profile.id, mode.name) { mutableStateOf(false) }
     val selected = tabs.firstOrNull { it.name == selectedTabName } ?: tabs.first()
     val screenMotionKey = "${mode.name}:${openBookingId ?: selected.name}"
@@ -544,12 +545,19 @@ private fun SignedInShell(
                                 bookingId = openBookingId!!,
                                 driverMode = mode == PortalMode.DRIVER,
                                 onBack = { openBookingId = null },
+                                onBookAgain = if (mode == PortalMode.CUSTOMER) { ride ->
+                                    rebookDraft = ride
+                                    openBookingId = null
+                                    selectedTabName = AppTab.PLAN.name
+                                } else null,
                             )
                         } else {
                             when (selected) {
                                 AppTab.PLAN -> PassengerPlanScreen(
                                     graph = graph,
                                     onOpenRide = { bookingId -> openBookingId = bookingId },
+                                    rebookBooking = rebookDraft,
+                                    onRebookConsumed = { rebookDraft = null },
                                 )
                                 AppTab.RIDES -> PassengerRidesScreen(graph) { bookingId -> openBookingId = bookingId }
                                 AppTab.SUPPORT -> SupportScreen(graph, bookingId = null)

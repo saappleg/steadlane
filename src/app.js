@@ -3929,6 +3929,14 @@ async function loadHistory({ quiet = false } = {}) {
       const normalizedStatus = String(booking.status || "").toLowerCase();
       const completed = normalizedStatus === "completed";
       const assigned = ["accepted", "assigned", "driver_en_route", "arrived", "in_progress", "completed"].includes(normalizedStatus);
+      const bookAgainButton = fragment.querySelector("[data-history-book-again]");
+      if (bookAgainButton) {
+        const canBookAgain = ["completed", "cancelled", "declined"].includes(normalizedStatus) &&
+          Array.isArray(booking.stops) && booking.stops.length >= 2;
+        bookAgainButton.hidden = !canBookAgain;
+        bookAgainButton.onclick = canBookAgain ? () => bookAgainFromHistory(booking) : null;
+        bookAgainButton.setAttribute("aria-label", `Book again from ${booking.pickupLabel || "pickup"} to ${booking.destinationLabel || "destination"}`);
+      }
       const driverDetailsButton = fragment.querySelector("[data-history-driver-details]");
       driverDetailsButton.dataset.bookingId = booking.id;
       driverDetailsButton.hidden = !driverProfilesEnabled || !assigned;
@@ -3992,6 +4000,56 @@ async function loadHistory({ quiet = false } = {}) {
   } finally {
     isLoadingHistory = false;
   }
+}
+
+function applySavedPlaceToField(kind, stop) {
+  const input = addressInput(kind);
+  if (!input || !stop || typeof stop !== "object") return;
+  const label = typeof stop.label === "string" ? stop.label.trim() : "";
+  const lat = Number(stop.latitude);
+  const lon = Number(stop.longitude);
+  const hasCoords = Number.isFinite(lat) && Number.isFinite(lon) && lat >= -90 && lat <= 90 && lon >= -180 && lon <= 180;
+  input.value = label;
+  input.setCustomValidity("");
+  input.removeAttribute("aria-invalid");
+  clearAutocomplete(kind);
+  selectedPlaces[kind] = hasCoords && label
+    ? { placeId: typeof stop.placeId === "string" ? stop.placeId : null, label, latitude: lat, longitude: lon }
+    : null;
+}
+
+function bookAgainFromHistory(booking) {
+  const stops = Array.isArray(booking?.stops) ? booking.stops : [];
+  if (stops.length < 2) return;
+  for (const index of stopIndexes) {
+    const field = $(`#stop-field-${index}`);
+    if (field) field.hidden = true;
+    selectedPlaces[`stop-${index}`] = null;
+    const input = addressInput(`stop-${index}`);
+    if (input) input.value = "";
+    clearAutocomplete(`stop-${index}`);
+  }
+  applySavedPlaceToField("pickup", stops[0]);
+  applySavedPlaceToField("destination", stops[stops.length - 1]);
+  const intermediate = stops.slice(1, -1).slice(0, stopIndexes.length);
+  intermediate.forEach((stop, i) => {
+    const idx = stopIndexes[i];
+    const field = $(`#stop-field-${idx}`);
+    if (field) field.hidden = false;
+    applySavedPlaceToField(`stop-${idx}`, stop);
+  });
+  $("#add-stop-button").hidden = stopIndexes.every((index) => !$(`#stop-field-${index}`).hidden);
+  const passengersInput = $("#passenger-count");
+  if (passengersInput && Number.isInteger(booking.passengerCount)) {
+    passengersInput.value = String(Math.max(1, Math.min(6, booking.passengerCount)));
+  }
+  invalidateRouteAndQuote("Route pre-filled from a past ride. Choose a pickup time and get a fresh fare estimate.");
+  showPassengerPanel("booking");
+  const pickupTimeInput = $("#pickup-time");
+  if (pickupTimeInput) {
+    pickupTimeInput.focus();
+  }
+  routeStatus.textContent = "Past ride loaded. Choose a pickup time and check the updated fare estimate.";
 }
 
 async function handleCancelSeries(event) {

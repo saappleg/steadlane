@@ -116,6 +116,7 @@ internal fun RideDetailScreen(
     bookingId: String,
     driverMode: Boolean,
     onBack: () -> Unit,
+    onBookAgain: ((Booking) -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val backdropBlurEnabled = rememberBackdropBlurEnabled()
@@ -801,6 +802,14 @@ internal fun RideDetailScreen(
 
             if (graph.config.supportTicketsEnabled) {
                 TextButton(onClick = { showSupport = true }, modifier = Modifier.height(48.dp)) { Text("Contact ride support") }
+            }
+            if (!driverMode && ride.isOwnRequest == true && onBookAgain != null &&
+                ride.status in setOf("completed", "cancelled", "declined") && ride.stops.size >= 2
+            ) {
+                Button(
+                    onClick = { onBookAgain(ride) },
+                    modifier = Modifier.fillMaxWidth().height(52.dp),
+                ) { Text("Book again") }
             }
             if (!driverMode && ride.isOwnRequest == true) {
                 RideCompletionActions(graph, ride) { updated -> booking = updated }

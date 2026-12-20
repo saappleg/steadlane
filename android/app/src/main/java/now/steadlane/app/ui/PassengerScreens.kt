@@ -25,6 +25,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -75,10 +76,14 @@ internal fun PassengerPlanScreen(
     onOpenRide: (String) -> Unit,
     guestMode: Boolean = false,
     onSignIn: () -> Unit = {},
+    rebookBooking: Booking? = null,
+    onRebookConsumed: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     var pickup by remember { mutableStateOf<PlaceSuggestion?>(null) }
     var destination by remember { mutableStateOf<PlaceSuggestion?>(null) }
+    var prefillPickup by remember { mutableStateOf<PlaceSuggestion?>(null) }
+    var prefillDestination by remember { mutableStateOf<PlaceSuggestion?>(null) }
     var pickupCount by remember { mutableStateOf(1) }
     var pickupAt by remember { mutableStateOf(Instant.now().plusSeconds(3_600)) }
     var quote by remember { mutableStateOf<RouteQuote?>(null) }
@@ -87,6 +92,36 @@ internal fun PassengerPlanScreen(
     var loading by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
+
+    LaunchedEffect(rebookBooking?.id) {
+        val source = rebookBooking ?: return@LaunchedEffect
+        val first = source.stops.firstOrNull()
+        val last = source.stops.lastOrNull()
+        if (first != null && last != null && source.stops.size >= 2) {
+            val savedPickup = PlaceSuggestion(
+                placeId = first.placeId.orEmpty(),
+                label = first.label.ifBlank { source.pickupLabel },
+                latitude = first.latitude,
+                longitude = first.longitude,
+            )
+            val savedDest = PlaceSuggestion(
+                placeId = last.placeId.orEmpty(),
+                label = last.label.ifBlank { source.destinationLabel },
+                latitude = last.latitude,
+                longitude = last.longitude,
+            )
+            pickup = savedPickup
+            destination = savedDest
+            prefillPickup = savedPickup
+            prefillDestination = savedDest
+            pickupCount = source.passengerCount.coerceIn(1, 6)
+            pickupAt = Instant.now().plusSeconds(3_600)
+            quote = null
+            editingTrip = true
+            error = null
+        }
+        onRebookConsumed()
+    }
 
     fun choosePickupDate() {
         val zone = ZoneId.systemDefault()
@@ -168,12 +203,14 @@ internal fun PassengerPlanScreen(
                     onSearch = graph.api::searchAddresses,
                     onSelectionChanged = { selected -> pickup = selected; quote = null; editingTrip = true },
                     endpoint = AddressEndpoint.PICKUP,
+                    initialSelection = prefillPickup,
                 )
                 AddressLookup(
                     label = "Destination",
                     onSearch = graph.api::searchAddresses,
                     onSelectionChanged = { selected -> destination = selected; quote = null; editingTrip = true },
                     endpoint = AddressEndpoint.DESTINATION,
+                    initialSelection = prefillDestination,
                 )
 
                 Divider(color = MaterialTheme.colorScheme.outlineVariant)
