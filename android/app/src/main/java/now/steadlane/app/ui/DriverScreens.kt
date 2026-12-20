@@ -1,6 +1,3 @@
-Warning: truncated output (original token count: 24137)
-Total output lines: 1849
-
 package now.steadlane.app.ui
 
 import android.Manifest
