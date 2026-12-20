@@ -181,8 +181,6 @@ jobs:
               --repo "$GITHUB_REPOSITORY" \
               --clobber
             gh api --method PATCH "repos/$GITHUB_REPOSITORY/releases/$release_id" \
-              -f "name=Steadlane Android ${version_name}" \
-              -f "body=$(cat "$RUNNER_TEMP/release-notes.md")" \
               -F draft=false \
               -F prerelease=true \
               -f make_latest=false
