@@ -29,7 +29,7 @@
     <link rel="icon" type="image/svg+xml" href="./assets/steadlane-icon.svg">
     <link rel="apple-touch-icon" href="./assets/steadlane-icon.svg">
     <link rel="stylesheet" href="./src/styles.css?v=18">
-    <script type="module" src="./src/app.js?v=17"></script>
+    <script type="module" src="./src/app.js?v=18"></script>
   </head>
   <body>
     <a class="skip-link" href="#main-content">Skip to main content</a>
@@ -610,7 +610,7 @@
                   <p id="unpriced-stop-note" class="state-message state-message--warning" hidden>Stop pricing is incomplete. This subtotal is for planning only, and this route cannot be requested yet.</p>
                   <button id="signin-to-request-button" class="button button--primary button--full" type="button" data-action="signin">Sign in to request this ride</button>
                   <button id="request-ride-button" class="button button--primary button--full" type="button" data-action="request-ride" disabled hidden>Request this ride</button>
-                  <button id="request-recurring-button" class="button button--primary button--full" type="button" data-action="request-recurring" disabled hidden>Request weekly rides</button>
+                  <button id="request-recurring-button" class="button button--primary button--full" type="button" data-action="request-recurring" disabled hidden>Review weekly schedule</button>
                   <p id="request-ride-note" class="input-hint" role="status" aria-live="polite">Choose a payment method before requesting a ride.</p>
                   <section id="customer-driver-preferences" class="customer-driver-preferences" aria-labelledby="customer-driver-preferences-heading" hidden>
                     <h3 id="customer-driver-preferences-heading">Driver preference</h3>
@@ -672,9 +672,10 @@
 
                 <div id="booking-status" class="booking-status" aria-live="polite" tabindex="-1" hidden>
                   <section id="recurring-booking-state" class="booking-state booking-state--success" aria-labelledby="recurring-booking-heading" hidden>
-                    <p class="step-label">Weekly requests sent</p>
-                    <h3 id="recurring-booking-heading">Your weekly ride requests are ready</h3>
+                    <p class="step-label">Weekly schedule saved</p>
+                    <h3 id="recurring-booking-heading">Authorize your rides</h3>
                     <p id="recurring-booking-message"></p>
+                    <button class="button button--primary" type="button" data-passenger-panel-target="history">Open ride history</button>
                   </section>
                   <section id="booking-requested" class="booking-state" aria-labelledby="booking-requested-heading" hidden>
                     <p id="booking-requested-step-label" class="step-label">Request sent</p>
@@ -1232,6 +1233,7 @@
             <p id="availability-error" class="state-message state-message--error" role="alert" hidden></p>
             <button id="availability-retry-button" class="button button--quiet" type="button" hidden>Retry loading availability</button>
             <form id="availability-form" class="availability-form">
+              <p class="input-hint">Times are Eastern. Choose midnight for both start and end to accept requests all day. A midnight end includes the entire last minute.</p>
               <div class="availability-days">
                 <div class="availability-day" data-availability-day="1"><label><input type="checkbox" name="availability-day" value="1"><span>Monday</span></label><label>From <input type="time" name="availability-start" disabled></label><label>To <input type="time" name="availability-end" disabled></label></div>
                 <div class="availability-day" data-availability-day="2"><label><input type="checkbox" name="availability-day" value="2"><span>Tuesday</span></label><label>From <input type="time" name="availability-start" disabled></label><label>To <input type="time" name="availability-end" disabled></label></div>
@@ -1436,7 +1438,7 @@
 
         <dialog id="payment-dialog" class="payment-dialog" aria-labelledby="payment-heading" aria-describedby="payment-description">
           <div class="payment-dialog__content">
-            <p class="step-label">Stripe test payment</p>
+            <p id="stripe-mode-label" class="step-label">Stripe card authorization</p>
             <h2 id="payment-heading">Confirm card</h2>
             <p id="payment-description">Your card details go directly to Stripe. Steadlane does not receive your full card number.</p>
             <p id="payment-amount" class="payment-dialog__amount"></p>

@@ -2,21 +2,32 @@
 
 Steadlane is a passenger ride-request beta hosted as a Cloudflare Worker with static assets. Supabase Auth and Postgres store accounts and booking data; Geoapify provides address and named-place search, place details, driving routes, and map tiles.
 
-This is an early beta. Fare rates are provisional sample values, and production is not open for ride requests. Production booking, lifecycle, tracking, driver-profile, ratings, support, Stripe, and tip switches are closed. The current source supports one-time card authorization through an embedded web form or Android's native Stripe PaymentSheet; Stripe captures the authorized fare after driver acceptance. Cash and other arrival methods are rejected, and weekly rides remain unavailable. Stripe tips are separate and appear only after a ride is completed; Connect tipping is test-only and disabled. No ride, fare, customer policy, or driver eligibility is production-approved.
+This is an early beta. Fare rates are provisional sample values, and production is not open for ride requests. Production booking, lifecycle, tracking, driver-profile, ratings, support, Stripe, and tip switches are closed. The current source supports one-time card authorization through an embedded web form or Android's native Stripe PaymentSheet; Stripe captures the authorized fare after driver acceptance. Cash and other arrival methods are rejected, and weekly rides remain disabled by default. Stripe tips are separate and appear only after a ride is completed; Connect tipping is test-only and disabled. No ride, fare, customer policy, or driver eligibility is production-approved.
+
+## Solo web release · December 20, 2026
+
+The production database includes the two November migrations and a combined December 19 migration through route compatibility. Do not replay the migrations in that batch. Use the ledger and inspect effective privileges before applying outstanding migrations. Older audit entries below describe their original dates.
+
+Production builds follow GitHub main. Both checked-in Worker configurations keep ride intake off. Before opening, verify the driver listing, all seven Eastern pickup windows, the payment environment and a signed-in ride through the payment processor. Keep preview deployments isolated. Test credentials and simulated events cannot process paid rides. The Android client still requires Stripe test mode.
+
+- Run `npm run check` for the unit suite and two in-memory database runs. The second simulates live webhook events with no network access. For the private December 19 backup in the sibling recovery folder use `node scripts/rehearse.mjs --restore`. It reconstructs Auth ID placeholders only. Never commit recovery data.
+- Stripe must deliver payment_intent.amount_capturable_updated, payment_intent.succeeded, payment_intent.payment_failed, payment_intent.canceled and charge.refunded to https://steadlane.now/api/stripe/webhook. Store the matching signing secret, secret key and publishable key in the Worker environment. Do not paste credentials into source or logs.
+- For paid web rides, STRIPE_MODE must be live, with matching keys. The launch requires SOLO_LAUNCH_APPROVED, BOOKING_ENABLED, RIDE_LIFECYCLE_ENABLED, STRIPE_REFUNDS_ENABLED and STRIPE_PAYMENTS_ENABLED. Keep tips and weekly scheduling off. Confirm public.solo_payment_ready() returns true for the service role before opening intake. The private mode row must point at the one verified driver. Do not switch an existing payment ledger between environments.
+- To stop intake, close BOOKING_ENABLED first. Preserve refunds, outstanding authorizations, lifecycle processing and webhooks. Reconcile existing rides before any rollback.
 
 ## Current fare estimate
 
 The Worker calculates the estimate using `src/pricing.js`; public `GET /api/rates` returns the current sample schedule:
 
 - $3 base fare
-- $1.80 per mile
+- $1.00 per mile
 - $0.30 per driving minute
-- $8 minimum subtotal
+- $5 minimum subtotal
 - $1 booking fee
 
 The passenger sees the quote as provisional. Approve the fare schedule before describing estimates as final customer prices.
 
-`stopFeePerStop` is currently `null`; no stop fee is assumed. Estimates with intermediate stops show the known subtotal and `bookable: false`, with a null total, until a fee is explicitly configured.
+Each intermediate stop adds $2 before applying the minimum. A 10-mile, 20-minute ride without stops is $20.
 
 ## Ohio, Kentucky, and Indiana beta area
 
@@ -74,7 +85,7 @@ Card authorization is requested for a one-time ride and the saved fare is captur
 
 The payment migrations inspect existing ride/payment state and can stop if unsafe active requests exist. Do not use them as a first-time setup recipe: inspect the target's migration ledger, current data, grants, backup/recovery readiness, and migration SQL first. Never reset or truncate Production data to force a migration through.
 
-Only in-app card checkout is permitted by the current product decision. Legacy arrival-payment records and endpoints are closed; the Worker returns `410` for manual payment-received and hosted Checkout routes. Weekly ride creation returns `503` until recurring card authorization and dispatch are verified.
+Only in-app card checkout is permitted by the current product decision. Legacy arrival-payment records and endpoints are closed; the Worker returns `410` for manual payment-received and hosted Checkout routes. Weekly requests default to closed. Isolated testing requires the cancellation and weekly card migrations, database gates, BOOKING_ENABLED, STRIPE_REFUNDS_ENABLED, WEEKLY_BOOKINGS_ENABLED and working Stripe test configuration. Saving a schedule does not authorize a series. Passengers authorize individual pickups from Ride history.
 
 Tips are optional and become available only after a ride is completed. The intended flow sends the full tip to the driver through Stripe Connect, with Steadlane covering processing fees and no platform tip fee. The Worker now records successful test charges in a durable settlement queue, claims bounded batches, uses an attempt-based Stripe idempotency key, and retries transient failures with a separate closed-by-default settlement gate. Drivers see confirmed Connect transfers separately from provisional gross fares; owners can inspect reconciliation-required attempts in the app. These paths have synthetic tests only: the Supabase migrations and a Stripe test Connect flow have not been applied or exercised. Keep payment, tip, and settlement switches off. A $100 code-level ceiling exists for engineering safety and is not an approved customer tip policy. Refunds or uncertain transfers still require manual review.
 
@@ -144,7 +155,7 @@ To preview the Worker locally, use a Wrangler version that supports the checked-
 | `POST /api/driver-response` | Accept or decline a request as an invited driver |
 | `GET /api/driver/availability` | Read the driver's weekly schedule |
 | `PUT /api/driver/availability` | Replace the driver's weekly schedule atomically |
-| `POST /api/recurring-bookings` | Closed with `503` until card authorization and dispatch for each occurrence are implemented and verified |
+| `POST /api/recurring-bookings` | Save a card-only schedule when enabled, otherwise returns `503` |
 | `POST /api/recurring-bookings/{id}/cancel` | Cancel a previously created series; no new weekly series can be created while the gate is closed |
 | `GET /api/map/{z}/{x}/{y}.png` | Same-origin Geoapify raster map tile proxy |
 
@@ -357,7 +368,7 @@ This update records checks from the MacBook checkout at `aa87631` on `codex/stea
 ## Owner launch decisions and remaining gates — 2026-12-09
 
 - The owner chose in-app electronic checkout only for Ohio, Kentucky, and Indiana, and requires embedded/native checkout rather than a browser handoff. Current code still offers cash and other arrival methods, and its Stripe Checkout opens externally; this policy is not implemented. Keep booking and payment disabled.
-- Weekly requests are to remain unavailable until every occurrence can use card checkout. Current weekly requests require an arrival method, so they must stay disabled at launch.
+- Keep weekly requests off at launch until each pickup has passed a Stripe test checkout and driver dispatch check. Each ride requires a separate authorization.
 - Tips are planned only after a ride completes, with the full tip assigned to the driver and Steadlane covering processing fees. Stripe Connect, transfers, refunds, and reconciliation do not exist in this checkout. Tips remain disabled; a per-ride tip cap is still undecided.
 - The driver profile is planned to include hometown, languages, vehicle make/model/color, a short reason-for-driving story, and a private driver photo. The plate may be shown only to the passenger assigned to that driver. Current directory profiles contain only an opt-in display name; none of these profile or photo fields are implemented.
 - The owner requested 1–5-star ratings, with an aggregate rating shown publicly and written comments visible only to the driver. There is no rating or comment schema or flow yet.
@@ -397,10 +408,10 @@ The support migration now reads the existing conversation and message into a sin
 1. Verify the project identity and run [the read-only audit](supabase/launch-audit.sql) as the database owner. Review all result sets and count notices. Compare with a restored, isolated copy. Resolve any duplicate payment tables, unexpected grants, legacy functions and pending rides before applying migrations. Establish a tested recovery point first.
 2. On the copy, apply only missing migrations in timestamp order. Verify grants, row policies, disabled flags and cron execution with real Supabase services. Test passenger, driver and owner roles independently. Repeat the audit after any approved production migration.
 3. Verify sign-in, reset and delivery alignment. Exercise the complete ride, cancellation, capture, refund, tip, escalation and reconciliation paths in test mode. Verify real-time tracking stops at completion and cancellation. Keep weekly bookings closed.
-4. Stripe integration still enforces test mode. Live processing requires a reviewed implementation across clients, Worker, webhooks and database with separate credentials and settlement records. Never substitute live keys into the test deployment.
+4. Use separate test and paid environments. Check the Worker, database and webhook mode together. Never substitute live keys into the test deployment.
 5. Approve operating coverage, driver screening, fares, tax treatment, refunds, support coverage, data retention and final policies. Verify the deployed planner, rates, privacy, terms, 404, alerts and rollback before opening customer access.
 
-### Closed beta access handoff
+### Historical closed beta access handoff · before the December 19 migration
 
 Production was resumed on December 19. The hosted migration ledger still has only the two November entries. An authorized temporary EXECUTE revocation for authenticated users was verified on the nine functions below. It is an access change outside the migration ledger. Include that state in any rehearsal. Compare effective privileges again after migrations, which can regrant access. Keep the legacy ride-status function disabled permanently. Restore other calls individually only once their database gates and role checks have passed. The two payment-attempt tables have distinct dependencies. Preserve both until reconciliation is complete.
 

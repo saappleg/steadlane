@@ -585,14 +585,15 @@ function normalizeAvailability(availability) {
   }));
 }
 
-function normalizePaymentIntent(payload, { tip = false } = {}) {
+function normalizePaymentIntent(payload, { tip = false, live = false } = {}) {
   const payment = payload?.payment;
   if (!payment || typeof payment !== "object" || Array.isArray(payment) ||
     typeof payment.paymentIntentId !== "string" || !/^pi_[A-Za-z0-9]+$/.test(payment.paymentIntentId) ||
     typeof payment.clientSecret !== "string" || !payment.clientSecret.startsWith(`${payment.paymentIntentId}_secret_`) ||
-    typeof payment.publishableKey !== "string" || !/^pk_test_[A-Za-z0-9_]{20,}$/.test(payment.publishableKey) ||
+    typeof payment.publishableKey !== "string" || !/^pk_(test|live)_[A-Za-z0-9_]{20,}$/.test(payment.publishableKey) ||
+    !payment.publishableKey.startsWith(live ? "pk_live_" : "pk_test_") ||
     !Number.isSafeInteger(payment.amountCents) || payment.amountCents < 1 || payment.amountCents > 500_000 ||
-    payment.currency !== "usd" || payment.testMode !== true ||
+    payment.currency !== "usd" || payment.testMode !== !live ||
     (tip && (!isUuid(payment.tipId) || payment.amountCents < 50 || payment.amountCents > 10_000)) ||
     (!tip && payment.tipId !== undefined)
   ) return null;
@@ -602,7 +603,7 @@ function normalizePaymentIntent(payload, { tip = false } = {}) {
     publishableKey: payment.publishableKey,
     amountCents: payment.amountCents,
     currency: "usd",
-    testMode: true,
+    testMode: !live,
     ...(tip ? { tipId: payment.tipId } : {}),
   };
 }
@@ -702,7 +703,7 @@ function normalizeAdminSupportList(payload) {
  * Create a same-origin client for Steadlane's authenticated Worker API.
  * Auth tokens are fetched just before each call and are never put in URLs.
  */
-export function createBookingApi(authClient) {
+export function createBookingApi(authClient, { weeklyBookingsEnabled = false, live = false } = {}) {
   if (authClient !== null && authClient !== undefined && typeof authClient.getAccessToken !== "function") {
     throw new TypeError("A Steadlane auth client is required when one is provided.");
   }
@@ -888,7 +889,7 @@ export function createBookingApi(authClient) {
     async createBookingPaymentIntent({ bookingId }) {
       if (!isUuid(bookingId)) throw new TypeError("The ride request ID is invalid.");
       const payload = await request(`/api/bookings/${encodeURIComponent(bookingId)}/payment-intent`, { method: "POST", body: {} });
-      const payment = normalizePaymentIntent(payload);
+      const payment = normalizePaymentIntent(payload, { live });
       if (!payment) throw new Error("The payment service returned an invalid test payment.");
       return { payment };
     },
@@ -1253,10 +1254,10 @@ export function createBookingApi(authClient) {
       };
     },
 
-    async cancelBooking({ bookingId }) {
+    async cancelBooking({ bookingId, expectedStatus, feeCents }) {
       const payload = await request(`/api/bookings/${encodeURIComponent(bookingId)}/cancel`, {
         method: "POST",
-        body: {},
+        body: expectedStatus ? { expectedStatus, feeCents } : {},
       });
       return { booking: normalizeBooking(payload?.booking) };
     },
@@ -1349,8 +1350,18 @@ export function createBookingApi(authClient) {
       return normalizeAvailability(payload?.availability);
     },
 
-    async createRecurringBooking() {
-      throw new Error("Weekly ride requests are unavailable until card authorization and dispatch are verified.");
+    async createRecurringBooking({ quoteId, idempotencyKey, weekdays, startDate, endDate, pickupTime, paymentMethod, requestedDriverId = null }) {
+      if (!weeklyBookingsEnabled || paymentMethod !== "card") throw new Error("Weekly ride requests are unavailable without enabled card checkout.");
+      const payload = await request("/api/recurring-bookings", {
+        method: "POST",
+        body: { quoteId, idempotencyKey, weekdays, startDate, endDate, pickupTime, paymentMethod, requestedDriverId },
+      });
+      const series = normalizeSeries(payload?.series);
+      const bookings = Array.isArray(payload?.bookings) ? payload.bookings.map(normalizeBooking) : [];
+      if (!series?.id || !bookings.length || bookings.some(ride => !ride?.id || ride.recurringSeriesId !== series.id)) {
+        throw new Error("Check your ride history before retrying this weekly request.");
+      }
+      return { series, bookings };
     },
 
     async cancelRecurringBooking({ seriesId }) {

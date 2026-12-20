@@ -1,5 +1,5 @@
 import { createAuthClient } from "./auth.js";
-import { createBookingApi } from "./booking-api.js?v=14";
+import { createBookingApi } from "./booking-api.js?v=15";
 import { createRouteMap } from "./map.js";
 
 const $ = (selector) => document.querySelector(selector);
@@ -151,7 +151,7 @@ let driverRouteEstimatesEnabled = false;
 let driverFeedbackEnabled = false;
 let driverTipsEnabled = false;
 let supportAssistantEnabled = false;
-const weeklyBookingsEnabled = false;
+let weeklyBookingsEnabled = false;
 let currentRecurringSeries = null;
 let activeCheckoutBookingId = null;
 let stripeJsPromise = null;
@@ -1311,8 +1311,9 @@ function quoteAllowsBooking(quote) {
   return quote?.fare?.bookable === true;
 }
 
-function stripeTestPaymentsOpen() {
-  return stripePaymentsEnabled && stripeTestMode && /^pk_test_[A-Za-z0-9]+$/.test(stripePublishableKey);
+function stripePaymentsOpen() {
+  return stripePaymentsEnabled && stripePublishableKey.startsWith(stripeTestMode ? "pk_test_" : "pk_live_") &&
+    /^pk_(test|live)_[A-Za-z0-9_]{20,}$/.test(stripePublishableKey);
 }
 
 function hasUnpricedStops(quote) {
@@ -1322,10 +1323,10 @@ function hasUnpricedStops(quote) {
 
 function updateQuoteActions(quote) {
   const signedInPassenger = isCustomerMode();
-  const canRequestRide = bookingRequestsEnabled && stripeTestPaymentsOpen();
+  const canRequestRide = bookingRequestsEnabled && stripePaymentsOpen();
   const recurring = $("#repeat-weekly-toggle").checked;
   const paymentMethod = updatePaymentMethodCopy();
-  const validPaymentMethod = paymentMethod === "card" && stripeTestPaymentsOpen() && !recurring;
+  const validPaymentMethod = paymentMethod === "card" && stripePaymentsOpen() && !recurring;
   const validFare = Boolean(
     quoteAllowsBooking(quote) &&
       quote.id &&
@@ -1340,12 +1341,14 @@ function updateQuoteActions(quote) {
   requestRideButton.hidden = !signedInPassenger || recurring || !canRequestRide;
   requestRideButton.textContent = "Review card and request ride";
   requestRideButton.disabled = !canRequestRide || !signedInPassenger || !validFare || !validPaymentMethod || !navigator.onLine || hasSubmittedRide;
-  $("#request-recurring-button").hidden = true;
-  $("#request-recurring-button").disabled = true;
+  const weeklyButton = $("#request-recurring-button");
+  weeklyButton.hidden = !weeklyBookingsEnabled || !signedInPassenger || !recurring || !canRequestRide || hasSubmittedRide;
+  weeklyButton.disabled = weeklyButton.hidden || !validFare || paymentMethod !== "card" || !navigator.onLine || isRequestingBooking || !currentTrip?.recurrence;
   const quoteNote = $(".quote-note");
   if (quoteNote) {
     quoteNote.textContent = !canRequestRide
       ? "Ride requests are closed right now. You can still review this route and estimate."
+      : !stripeTestMode ? "Review the fare before authorizing your card. The driver must accept before the ride is confirmed."
       : quote.provisional
         ? "This provisional beta estimate uses sample rates. It is not a confirmed fare; the ride is confirmed only after a driver accepts."
         : "This estimate uses the returned route and fare. The ride is confirmed only after a driver accepts.";
@@ -1395,7 +1398,7 @@ function renderFare(quote) {
   const expiryTime = quote.expiresAt
     ? new Intl.DateTimeFormat(undefined, { timeZone: EASTERN_TIME_ZONE, hour: "numeric", minute: "2-digit", timeZoneName: "short" }).format(new Date(quote.expiresAt))
     : "sign in to refresh before requesting";
-  text("#quote-validity", `${quote.provisional ? "Provisional beta estimate · " : "Estimate · "}${quote.expiresAt ? `valid until ${expiryTime}` : expiryTime}${stopStatus}`);
+  text("#quote-validity", `${quote.provisional && !bookingRequestsEnabled ? "Provisional beta estimate · " : "Estimate · "}${quote.expiresAt ? `valid until ${expiryTime}` : expiryTime}${stopStatus}`);
   quoteDetails.hidden = false;
   quoteEmpty.hidden = true;
   quoteError.hidden = true;
@@ -1655,15 +1658,18 @@ const paymentMethodLabels = Object.freeze({
 
 function updatePaymentMethodCopy() {
   const method = paymentMethodSelect.value;
-  cardPaymentOption.disabled = !stripeTestPaymentsOpen();
-  paymentMethodSelect.disabled = !stripeTestPaymentsOpen();
-  $("#repeat-weekly-toggle").checked = false;
+  cardPaymentOption.disabled = !stripePaymentsOpen();
+  paymentMethodSelect.disabled = !stripePaymentsOpen();
+  if (!weeklyBookingsEnabled) $("#repeat-weekly-toggle").checked = false;
+  $("#weekly-bookings-disabled").hidden = weeklyBookingsEnabled;
   $("#repeat-weekly-toggle").disabled = !weeklyBookingsEnabled;
-  $("#recurrence-options").hidden = !weeklyBookingsEnabled;
-  $("#request-recurring-button").hidden = true;
-  if (!stripeTestPaymentsOpen() || !bookingRequestsEnabled) {
+  $("#recurrence-options").hidden = !$("#repeat-weekly-toggle").checked;
+  if (!stripePaymentsOpen() || !bookingRequestsEnabled) {
     text("#payment-method-note", "Card payments and ride requests are closed in this preview. No booking or payment will be placed.");
     text("#request-ride-note", "Ride requests are unavailable while the launch checks are incomplete.");
+  } else if ($("#repeat-weekly-toggle").checked) {
+    text("#payment-method-note", "Authorize each ride separately in your ride history. Each hold is charged only after a driver accepts.");
+    text("#request-ride-note", "Saving a schedule places no holds. Drivers only see rides you authorize.");
   } else {
     text("#payment-method-note", "Card authorization uses Stripe’s secure in-app form. The card is held at request time and charged only after a driver accepts.");
     text("#request-ride-note", "Review the trip and confirm a card authorization in the next step. The driver sees the request after the hold is in place.");
@@ -1685,7 +1691,7 @@ function paymentStatusCopy(status, method = "card", bookingStatus = "") {
   }
   if (normalized === "cancelled") return "The ride was cancelled. No further payment is due.";
   if (method !== "card") return "This ride has an unsupported payment method. Contact Steadlane before paying.";
-  if (!stripeTestPaymentsOpen() && method === "card") return "Card authorization is not set up in this preview.";
+  if (!stripePaymentsOpen() && method === "card") return "Card authorization is not set up in this preview.";
   const labels = {
     method_required: "Choose a payment method for this ride.",
     authorization_pending: "Stripe is setting up a temporary card hold. The card has not been charged.",
@@ -1705,7 +1711,7 @@ function paymentStatusCopy(status, method = "card", bookingStatus = "") {
 function canStartCheckout(booking) {
   const paymentStatus = String(booking?.paymentStatus || "").toLowerCase();
   const bookingStatus = bookingStatusCopy(booking?.status);
-  return stripeTestPaymentsOpen() &&
+  return stripePaymentsOpen() &&
     isCustomerMode() &&
     booking?.paymentMethod === "card" &&
     ((bookingStatus === "requested" && ["authorization_pending", "authorization_failed", "authorization_expired"].includes(paymentStatus)) ||
@@ -1751,7 +1757,7 @@ function renderBookingStatus(booking, { focus = false } = {}) {
   for (const name of ["requested", "accepted", "declined", "cancelled"]) {
     hidden(`#booking-${name}`, name !== status);
   }
-  cancelRideButton.hidden = status !== "requested";
+  cancelRideButton.hidden = status !== "requested" && !cancellationTerms(booking);
   cancelRideButton.disabled = isCancellingBooking || !navigator.onLine;
   const paymentMessage = paymentStatusCopy(booking?.paymentStatus, booking?.paymentMethod, booking?.status);
   const pendingCardAuthorization = status === "requested" && booking?.paymentMethod === "card" &&
@@ -1849,11 +1855,11 @@ async function loadStripeJs() {
   }
 }
 
-function validateTestPayment(payment, expectedAmountCents = null) {
+function validateCardPayment(payment, expectedAmountCents = null) {
   return Boolean(
     payment && typeof payment === "object" &&
-    payment.testMode === true &&
-    typeof payment.publishableKey === "string" && /^pk_test_[A-Za-z0-9]+$/.test(payment.publishableKey) &&
+    stripePaymentsOpen() && payment.testMode === stripeTestMode &&
+    typeof payment.publishableKey === "string" &&
     payment.publishableKey === stripePublishableKey &&
     typeof payment.clientSecret === "string" && payment.clientSecret.length >= 24 && payment.clientSecret.length <= 512 &&
     typeof payment.paymentIntentId === "string" && payment.paymentIntentId.length <= 128 &&
@@ -1864,8 +1870,8 @@ function validateTestPayment(payment, expectedAmountCents = null) {
 }
 
 async function mountEmbeddedPayment({ payment, bookingId, purpose, button, feedback, tipId = null, expectedAmountCents = null }) {
-  if (!validateTestPayment(payment, expectedAmountCents)) {
-    throw new Error("This payment is not confirmed to be in Stripe test mode. No card form was opened.");
+  if (!validateCardPayment(payment, expectedAmountCents)) {
+    throw new Error("The card authorization does not match this ride. No card form was opened.");
   }
   const Stripe = await loadStripeJs();
   const stripe = Stripe(payment.publishableKey);
@@ -1876,8 +1882,10 @@ async function mountEmbeddedPayment({ payment, bookingId, purpose, button, feedb
   const element = elements.create("payment");
   const dialog = $("#payment-dialog");
   const amount = formatCurrency(payment.amountCents / 100, payment.currency.toUpperCase());
+  text("#payment-submit", stripeTestMode ? "Confirm test payment" : `Authorize ${amount}`);
+  text("#stripe-mode-label", stripeTestMode ? "Stripe test payment" : "Stripe card authorization");
   text("#payment-heading", purpose === "tip" ? "Send an optional tip" : "Authorize your card");
-  text("#payment-amount", purpose === "tip" ? `${amount} · separate optional tip · test mode` : `${amount} · card hold only · test mode`);
+  text("#payment-amount", purpose === "tip" ? `${amount} · separate optional tip · test mode` : `${amount} · card hold${stripeTestMode ? " · test mode" : " · charged when accepted"}`);
   text("#payment-description", purpose === "tip"
     ? "This optional tip is separate from the ride fare. The full tip amount goes to your driver; the tip is processed only in Stripe test mode."
     : "Your card details go directly to Stripe. This creates a temporary authorization, not a charge. Steadlane does not receive your full card number.");
@@ -1916,7 +1924,7 @@ async function mountEmbeddedPayment({ payment, bookingId, purpose, button, feedb
   });
   if (feedback) {
     feedback.hidden = false;
-    feedback.textContent = purpose === "tip" ? "Secure tip form opened in test mode." : "Secure card form opened in test mode.";
+    feedback.textContent = purpose === "tip" ? "Secure tip form opened in test mode." : stripeTestMode ? "Secure card form opened in test mode." : "Secure card form opened.";
   }
   if (button) button.disabled = true;
 }
@@ -1926,12 +1934,12 @@ async function submitEmbeddedPayment(event) {
   const payment = activeStripePayment;
   if (!payment || payment.submitting || !navigator.onLine) return;
   if (
-    !stripeTestPaymentsOpen() ||
+    !stripePaymentsOpen() ||
     (payment.purpose === "ride" && (!bookingRequestsEnabled || !isCustomerMode())) ||
     (payment.purpose === "tip" && (!driverTipsEnabled || !isCustomerMode()))
   ) {
     hidden("#payment-error", false);
-    text("#payment-error", "This test payment is no longer available. Close the form and refresh your ride history.");
+    text("#payment-error", "This payment is no longer available. Close the form and refresh your ride history.");
     return;
   }
 
@@ -1940,7 +1948,7 @@ async function submitEmbeddedPayment(event) {
   $("#payment-cancel").disabled = true;
   hidden("#payment-error", true);
   hidden("#payment-status", false);
-  text("#payment-status", "Confirming with Stripe in test mode…");
+  text("#payment-status", stripeTestMode ? "Confirming with Stripe in test mode…" : "Confirming with Stripe…");
   try {
     const result = await payment.stripe.confirmPayment({
       elements: payment.elements,
@@ -1948,10 +1956,10 @@ async function submitEmbeddedPayment(event) {
       redirect: "if_required",
     });
     if (activeStripePayment !== payment) return;
-    if (result?.error) throw new Error(result.error.message || "Stripe could not confirm this test payment.");
+    if (result?.error) throw new Error(result.error.message || "Stripe could not confirm this payment.");
     const intent = result?.paymentIntent;
     if (
-      !intent || intent.id !== payment.paymentIntentId ||
+      !intent || intent.livemode !== !stripeTestMode || intent.id !== payment.paymentIntentId ||
       intent.currency !== "usd" || intent.amount !== payment.amountCents
     ) throw new Error("Stripe returned a payment that does not match this ride. Refresh before trying again.");
 
@@ -2002,7 +2010,7 @@ async function submitEmbeddedPayment(event) {
     if (activeStripePayment !== payment) return;
     hidden("#payment-status", true);
     hidden("#payment-error", false);
-    text("#payment-error", errorMessage(error, "The test payment could not be confirmed. Check the ride status before trying again."));
+    text("#payment-error", errorMessage(error, "The payment could not be confirmed. Check the ride status before trying again."));
   } finally {
     if (activeStripePayment === payment) {
       payment.submitting = false;
@@ -2031,7 +2039,7 @@ async function startCheckout({ bookingId, button, feedback }) {
     feedback.hidden = false;
     feedback.textContent = "Opening the secure card form…";
   }
-  bookingStatusMessage.textContent = "Opening the secure Stripe test card form…";
+  bookingStatusMessage.textContent = "Opening the secure Stripe card form…";
 
   try {
     const result = await bookingApi.createBookingPaymentIntent({ bookingId });
@@ -2335,7 +2343,7 @@ async function loadCustomerDriverPreferences(pickupAt) {
   hidden("#customer-favorites-error", true);
   hidden("#customer-favorites-status", true);
   text(".customer-driver-preferences > .input-hint", currentTrip?.recurrence
-    ? "A selected driver is first, followed by your favorites in order, then other eligible drivers. Weekly requests are disabled in this preview."
+    ? "A selected driver is first, followed by your favorites in order, then other eligible drivers. Availability is checked for each pickup."
     : "Choose a driver to receive your request first. If they cannot accept, dispatch tries your favorites in order, then other eligible drivers. Selection is not a guarantee.");
   $("#customer-driver-options").hidden = true;
   try {
@@ -2387,7 +2395,7 @@ async function requestRide() {
     setFormError(rideFormError, "Get an authenticated, fully priced estimate before requesting this ride.");
     return;
   }
-  if (!bookingRequestsEnabled || !stripeTestPaymentsOpen()) {
+  if (!bookingRequestsEnabled || !stripePaymentsOpen()) {
     setFormError(rideFormError, "Ride requests and card payments are closed while launch checks are incomplete.");
     return;
   }
@@ -2438,10 +2446,77 @@ async function requestRide() {
 }
 
 async function requestRecurringRides() {
-  setFormError(rideFormError, "Weekly ride requests are unavailable until card authorization and dispatch are verified.");
+  const button = $("#request-recurring-button");
+  const plan = currentTrip?.recurrence;
+  if (!weeklyBookingsEnabled || !plan || button.disabled || button.hidden || isRequestingBooking || !navigator.onLine) return;
+  if (!currentQuote?.id || Date.parse(currentQuote.expiresAt) <= Date.now()) return setQuoteExpired();
+  const count = plan.occurrences.length;
+  if (!window.confirm(`Save ${count} pickup(s) at ${plan.pickupTime} Eastern for ${formatCurrency(currentQuote.fare.total)} each? Authorize each ride separately in ride history.`)) return;
+  const quote = currentQuote;
+  bookingIdempotencyKey ||= createIdempotencyKey();
+  isRequestingBooking = true;
+  button.disabled = true;
+  try {
+    const { series, bookings } = await bookingApi.createRecurringBooking({
+      quoteId: quote.id, idempotencyKey: bookingIdempotencyKey, paymentMethod: "card",
+      requestedDriverId: preferredDriverId, weekdays: plan.weekdays, startDate: plan.startDate,
+      endDate: plan.endDate, pickupTime: plan.pickupTime,
+    });
+    if (currentQuote === quote) {
+      currentRecurringSeries = series;
+      bookingIdempotencyKey = null;
+      bookingStatus.hidden = false;
+      hidden("#recurring-booking-state", false);
+      text("#recurring-booking-message", `${bookings.length} pickup(s) saved. Open ride history to authorize each ride before a driver can accept it.`);
+      bookingStatus.focus();
+    }
+    await loadHistory({ quiet: true });
+  } catch (error) {
+    if (currentQuote === quote) setFormError(rideFormError, errorMessage(error, "Check ride history before retrying."));
+  } finally {
+    isRequestingBooking = false;
+    if (currentQuote) updateQuoteActions(currentQuote);
+  }
+}
+
+function cancellationTerms(booking, driver = false) {
+  if (booking?.paymentStatus !== "paid") return null;
+  const status = booking.status === "accepted" ? "assigned" : booking.status;
+  if (!["assigned", "driver_en_route", "arrived", "in_progress"].includes(status)) return null;
+  if (!Number.isFinite(booking.fareTotal) || booking.fareTotal <= 0) return null;
+  const cents = Math.round(100 * booking.fareTotal);
+  const feeCents = driver || status === "assigned" ? 0 : Math.floor(cents / 2);
+  const fee = formatCurrency(feeCents / 100, "USD");
+  const refund = formatCurrency((cents - feeCents) / 100, "USD");
+  const message = driver ? `Cancel this ride and refund the passenger ${refund}?`
+    : feeCents ? `Your driver has left for pickup. Cancel for a 50% fee of ${fee}? Your refund will be ${refund}.`
+      : `Cancel for free? Your refund will be ${refund}.`;
+  return { message, expectedStatus: status, feeCents };
+}
+
+async function cancelAcceptedRide(booking, driver, button) {
+  const terms = cancellationTerms(booking, driver);
+  if (!terms || button.disabled || !navigator.onLine || !window.confirm(terms.message)) return;
+  button.disabled = true;
+  const output = driver ? $("#driver-action-status") : bookingStatusMessage;
+  try {
+    const result = await bookingApi.cancelBooking({ bookingId: booking.id, expectedStatus: terms.expectedStatus, feeCents: terms.feeCents });
+    if (driver) {
+      if (driverLocationSession?.bookingId === booking.id) await stopDriverLocationSharing({ clearRemote: false });
+      await loadDriverQueue({ quiet: true });
+    } else {
+      if (currentBooking?.id === booking.id) renderBookingStatus(result.booking);
+      await loadHistory({ quiet: true });
+    }
+    output.textContent = "Ride cancelled. Refund requested. Your bank may take time to post it.";
+  } catch (error) {
+    output.textContent = errorMessage(error, "Review the latest ride status before trying again.");
+    button.disabled = false;
+  }
 }
 
 async function cancelRide() {
+  if (currentBooking && cancellationTerms(currentBooking)) return cancelAcceptedRide(currentBooking, false, cancelRideButton);
   if (!currentBooking?.id || isCancellingBooking || !navigator.onLine) return;
   isCancellingBooking = true;
   cancelRideButton.disabled = true;
@@ -3750,7 +3825,7 @@ async function loadHistory({ quiet = false } = {}) {
           : "Your rating was sent. Your comment is visible only to your assigned driver.";
       }
       const tipSection = fragment.querySelector("[data-ride-tip]");
-      tipSection.hidden = !driverTipsEnabled || !stripeTestPaymentsOpen() || !completed;
+      tipSection.hidden = !driverTipsEnabled || !stripePaymentsOpen() || !completed;
       const tipButton = fragment.querySelector("[data-tip-open]");
       tipButton.dataset.bookingId = booking.id;
       const dispatch = fragment.querySelector("[data-history-dispatch]");
@@ -3763,6 +3838,14 @@ async function loadHistory({ quiet = false } = {}) {
       payButton.textContent = checkoutButtonLabel(booking.paymentStatus);
       payButton.dataset.bookingId = booking.id;
       payButton.setAttribute("aria-label", `${checkoutButtonLabel(booking.paymentStatus)} for ride to ${booking.destinationLabel || "your destination"}`);
+      if (cancellationTerms(booking)) {
+        const cancel = document.createElement("button");
+        cancel.type = "button";
+        cancel.className = "button button--quiet";
+        cancel.textContent = "Review cancellation";
+        cancel.addEventListener("click", () => cancelAcceptedRide(booking, false, cancel));
+        fragment.querySelector("[data-history-cancel-series]").after(cancel);
+      }
       const cancelSeriesButton = fragment.querySelector("[data-history-cancel-series]");
       if (booking.recurringSeriesId && String(booking.status).toLowerCase() === "pending" && !cancellableSeries.has(booking.recurringSeriesId)) {
         cancellableSeries.add(booking.recurringSeriesId);
@@ -4018,7 +4101,7 @@ async function refreshRideTip(bookingId, { quiet = false } = {}) {
   const booking = historyBookings.get(bookingId);
   if (
     !booking || !bookingApi || !navigator.onLine || !driverTipsEnabled ||
-    !stripeTestPaymentsOpen() || !isCustomerMode() || String(booking.status).toLowerCase() !== "completed"
+    !stripePaymentsOpen() || !isCustomerMode() || String(booking.status).toLowerCase() !== "completed"
   ) return null;
   try {
     const result = await bookingApi.getBookingTip({ bookingId });
@@ -4046,7 +4129,7 @@ async function openRideTip(button) {
   const booking = historyBookings.get(bookingId);
   if (
     !bookingId || !booking || !driverTipsEnabled || !isCustomerMode() ||
-    !stripeTestPaymentsOpen() || String(booking.status).toLowerCase() !== "completed" || !bookingApi || !navigator.onLine ||
+    !stripePaymentsOpen() || String(booking.status).toLowerCase() !== "completed" || !bookingApi || !navigator.onLine ||
     tipRequestInFlight.has(bookingId)
   ) return;
   const item = button.closest(".history-item");
@@ -4121,12 +4204,12 @@ async function openRideTip(button) {
 }
 
 async function openTipCardForm({ bookingId, amountCents, submit, status, error }) {
-  if (!stripeTestPaymentsOpen() || !driverTipsEnabled || !isCustomerMode()) {
+  if (!stripePaymentsOpen() || !driverTipsEnabled || !isCustomerMode()) {
     throw new Error("Tips are not available until test-mode card payments are configured.");
   }
   const result = await bookingApi.createTipPaymentIntent({ bookingId, amountCents });
   const payment = result?.payment;
-  if (!validateTestPayment(payment, amountCents) || !isUuidValue(payment.tipId)) {
+  if (!validateCardPayment(payment, amountCents) || !isUuidValue(payment.tipId)) {
     throw new Error("This tip is not confirmed to be a Stripe test payment. No card form was opened.");
   }
   activeCheckoutBookingId = bookingId;
@@ -4149,7 +4232,7 @@ async function submitRideTipForm(event) {
   const booking = historyBookings.get(bookingId);
   if (
     !bookingId || !booking || !bookingApi || !navigator.onLine ||
-    !driverTipsEnabled || !stripeTestPaymentsOpen() || !isCustomerMode() ||
+    !driverTipsEnabled || !stripePaymentsOpen() || !isCustomerMode() ||
     String(booking.status).toLowerCase() !== "completed" ||
     tipRequestInFlight.has(bookingId)
   ) return;
@@ -4529,6 +4612,14 @@ function renderDriverBookings(bookings) {
     for (const button of fragment.querySelectorAll("[data-action='accept'], [data-action='decline']")) {
       button.hidden = !isPending;
     }
+    if (cancellationTerms(booking, true)) {
+      const cancel = document.createElement("button");
+      cancel.type = "button";
+      cancel.className = "button button--quiet";
+      cancel.textContent = "Cancel and refund passenger";
+      cancel.addEventListener("click", () => cancelAcceptedRide(booking, true, cancel));
+      fragment.querySelector("[data-driver-lifecycle]").after(cancel);
+    }
     const lifecycleButton = fragment.querySelector("[data-driver-lifecycle]");
     const nextStatus = nextRideStatuses[String(booking.status || "").toLowerCase()];
     lifecycleButton.dataset.bookingId = booking.id;
@@ -4849,7 +4940,7 @@ async function loadDriverAvailability() {
       start.required = enabled;
       end.required = enabled;
       start.value = enabled ? String(byDay.get(day).startTime || "").slice(0, 5) : "";
-      end.value = enabled ? String(byDay.get(day).endTime || "").slice(0, 5) : "";
+      end.value = enabled ? byDay.get(day).endTime === "24:00" ? "00:00" : String(byDay.get(day).endTime || "").slice(0, 5) : "";
     }
     driverAvailabilityLoaded = true;
     hidden("#availability-empty", availability.length > 0);
@@ -4888,13 +4979,13 @@ async function saveDriverAvailability(event) {
       setFormError($("#availability-form-error"), `${row.querySelector("span").textContent} needs a start and end time.`);
       return;
     }
-    if (end.value <= start.value) {
+    if (end.value !== "00:00" && end.value <= start.value) {
       end.setCustomValidity("End time must be later than start time. Overnight availability is not supported.");
       end.focus();
       setFormError($("#availability-form-error"), `${row.querySelector("span").textContent} must end later than it starts. Overnight windows aren’t supported.`);
       return;
     }
-    availability.push({ dayOfWeek: day, startTime: start.value, endTime: end.value });
+    availability.push({ dayOfWeek: day, startTime: start.value, endTime: end.value === "00:00" ? "24:00" : end.value });
   }
 
   isSavingAvailability = true;
@@ -6105,7 +6196,7 @@ async function initializeApplication() {
     accountConfigurationUnavailable = false;
     supabaseProjectUrl = configuration.supabaseUrl;
     bookingRequestsEnabled = configuration.bookingRequestsEnabled === true;
-    stripePaymentsEnabled = configuration.stripePaymentsEnabled === true;
+    stripePaymentsEnabled = configuration.stripePaymentsEnabled === true && typeof configuration.stripeTestMode === "boolean";
     stripeTestMode = configuration.stripeTestMode === true;
     stripePublishableKey = typeof configuration.stripePublishableKey === "string"
       ? configuration.stripePublishableKey
@@ -6122,7 +6213,13 @@ async function initializeApplication() {
     updatePaymentMethodCopy();
     if (currentQuote) updateQuoteActions(currentQuote);
     authClient = createAuthClient(configuration);
-    bookingApi = createBookingApi(authClient);
+    if (bookingRequestsEnabled && stripePaymentsOpen() && !stripeTestMode) {
+      text("#pricing-heading", "Current rates");
+      text("#header-beta-note", "Ohio, Kentucky and Indiana");
+    }
+    weeklyBookingsEnabled = configuration.weeklyBookingsEnabled === true && bookingRequestsEnabled && stripePaymentsOpen();
+    bookingApi = createBookingApi(authClient, { weeklyBookingsEnabled, live: stripePaymentsOpen() && !stripeTestMode });
+    syncScheduleMode();
   } catch (error) {
     authClient = null;
     accountConfigurationUnavailable = true;
@@ -6479,7 +6576,7 @@ $("#sign-out-button").addEventListener("click", async () => {
   }
 });
 
-for (const button of [...passengerNavButtons, ...$$(".local-nav__button")]) {
+for (const button of $$("[data-passenger-panel-target]")) {
   button?.addEventListener("click", () => showPassengerPanel(button.dataset.passengerPanelTarget));
 }
 

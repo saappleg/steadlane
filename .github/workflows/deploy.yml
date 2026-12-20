@@ -23,8 +23,11 @@ jobs:
         with:
           node-version: '22'
 
-      - name: Run tests
-        run: npm test
+      - name: Install locked dependencies
+        run: npm ci
+
+      - name: Run tests and database rehearsal
+        run: npm run check
 
       - name: Check Cloudflare credentials are configured
         shell: bash

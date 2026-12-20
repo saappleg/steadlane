@@ -158,3 +158,22 @@ test("live Stripe secrets and live PaymentIntents are rejected", async (t) => {
   await assert.rejects(() => retrieveStripeRidePaymentIntent({ STRIPE_SECRET_KEY: SECRET_KEY }, "pi_steadlane001", 2_800), /payment outside the expected test authorization/);
   assert.equal(fetchCalls, 1);
 });
+
+test("solo card authorization requires explicit mode, matching key and matching response", async t => {
+  const env = { STRIPE_MODE: "live", STRIPE_SECRET_KEY: SECRET_KEY.replace("_test_", "_live_") };
+  const input = { paymentAttemptId: PAYMENT_ATTEMPT_ID, bookingId: BOOKING_ID, amountCents: 2000 };
+  let calls = 0;
+  installStripeFetch(t, async (url, init) => {
+    calls++;
+    assert.equal(new URL(url).pathname, "/v1/payment_intents");
+    assert.equal(new URLSearchParams(init.body).get("capture_method"), "manual");
+    return stripeResponse({id:"pi_solo",client_secret:"pi_solo_secret_example",amount:2000,currency:"usd",capture_method:"manual",livemode:calls===1});
+  });
+  await assert.rejects(createStripeRidePaymentIntent({...env, STRIPE_MODE: "test"}, input));
+  await assert.rejects(createStripeRidePaymentIntent({...env, STRIPE_SECRET_KEY: SECRET_KEY}, input));
+  await assert.rejects(createStripeTipPaymentIntent(env, input));
+  assert.equal(calls, 0);
+  assert.equal((await createStripeRidePaymentIntent(env, input)).paymentIntentId, "pi_solo");
+  await assert.rejects(createStripeRidePaymentIntent(env, input));
+  assert.equal(calls, 2);
+});

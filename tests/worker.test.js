@@ -52,6 +52,7 @@ function makeSupportEnabledTestEnv(overrides = {}) {
 function makeBookingEnabledTestEnv(overrides = {}) {
   return makeEnv({
     BOOKING_ENABLED: "true",
+    STRIPE_REFUNDS_ENABLED: "true",
     STRIPE_PAYMENTS_ENABLED: "true",
     STRIPE_SECRET_KEY,
     STRIPE_PUBLISHABLE_KEY,
@@ -172,6 +173,7 @@ test("GET /api/config exposes only the public Supabase URL and publishable key",
 
   const paymentsReady = await worker.fetch(apiRequest("/api/config"), makeEnv({
     BOOKING_ENABLED: "true",
+    STRIPE_REFUNDS_ENABLED: "true",
     STRIPE_PAYMENTS_ENABLED: "true",
     STRIPE_SECRET_KEY,
     STRIPE_PUBLISHABLE_KEY: "pk_test_steadlane_test_worker_publishable_key_001",
@@ -433,7 +435,7 @@ test("GET /api/rates reports the known schedule and includes the approved stop p
     provisional: true,
     rates: {
       baseFare: 3,
-      perMile: 1.8,
+      perMile: 1,
       perMinute: 0.3,
       minimumFare: 5,
       bookingFee: 1,
@@ -1283,7 +1285,7 @@ test("anonymous route estimates work without Supabase and never persist a quote"
   assert.equal(payload.quote.expiresAt, null);
   assert.equal(payload.quote.bookingEligible, false);
   assert.equal(payload.quote.fare.bookable, true);
-  assert.equal(payload.quote.fare.total, 6.1);
+  assert.equal(payload.quote.fare.total, 6);
   assert.equal(calls.length, 3);
   assert.equal(calls.some((url) => url.origin === SUPABASE_URL), false);
 });
@@ -1533,9 +1535,9 @@ test("multi-stop route estimates preserve stops, flatten route legs, and include
   ]);
   assert.equal(payload.quote.fare.stopCount, 1);
   assert.equal(payload.quote.fare.stopCharge, 2);
-  assert.equal(payload.quote.fare.knownSubtotal, 28);
+  assert.equal(payload.quote.fare.knownSubtotal, 20);
   assert.equal(payload.quote.fare.bookable, true);
-  assert.equal(payload.quote.fare.total, 30);
+  assert.equal(payload.quote.fare.total, 22);
   assert.equal(payload.quote.bookingEligible, false);
   assert.equal(calls.length, 4);
 });
@@ -2052,7 +2054,7 @@ test("driver availability reads and saves normalized weekly windows through the 
       assert.equal(headers.get("authorization"), `Bearer ${USER_TOKEN}`);
       return jsonResponse([
         { day_of_week: 1, start_time: "08:30:00", end_time: "12:00:00" },
-        { day_of_week: 5, start_time: "13:15:00", end_time: "18:00:00" },
+        { day_of_week: 5, start_time: "13:15:00", end_time: "24:00:00" },
       ]);
     }
     if (url.origin === SUPABASE_URL && url.pathname === "/rest/v1/rpc/set_driver_availability") {
@@ -2061,7 +2063,7 @@ test("driver availability reads and saves normalized weekly windows through the 
       assert.deepEqual(JSON.parse(init.body), {
         p_availability: [
           { day_of_week: 2, start_time: "09:00", end_time: "12:30" },
-          { day_of_week: 6, start_time: "10:15", end_time: "16:45" },
+          { day_of_week: 6, start_time: "10:15", end_time: "24:00" },
         ],
       });
       return new Response(null, { status: 204 });
@@ -2078,7 +2080,7 @@ test("driver availability reads and saves normalized weekly windows through the 
   assert.deepEqual(getPayload, {
     availability: [
       { dayOfWeek: 1, startTime: "08:30", endTime: "12:00" },
-      { dayOfWeek: 5, startTime: "13:15", endTime: "18:00" },
+      { dayOfWeek: 5, startTime: "13:15", endTime: "24:00" },
     ],
   });
 
@@ -2088,7 +2090,7 @@ test("driver availability reads and saves normalized weekly windows through the 
       headers: { authorization: `Bearer ${USER_TOKEN}` },
       body: {
         availability: [
-          { dayOfWeek: 6, startTime: "10:15", endTime: "16:45" },
+          { dayOfWeek: 6, startTime: "10:15", endTime: "24:00" },
           { dayOfWeek: 2, startTime: "09:00", endTime: "12:30" },
         ],
       },
@@ -2100,7 +2102,7 @@ test("driver availability reads and saves normalized weekly windows through the 
   assert.deepEqual(savePayload, {
     availability: [
       { dayOfWeek: 2, startTime: "09:00", endTime: "12:30" },
-      { dayOfWeek: 6, startTime: "10:15", endTime: "16:45" },
+      { dayOfWeek: 6, startTime: "10:15", endTime: "24:00" },
     ],
   });
   assert.equal(calls.length, 6);
@@ -2304,7 +2306,7 @@ test("booking creation atomically saves payment method and requested-driver disp
       body: { quoteId, idempotencyKey, paymentMethod: "card", requestedDriverId },
     }),
     makeEnv({
-      BOOKING_ENABLED: "true", STRIPE_PAYMENTS_ENABLED: "true", STRIPE_SECRET_KEY,
+      BOOKING_ENABLED: "true", STRIPE_REFUNDS_ENABLED: "true", STRIPE_PAYMENTS_ENABLED: "true", STRIPE_SECRET_KEY,
       STRIPE_PUBLISHABLE_KEY: "pk_test_steadlane_test_worker_publishable_key_001", STRIPE_WEBHOOK_SECRET,
     }),
   );
@@ -2629,7 +2631,7 @@ test("legacy hosted Checkout stays closed and does not contact Stripe or Supabas
   assert.equal(upstreamCalls, 0);
 });
 
-test("booking PaymentIntent is test-only, card-only, and persisted before it is returned", async (t) => {
+test("booking PaymentIntent is in test mode by default, card-only, and persisted before it is returned", async (t) => {
   const bookingId = "22222222-2222-4222-8222-222222222222";
   const attemptId = "77777777-7777-4777-8777-777777777777";
   const paymentIntentId = "pi_steadlaneauth001";
@@ -2670,7 +2672,7 @@ test("booking PaymentIntent is test-only, card-only, and persisted before it is 
     assert.fail(`Unexpected request: ${method} ${url.href}`);
   });
   const env = makeEnv({
-    BOOKING_ENABLED: "true", STRIPE_PAYMENTS_ENABLED: "true", STRIPE_SECRET_KEY,
+    BOOKING_ENABLED: "true", STRIPE_REFUNDS_ENABLED: "true", STRIPE_PAYMENTS_ENABLED: "true", STRIPE_SECRET_KEY,
     STRIPE_PUBLISHABLE_KEY: publishableKey, STRIPE_WEBHOOK_SECRET,
   });
   const response = await worker.fetch(apiRequest(`/api/bookings/${bookingId}/payment-intent`, {
@@ -2685,7 +2687,7 @@ test("booking PaymentIntent is test-only, card-only, and persisted before it is 
   assert.equal(calls.some(({ url }) => url.pathname === "/rest/v1/rpc/create_booking_with_dispatch"), false);
 });
 
-test("live Stripe credentials and client-supplied payment amounts fail closed", async (t) => {
+test("live Stripe credentials in test mode and client-supplied payment amounts fail closed", async (t) => {
   let databaseRpcCalls = 0;
   let stripeCalls = 0;
   installFetchMock(t, async (input) => {
@@ -3072,7 +3074,7 @@ test("scheduled tip settlement records Stripe transfer failures for bounded retr
   ]);
 });
 
-test("Stripe webhook verifies a card authorization and sends its exact state to the server RPC", async (t) => {
+for (const live of [false, true]) test("Stripe webhook verifies the card authorization and mode, live=" + live, async (t) => {
   const paymentAttemptId = "77777777-7777-4777-8777-777777777777";
   const bookingId = "22222222-2222-4222-8222-222222222222";
   const paymentIntentId = "pi_steadlane001";
@@ -3091,7 +3093,7 @@ test("Stripe webhook verifies a card authorization and sends its exact state to 
     assert.deepEqual(JSON.parse(init.body), {
       p_event_id: "evt_steadlanepaid001",
       p_event_type: "payment_intent.amount_capturable_updated",
-      p_livemode: false,
+      p_livemode: live,
       p_payment_attempt_id: paymentAttemptId,
       p_booking_id: bookingId,
       p_checkout_session_id: null,
@@ -3113,10 +3115,10 @@ test("Stripe webhook verifies a card authorization and sends its exact state to 
     id: "evt_steadlanepaid001",
     type: "payment_intent.amount_capturable_updated",
     created: eventCreated,
-    livemode: false,
+    livemode: live,
     data: {
       object: {
-        id: paymentIntentId,
+        id: paymentIntentId, livemode: live,
         metadata: {
           steadlane_booking_id: bookingId,
           steadlane_payment_attempt_id: paymentAttemptId,
@@ -3145,7 +3147,7 @@ test("Stripe webhook verifies a card authorization and sends its exact state to 
   });
 
   const response = await worker.fetch(request, makeEnv({
-    STRIPE_WEBHOOK_SECRET,
+    STRIPE_WEBHOOK_SECRET, STRIPE_MODE: live ? "live" : "test",
     SUPABASE_SECRET_KEY,
   }));
   const payload = await response.json();
@@ -5145,5 +5147,104 @@ test("support and privacy contacts remain reachable with in-app support disabled
     assert.ok(page.includes('href="mailto:support@steadlane.now"'));
     assert.ok(page.includes('href="/privacy"'));
     if (name !== "index") assert.ok(page.includes('href="mailto:privacy@steadlane.now"'));
+  }
+});
+
+test("refund processor uses the claimed amount and booking idempotency key even with new charges off", async t => {
+  const id = "11223344-1111-4111-8111-111111111111";
+  const paths = [];
+  let claims = 0;
+  installFetchMock(t, async (url, init) => {
+    const path = new URL(url).pathname;
+    paths.push(path);
+    if (path.endsWith("/claim_ride_refund")) return jsonResponse(claims++ ? {} : {
+      bookingId: id, paymentIntentId: "pi_synthetic", refundCents: 1400,
+    });
+    if (path === "/v1/refunds") {
+      assert.equal(new Headers(init.headers).get("idempotency-key"), "steadlane-cancel-" + id);
+      assert.equal(new URLSearchParams(init.body).get("amount"), "1400");
+      return jsonResponse({id:"re_synthetic", payment_intent:"pi_synthetic", currency:"usd", amount:1400, status:"succeeded"});
+    }
+    assert.equal(path,"/rest/v1/rpc/note_ride_refund");
+    assert.deepEqual(JSON.parse(init.body),{p_booking_id:id,p_refund_id:"re_synthetic"});
+    return jsonResponse(true);
+  });
+  await worker.scheduled({},makeBookingEnabledTestEnv({STRIPE_PAYMENTS_ENABLED:"false",STRIPE_REFUNDS_ENABLED:"true"}),{});
+  assert.equal(paths.length,4);
+});
+
+test("missing refund processing closes both booking paths even with Stripe configured", async () => {
+  const env = makeBookingEnabledTestEnv({ WEEKLY_BOOKINGS_ENABLED: "true", STRIPE_REFUNDS_ENABLED: undefined });
+  const config = await (await worker.fetch(apiRequest("/api/config"), env)).json();
+  assert.equal(config.bookingRequestsEnabled, false);
+  assert.equal(config.weeklyBookingsEnabled, false);
+});
+
+test("weekly card client sends one schedule to the authenticated Worker without charging the series", async (t) => {
+  const { createBookingApi } = await import("../src/booking-api.js");
+  const env = makeBookingEnabledTestEnv({ WEEKLY_BOOKINGS_ENABLED: "true" });
+  assert.equal((await (await worker.fetch(apiRequest("/api/config"), env)).json()).weeklyBookingsEnabled, true);
+  const seriesId = "66666666-6666-4666-8666-666666666666";
+  const quoteId = "22222222-2222-4222-8222-222222222222";
+  const idempotencyKey = "33333333-3333-4333-8333-333333333333";
+  const input = { quoteId, idempotencyKey, weekdays: [1], startDate: "2027-01-04", endDate: "2027-01-11", pickupTime: "12:00", paymentMethod: "card" };
+  const oldWindow = globalThis.window;
+  globalThis.window = { location: { origin: APP_ORIGIN } };
+  t.after(() => { if (oldWindow === undefined) delete globalThis.window; else globalThis.window = oldWindow; });
+  let calls = 0;
+  installFetchMock(t, async (target, init) => {
+    const url = new URL(target);
+    if (url.origin === APP_ORIGIN) {
+      const req = new Request(url, init);
+      req.headers.set("origin", APP_ORIGIN);
+      return worker.fetch(req, env);
+    }
+    if (url.pathname === "/auth/v1/user") return jsonResponse({ id: USER_ID, email: "passenger@example.test" });
+    if (url.pathname === "/rest/v1/profiles") return jsonResponse([{ id: USER_ID, role: "passenger" }]);
+    if (url.pathname === "/rest/v1/booking_contacts") return jsonResponse([]);
+    if (url.pathname === "/rest/v1/rpc/create_recurring_bookings_with_dispatch") {
+      calls++;
+      assert.equal(new Headers(init.headers).get("authorization"), "Bearer " + USER_TOKEN);
+      const body = JSON.parse(init.body);
+      assert.equal(body.p_payment_method, "card");
+      assert.equal(body.p_idempotency_key, idempotencyKey);
+      assert.deepEqual(body.p_weekdays, [1]);
+      return jsonResponse({ series: { id: seriesId }, bookings: [quoteId, idempotencyKey].map(id => ({
+        id, recurring_series_id: seriesId, payment_method: "card", payment_status: "authorization_pending", status: "pending",
+      })) });
+    }
+    assert.fail("Unexpected request " + url.pathname);
+  });
+  const api = createBookingApi({ getAccessToken: async () => USER_TOKEN }, { weeklyBookingsEnabled: true });
+  await assert.rejects(api.createRecurringBooking({ ...input, paymentMethod: "cash" }), /card checkout/);
+  const result = await api.createRecurringBooking(input);
+  assert.equal(calls, 1);
+  assert.equal(result.bookings.length, 2);
+  assert.ok(result.bookings.every(ride => ride.paymentStatus === "authorization_pending" && ride.recurringSeriesId === seriesId));
+});
+
+test("solo web launch needs matching keys, approval, lifecycle and a ready database", async t => {
+  const env = makeBookingEnabledTestEnv({
+    STRIPE_MODE: "live", RIDE_LIFECYCLE_ENABLED: "true", SOLO_LAUNCH_APPROVED: "true",
+    STRIPE_SECRET_KEY: STRIPE_SECRET_KEY.replace("sk_test_", "sk_live_"),
+    STRIPE_PUBLISHABLE_KEY: STRIPE_PUBLISHABLE_KEY.replace("pk_test_", "pk_live_"),
+    WEEKLY_BOOKINGS_ENABLED: "true", STRIPE_TIPS_ENABLED: "true", STRIPE_TIP_SETTLEMENT_ENABLED: "true",
+  });
+  let ready = false;
+  installFetchMock(t, async (target, init) => {
+    assert.equal(new URL(target).pathname, "/rest/v1/rpc/solo_payment_ready");
+    assert.equal(new Headers(init.headers).get("apikey"), SUPABASE_SECRET_KEY);
+    return jsonResponse(ready);
+  });
+  const config = async overrides => (await worker.fetch(apiRequest("/api/config"), {...env,...overrides})).json();
+  assert.equal((await config()).bookingRequestsEnabled,false);
+  ready = true;
+  const open = await config();
+  assert.equal(open.bookingRequestsEnabled,true);
+  assert.equal(open.stripeTestMode,false);
+  assert.equal(open.weeklyBookingsEnabled,false);
+  assert.equal(open.driverTipsEnabled,false);
+  for (const change of [{STRIPE_SECRET_KEY},{STRIPE_PUBLISHABLE_KEY},{SOLO_LAUNCH_APPROVED:"false"},{RIDE_LIFECYCLE_ENABLED:"false"},{STRIPE_REFUNDS_ENABLED:"false"}]) {
+    assert.equal((await config(change)).bookingRequestsEnabled,false);
   }
 });

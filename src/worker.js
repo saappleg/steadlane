@@ -2,6 +2,7 @@ import { calculateFareBreakdown, DEFAULT_RATES } from "./pricing.js";
 import { validateWeeklySchedule } from "./scheduling.js";
 import {
   cancelStripePaymentIntent,
+  refundCancelledRide,
   captureStripePaymentIntent,
   createStripeCheckoutSession,
   createStripeConnectAccount,
@@ -15,7 +16,7 @@ import {
   retrieveStripeTipPaymentIntent,
   retrieveStripeConnectAccount,
   retrieveStripeCheckoutSession,
-  verifyStripeWebhook,
+  verifyStripeWebhook, liveRides, validStripeKey,
 } from "./stripe.js";
 
 const MAX_API_BODY_BYTES = 20_000;
@@ -194,6 +195,9 @@ function addSecurityHeaders(response, env, secureRequest) {
 
 function publicStaticResponse(request) {
   const path = new URL(request.url).pathname;
+  if (path === "/favicon.ico" && ["GET", "HEAD"].includes(request.method)) {
+    return Response.redirect(new URL("/assets/steadlane-icon.svg", request.url), 302);
+  }
   const entry = path === "/robots.txt"
     ? { body: ROBOTS_CONTENT, contentType: "text/plain; charset=utf-8" }
     : path === "/sitemap.xml"
@@ -308,9 +312,9 @@ function stripePaymentsAreEnabled(env) {
     env.STRIPE_AUTOMATIC_TAX_ENABLED === "false";
   return env.STRIPE_PAYMENTS_ENABLED === "true" &&
     typeof env.STRIPE_SECRET_KEY === "string" &&
-    /^sk_test_[A-Za-z0-9_]{20,}$/.test(env.STRIPE_SECRET_KEY.trim()) &&
+    validStripeKey(env, env.STRIPE_SECRET_KEY, "sk") &&
     typeof env.STRIPE_PUBLISHABLE_KEY === "string" &&
-    /^pk_test_[A-Za-z0-9_]{20,}$/.test(env.STRIPE_PUBLISHABLE_KEY.trim()) &&
+    validStripeKey(env, env.STRIPE_PUBLISHABLE_KEY, "pk") &&
     typeof env.SUPABASE_SECRET_KEY === "string" &&
     env.SUPABASE_SECRET_KEY.trim().startsWith("sb_secret_") &&
     typeof env.STRIPE_WEBHOOK_SECRET === "string" &&
@@ -318,12 +322,17 @@ function stripePaymentsAreEnabled(env) {
     taxDisabled;
 }
 
+function weeklyRequestsEnabled(env) {
+  return !liveRides(env) && bookingRequestsEnabled(env) && env.WEEKLY_BOOKINGS_ENABLED === "true";
+}
+
 function bookingRequestsEnabled(env) {
-  return env.BOOKING_ENABLED === "true" && stripePaymentsAreEnabled(env);
+  return (!liveRides(env) || (env.RIDE_LIFECYCLE_ENABLED === "true" && env.SOLO_LAUNCH_APPROVED === "true")) &&
+    env.BOOKING_ENABLED === "true" && env.STRIPE_REFUNDS_ENABLED === "true" && stripePaymentsAreEnabled(env);
 }
 
 function tipCheckoutIsEnabled(env) {
-  return featureEnabled(env, "STRIPE_TIPS_ENABLED") &&
+  return !liveRides(env) && featureEnabled(env, "STRIPE_TIPS_ENABLED") &&
     featureEnabled(env, "STRIPE_TIP_SETTLEMENT_ENABLED") &&
     stripePaymentsAreEnabled(env);
 }
@@ -626,6 +635,7 @@ async function readUpstreamJson(response, serviceName) {
     }
     if (serviceName === "database" && payload?.code === "P0001") {
       const message = String(payload.message || "").toLowerCase();
+      if (message.includes("review cancellation again")) fail(409, "ride_changed", "The ride or payment status changed. Refresh and review the cancellation fee again.");
       if (message.includes("administrators cannot grant themselves driver access")) {
         fail(403, "driver_self_promotion_not_allowed", "A different account administrator must grant your driver access.");
       }
@@ -735,6 +745,9 @@ async function supabaseRequest(env, path, { method = "GET", accessToken, secretK
   const config = currentConfig(env);
   if (!config) fail(503, "supabase_not_configured", "The booking service is not configured yet.");
   const serverOnlyPostPaths = new Set([
+    "/rest/v1/rpc/solo_payment_ready",
+    "/rest/v1/rpc/claim_ride_refund",
+    "/rest/v1/rpc/note_ride_refund",
     "/rest/v1/rpc/prepare_booking_capture",
     "/rest/v1/rpc/record_booking_capture_failure",
     "/rest/v1/rpc/prepare_booking_reauthorization",
@@ -1816,9 +1829,18 @@ function normalizePaymentPreparation(result, bookingId) {
   return { ...result, booking_id: bookingId };
 }
 
+async function requireSoloReadiness(env) {
+  if (!liveRides(env)) return;
+  const ready = await supabaseRequest(env, "/rest/v1/rpc/solo_payment_ready", {
+    method: "POST", secretKey: requireSupabaseSecretKey(env), body: {},
+  });
+  if (ready !== true) fail(503, "solo_service_closed", "Ride requests are closed.");
+}
+
 async function createBookingPaymentIntent(env, user, bookingId) {
   requireBookingRequestsEnabled(env);
-  requireStripeTestKey(env);
+  await requireSoloReadiness(env);
+  requireStripeKey(env);
   if (!validUuid(bookingId)) fail(400, "invalid_booking_id", "The ride request ID is invalid.");
   const raw = await supabaseRequest(env, "/rest/v1/rpc/prepare_booking_payment_intent", {
     method: "POST", accessToken: user.token, body: { p_booking_id: bookingId },
@@ -1844,7 +1866,7 @@ async function createBookingPaymentIntent(env, user, bookingId) {
         body: { p_payment_attempt_id: prepared.payment_attempt_id },
       });
     }
-    fail(502, "stripe_unavailable", "Test-mode card authorization could not be prepared.");
+    fail(502, "stripe_unavailable", "Card authorization could not be prepared.");
   }
   if (!prepared.payment_intent_id) {
     try {
@@ -1864,13 +1886,13 @@ async function createBookingPaymentIntent(env, user, bookingId) {
     publishableKey: env.STRIPE_PUBLISHABLE_KEY.trim(),
     amountCents: payment.amountCents,
     currency: "usd",
-    testMode: true,
+    testMode: !liveRides(env),
   } };
 }
 
 async function getDriverConnectAccount(env, user) {
   requireFeatureEnabled(env, "STRIPE_TIPS_ENABLED", "tips_not_enabled", "Driver tips are not available yet.");
-  requireStripeTestKey(env);
+  requireStripeKey(env);
   const profile = await getProfile(user, env);
   if (profile.role !== "driver") fail(403, "driver_required", "Invited driver access is required for this action.");
   const result = await supabaseRequest(env, "/rest/v1/rpc/get_my_stripe_connect_account", {
@@ -1890,7 +1912,7 @@ async function getDriverConnectAccount(env, user) {
 
 async function createDriverConnectOnboarding(request, env, user) {
   requireFeatureEnabled(env, "STRIPE_TIPS_ENABLED", "tips_not_enabled", "Driver tips are not available yet.");
-  requireStripeTestKey(env);
+  requireStripeKey(env);
   const profile = await getProfile(user, env);
   if (profile.role !== "driver") fail(403, "driver_required", "Invited driver access is required for this action.");
   const body = await readJson(request);
@@ -1925,7 +1947,7 @@ async function createDriverConnectOnboarding(request, env, user) {
 
 async function createTipPaymentIntent(env, user, bookingId, request) {
   requireTipCheckoutEnabled(env);
-  requireStripeTestKey(env);
+  requireStripeKey(env);
   if (!validUuid(bookingId)) fail(400, "invalid_booking_id", "The ride request ID is invalid.");
   const body = await readJson(request);
   if (Object.keys(body).length !== 1 || !Number.isSafeInteger(body.amountCents) || body.amountCents < 50 || body.amountCents > 10_000) {
@@ -3064,7 +3086,7 @@ function validateAvailability(input) {
       typeof startTime !== "string" ||
       typeof endTime !== "string" ||
       !/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(startTime) ||
-      !/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(endTime) ||
+      (endTime !== "24:00" && !/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(endTime)) ||
       startTime >= endTime
     ) {
       fail(400, "invalid_availability", "Each window must be a same-day 24-hour time range that does not cross midnight.");
@@ -3076,6 +3098,7 @@ function validateAvailability(input) {
 }
 
 function normalizeAvailabilityTime(value) {
+  if (value === "24:00:00" || value === "24:00") return "24:00";
   if (typeof value !== "string" || !/^(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d{1,6})?)?$/.test(value)) {
     fail(502, "availability_invalid_response", "The availability service returned an invalid response.");
   }
@@ -3131,7 +3154,7 @@ async function createRecurringBooking(request, user, env) {
   if (
     Object.keys(body).some((key) => !["quoteId", "idempotencyKey", "weekdays", "startDate", "endDate", "pickupTime", "paymentMethod", "requestedDriverId"].includes(key)) ||
     !validUuid(body.quoteId) || !validUuid(body.idempotencyKey) ||
-    !paymentMethodIsValid(body.paymentMethod) || body.paymentMethod === "card" ||
+    body.paymentMethod !== "card" ||
     (hasRequestedDriver && body.requestedDriverId !== null && !validUuid(body.requestedDriverId)) ||
     (validUuid(body.requestedDriverId) && body.requestedDriverId === user.id)
   ) {
@@ -3306,7 +3329,7 @@ async function createBooking(request, env, user) {
   if (body.paymentMethod !== "card" || !paymentMethodIsValid(body.paymentMethod)) {
     fail(400, "card_payment_only", "Ride requests require in-app card checkout.");
   }
-  requireStripeTestKey(env);
+  requireStripeKey(env);
   const result = await supabaseRequest(env, "/rest/v1/rpc/create_booking_with_dispatch", {
     method: "POST",
     accessToken: user.token,
@@ -3370,10 +3393,36 @@ async function respondToBooking(request, env, user) {
   return { booking: bookingWithMetadata };
 }
 
+async function drainRideRefunds(env) {
+  if (env.STRIPE_REFUNDS_ENABLED !== "true" || !stripePaymentsAreEnabled({ ...env, STRIPE_PAYMENTS_ENABLED: "true" })) return;
+  const invoke = (name, body) => supabaseRequest(env, "/rest/v1/rpc/" + name, {
+    method: "POST", secretKey: requireSupabaseSecretKey(env), body,
+  });
+  for (let i = 0; i < 5; i++) {
+    const claim = await invoke("claim_ride_refund", {});
+    if (!claim?.bookingId) return;
+    const refundId = await refundCancelledRide(env, claim);
+    if (await invoke("note_ride_refund", { p_booking_id: claim.bookingId, p_refund_id: refundId }) !== true) {
+      throw new Error("Ride refund receipt could not be saved.");
+    }
+  }
+}
+
 async function cancelBooking(request, env, user, bookingId) {
   await requireCustomer(user, env);
   if (!validUuid(bookingId)) fail(400, "invalid_booking_id", "The ride request ID is invalid.");
-  await readJson(request);
+  const body = await readJson(request);
+  if (body?.expectedStatus !== undefined) {
+    if (!["assigned", "driver_en_route", "arrived", "in_progress"].includes(body.expectedStatus) ||
+        !Number.isSafeInteger(body.feeCents) || body.feeCents < 0) fail(400, "invalid_cancellation", "Review the cancellation fee.");
+    const booking = await supabaseRequest(env, "/rest/v1/rpc/cancel_accepted_ride", {
+      method: "POST", accessToken: user.token,
+      body: { p_booking_id: bookingId, p_expected_status: body.expectedStatus, p_fee_cents: body.feeCents },
+    });
+    if (booking?.id !== bookingId || booking.status !== "cancelled") fail(502, "booking_invalid_response", "Refresh your rides to verify the cancellation.");
+    try { await drainRideRefunds(env); } catch { /* The durable refund queue retries on schedule. */ }
+    return { booking };
+  }
   const result = await supabaseRequest(env, "/rest/v1/rpc/cancel_booking", {
     method: "POST",
     accessToken: user.token,
@@ -3744,9 +3793,9 @@ async function getDriverEarnings(env, user) {
   };
 }
 
-function requireStripeTestKey(env) {
+function requireStripeKey(env) {
   if (!stripePaymentsAreEnabled(env)) {
-    fail(503, "stripe_not_configured", "Test-mode payments are not configured yet.");
+    fail(503, "stripe_not_configured", "Card payments are not configured yet.");
   }
 }
 
@@ -3816,7 +3865,7 @@ async function prepareBookingReauthorization(env, bookingId, paymentAttemptId, p
 }
 
 async function captureAcceptedBooking(env, bookingId) {
-  requireStripeTestKey(env);
+  requireStripeKey(env);
   const prepared = await prepareBookingCapture(env, bookingId);
   if (!prepared.shouldCapture) return { paymentStatus: prepared.paymentStatus };
   try {
@@ -3869,7 +3918,7 @@ async function closeQueuedPayment(env, payment) {
 async function processPendingCardReleases(env, bookingIds = null) {
   if (!currentConfig(env) || typeof env.SUPABASE_SECRET_KEY !== "string" ||
     !env.SUPABASE_SECRET_KEY.startsWith("sb_secret_") || typeof env.STRIPE_SECRET_KEY !== "string" ||
-    !env.STRIPE_SECRET_KEY.startsWith("sk_test_")) return;
+    !validStripeKey(env, env.STRIPE_SECRET_KEY, "sk")) return;
   let claimed;
   try {
     claimed = await supabaseRequest(env, "/rest/v1/rpc/claim_pending_booking_payment_releases", {
@@ -4101,7 +4150,7 @@ async function createBookingCheckoutSession(request, env, user, bookingId) {
   if (Object.keys(body).length !== 0) {
     fail(400, "invalid_checkout_request", "Checkout uses the saved ride fare and does not accept payment details here.");
   }
-  requireStripeTestKey(env);
+  requireStripeKey(env);
   let prepared = await prepareBookingCheckout(env, user, bookingId);
   await closeStaleBookingPayments(env, bookingId, prepared.stale_payments);
   if (["paid", "partially_refunded", "refunded"].includes(prepared.payment_status)) {
@@ -4369,7 +4418,7 @@ async function handleStripeWebhook(request, env) {
     event = await verifyStripeWebhook(
       rawBody,
       request.headers.get("stripe-signature"),
-      env.STRIPE_WEBHOOK_SECRET.trim(),
+      env.STRIPE_WEBHOOK_SECRET.trim(), Date.now(), liveRides(env),
     );
   } catch {
     event = null;
@@ -4391,12 +4440,14 @@ async function handleStripeWebhook(request, env) {
   const object = event.data.object;
   if (
     typeof event.id !== "string" || !/^evt_[A-Za-z0-9]+$/.test(event.id) ||
-    event.livemode !== false ||
+    event.livemode !== liveRides(env) ||
     !Number.isSafeInteger(event.created) || event.created < 0 || event.created > Math.floor(Date.now() / 1000) + 300 ||
     !isPlainObject(object)
   ) {
     fail(400, "invalid_stripe_event", "The payment notification is invalid.");
   }
+  if (liveRides(env) && (event.type === "account.updated" || event.type.startsWith("checkout.") ||
+      object.metadata?.steadlane_tip_id || object.livemode !== true)) return { received: true, ignored: true };
   if (event.type === "account.updated") {
     if (typeof object.id !== "string" || !/^acct_[A-Za-z0-9]+$/.test(object.id)) return { received: true, ignored: true };
     const synced = await supabaseRequest(env, "/rest/v1/rpc/sync_driver_stripe_connect_account", {
@@ -4553,12 +4604,16 @@ async function handleApiRequest(request, env) {
     ensureSameOrigin(request);
     const config = currentConfig(env);
     if (!config) return jsonResponse({ error: { code: "configuration_incomplete", message: "Steadlane sign-in is not configured yet." } }, 503);
+    let open = bookingRequestsEnabled(env);
+    if (open && liveRides(env)) {
+      try { await requireSoloReadiness(env); } catch { open = false; }
+    }
     return jsonResponse({
       supabaseUrl: config.supabaseUrl,
       supabasePublishableKey: config.supabasePublishableKey,
-      bookingRequestsEnabled: bookingRequestsEnabled(env),
+      bookingRequestsEnabled: open,
       stripePaymentsEnabled: stripePaymentsAreEnabled(env),
-      stripeTestMode: stripePaymentsAreEnabled(env),
+      stripeTestMode: stripePaymentsAreEnabled(env) && !liveRides(env),
       stripePublishableKey: stripePaymentsAreEnabled(env) ? env.STRIPE_PUBLISHABLE_KEY.trim() : null,
       rideLifecycleEnabled: featureEnabled(env, "RIDE_LIFECYCLE_ENABLED"),
       driverTrackingEnabled: featureEnabled(env, "DRIVER_TRACKING_ENABLED"),
@@ -4568,7 +4623,7 @@ async function handleApiRequest(request, env) {
       driverRouteEstimatesEnabled: featureEnabled(env, "DRIVER_ROUTE_ESTIMATES_ENABLED"),
       driverFeedbackEnabled: featureEnabled(env, "DRIVER_FEEDBACK_ENABLED"),
       driverTipsEnabled: tipCheckoutIsEnabled(env),
-      weeklyBookingsEnabled: false,
+      weeklyBookingsEnabled: weeklyRequestsEnabled(env),
       supportAssistantEnabled: supportTicketsAreEnabled(env),
     });
   }
@@ -4741,7 +4796,9 @@ async function handleApiRequest(request, env) {
   }
 
   if (path === "/api/recurring-bookings" && request.method === "POST") {
-    fail(503, "weekly_bookings_not_enabled", "Weekly bookings remain unavailable until recurring card authorization and dispatch are verified.");
+    if (!weeklyRequestsEnabled(env)) fail(503, "weekly_bookings_not_enabled", "Weekly ride requests are closed.");
+    const user = await requireUser(request, env);
+    return jsonResponse(await createRecurringBooking(request, user, env), 201);
   }
 
   if (path === "/api/bookings" && request.method === "GET") {
@@ -4752,6 +4809,7 @@ async function handleApiRequest(request, env) {
   if (path === "/api/bookings" && request.method === "POST") {
     requireBookingRequestsEnabled(env);
     const user = await requireUser(request, env);
+    await requireSoloReadiness(env);
     return jsonResponse(await createBooking(request, env, user), 201);
   }
 
@@ -4990,7 +5048,7 @@ async function handleApiRequest(request, env) {
 
 export default {
   async scheduled(_event, env, ctx) {
-    const job = drainPendingRideTipTransfers(env);
+    const job = Promise.all([drainPendingRideTipTransfers(env), drainRideRefunds(env), liveRides(env) && processPendingCardReleases(env)]);
     if (ctx?.waitUntil) ctx.waitUntil(job);
     else await job;
   },

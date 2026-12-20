@@ -7,7 +7,7 @@ import {
 } from "../src/pricing.js";
 
 test("distance and duration are priced with the documented rates", () => {
-  assert.equal(calculateFare({ distanceMiles: 10, durationMinutes: 20 }), 28);
+  assert.equal(calculateFare({ distanceMiles: 10, durationMinutes: 20 }), 20);
 });
 
 test("the minimum fare and booking fee apply to a zero-length trip", () => {
@@ -31,11 +31,11 @@ test("fare breakdown components add up to the total above the minimum", () => {
   const breakdown = calculateFareBreakdown({ distanceMiles: 10, durationMinutes: 20 });
 
   assert.equal(breakdown.baseFare, 3);
-  assert.equal(breakdown.distanceCharge, 18);
+  assert.equal(breakdown.distanceCharge, 10);
   assert.equal(breakdown.durationCharge, 6);
   assert.equal(breakdown.minimumAdjustment, 0);
   assert.equal(breakdown.bookingFee, 1);
-  assert.equal(breakdown.total, 28);
+  assert.equal(breakdown.total, 20);
 });
 
 test("custom rates are supported without changing the defaults", () => {
@@ -50,7 +50,7 @@ test("custom rates are supported without changing the defaults", () => {
   assert.equal(calculateFare({ distanceMiles: 3, durationMinutes: 4 }, rates), 14);
   assert.deepEqual(DEFAULT_RATES, {
     baseFare: 3,
-    perMile: 1.8,
+    perMile: 1,
     perMinute: 0.3,
     minimumFare: 5,
     bookingFee: 1,
@@ -64,7 +64,7 @@ test("stops without configured pricing return an incomplete non-bookable fare", 
 
   assert.equal(breakdown.stopCount, 2);
   assert.equal(breakdown.stopCharge, null);
-  assert.equal(breakdown.knownSubtotal, 28);
+  assert.equal(breakdown.knownSubtotal, 20);
   assert.equal(breakdown.bookable, false);
   assert.equal(breakdown.total, null);
   assert.throws(
@@ -79,11 +79,11 @@ test("explicit stop rates add to the fare before applying the minimum", () => {
   const breakdown = calculateFareBreakdown(trip, rates);
 
   assert.equal(breakdown.stopCharge, 3.5);
-  assert.equal(breakdown.knownSubtotal, 28);
+  assert.equal(breakdown.knownSubtotal, 20);
   assert.equal(breakdown.minimumAdjustment, 0);
   assert.equal(breakdown.bookable, true);
-  assert.equal(breakdown.total, 31.5);
-  assert.equal(calculateFare(trip, rates), 31.5);
+  assert.equal(breakdown.total, 23.5);
+  assert.equal(calculateFare(trip, rates), 23.5);
 });
 
 test("configured stop fees can be absorbed by the minimum fare", () => {

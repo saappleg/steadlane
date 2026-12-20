@@ -8,10 +8,20 @@ function isPlainObject(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
-function requireTestSecret(env) {
+export function liveRides(env) {
+  return env.STRIPE_MODE === "live";
+}
+
+export function validStripeKey(env, key, kind) {
+  if (![undefined, "test", "live"].includes(env.STRIPE_MODE) || typeof key !== "string") return false;
+  return key.trim().startsWith(kind + (liveRides(env) ? "_live_" : "_test_")) &&
+    /^(sk|pk)_(test|live)_[A-Za-z0-9_]{20,}$/.test(key.trim());
+}
+
+function requireStripeSecret(env) {
   const secretKey = typeof env.STRIPE_SECRET_KEY === "string" ? env.STRIPE_SECRET_KEY.trim() : "";
-  if (!/^sk_test_[A-Za-z0-9_]{20,}$/.test(secretKey)) {
-    throw new Error("Stripe test credentials are not configured.");
+  if (!validStripeKey(env, secretKey, "sk")) {
+    throw new Error(liveRides(env) ? "Stripe live credentials are not configured." : "Stripe test credentials are not configured.");
   }
   return secretKey;
 }
@@ -38,7 +48,10 @@ function optionalTaxSettings(env) {
 }
 
 async function stripeRequest(env, path, { method = "GET", body, idempotencyKey } = {}) {
-  const secretKey = requireTestSecret(env);
+  const secretKey = requireStripeSecret(env);
+  if (liveRides(env) && !/^\/v1\/(payment_intents(?:\/pi_[A-Za-z0-9]+(?:\/(capture|cancel))?)?|refunds)$/.test(path)) {
+    throw new Error("Only ride payments are enabled for solo service.");
+  }
   const url = new URL(path, STRIPE_API_ORIGIN);
   const headers = new Headers({
     authorization: `Bearer ${secretKey}`,
@@ -76,19 +89,19 @@ function uuid(value) {
   return typeof value === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value);
 }
 
-function validatePaymentIntent(paymentIntent, { expectedId = null, amountCents, captureMethod }) {
+function validatePaymentIntent(paymentIntent, { expectedId = null, amountCents, captureMethod, live = false }) {
   if (
     !isPlainObject(paymentIntent) ||
     typeof paymentIntent.id !== "string" || !/^pi_[A-Za-z0-9]+$/.test(paymentIntent.id) ||
     (expectedId !== null && paymentIntent.id !== expectedId) ||
     typeof paymentIntent.client_secret !== "string" ||
     !paymentIntent.client_secret.startsWith(`${paymentIntent.id}_secret_`) ||
-    paymentIntent.livemode !== false ||
+    paymentIntent.livemode !== live ||
     paymentIntent.currency !== "usd" ||
     paymentIntent.amount !== amountCents ||
     paymentIntent.capture_method !== captureMethod
   ) {
-    throw new Error("Stripe returned a payment outside the expected test authorization.");
+    throw new Error(live ? "Stripe returned a payment outside the expected live authorization." : "Stripe returned a payment outside the expected test authorization.");
   }
   return paymentIntent;
 }
@@ -101,7 +114,7 @@ function validateStripeTestPublishableKey(value) {
   return key;
 }
 
-/** Create a card-only test-mode manual authorization for an in-app ride payment sheet. */
+/** Create a card-only manual authorization for an in-app ride payment sheet. */
 export async function createStripeRidePaymentIntent(env, { paymentAttemptId, bookingId, amountCents }) {
   if (!uuid(paymentAttemptId) || !uuid(bookingId) || !Number.isSafeInteger(amountCents) || amountCents < 1 || amountCents > 500_000) {
     throw new Error("Ride payment details are invalid.");
@@ -120,7 +133,7 @@ export async function createStripeRidePaymentIntent(env, { paymentAttemptId, boo
     method: "POST",
     body,
     idempotencyKey: `steadlane-ride-${paymentAttemptId}`,
-  }), { amountCents, captureMethod: "manual" });
+  }), { amountCents, live: liveRides(env), captureMethod: "manual" });
   return {
     paymentIntentId: paymentIntent.id,
     clientSecret: paymentIntent.client_secret,
@@ -129,7 +142,7 @@ export async function createStripeRidePaymentIntent(env, { paymentAttemptId, boo
   };
 }
 
-/** Retrieve an existing test-mode manual authorization for PaymentSheet reuse. */
+/** Retrieve an existing manual authorization for PaymentSheet reuse. */
 export async function retrieveStripeRidePaymentIntent(env, paymentIntentId, amountCents) {
   if (typeof paymentIntentId !== "string" || !/^pi_[A-Za-z0-9]+$/.test(paymentIntentId) || !Number.isSafeInteger(amountCents)) {
     throw new Error("Ride payment details are invalid.");
@@ -138,7 +151,7 @@ export async function retrieveStripeRidePaymentIntent(env, paymentIntentId, amou
   const validated = validatePaymentIntent(paymentIntent, {
     expectedId: paymentIntentId,
     amountCents,
-    captureMethod: "manual",
+    live: liveRides(env), captureMethod: "manual",
   });
   if (!["requires_payment_method", "requires_confirmation", "requires_action", "requires_capture"].includes(validated.status)) {
     throw new Error("The saved ride payment is no longer available for confirmation.");
@@ -153,6 +166,7 @@ export async function retrieveStripeRidePaymentIntent(env, paymentIntentId, amou
 
 /** Create a card-only, test-mode, automatically captured post-ride tip intent. */
 export async function createStripeTipPaymentIntent(env, { tipId, paymentAttemptId, bookingId, amountCents }) {
+  if (liveRides(env)) throw new Error("Live tips are disabled.");
   if (!uuid(tipId) || !uuid(paymentAttemptId) || !uuid(bookingId) || !Number.isSafeInteger(amountCents) || amountCents < 50 || amountCents > 10_000) {
     throw new Error("Tip payment details are invalid.");
   }
@@ -436,29 +450,29 @@ export async function expireStripeCheckoutSession(env, sessionId) {
   return session;
 }
 
-function validateManualPaymentIntent(paymentIntent, expectedId, amountCents = null) {
+function validateManualPaymentIntent(paymentIntent, expectedId, amountCents, live) {
   if (
     !isPlainObject(paymentIntent) ||
     paymentIntent.id !== expectedId ||
     !/^pi_[A-Za-z0-9]+$/.test(paymentIntent.id) ||
-    paymentIntent.livemode !== false ||
+    paymentIntent.livemode !== live ||
     paymentIntent.capture_method !== "manual" ||
     paymentIntent.currency !== "usd" ||
     (amountCents !== null && paymentIntent.amount !== amountCents)
   ) {
-    throw new Error("Stripe returned a payment outside the expected test authorization.");
+    throw new Error(live ? "Stripe returned a payment outside the expected live authorization." : "Stripe returned a payment outside the expected test authorization.");
   }
   return paymentIntent;
 }
 
-/** Retrieve and validate the test-mode manual authorization before capture or release. */
+/** Retrieve and validate the manual authorization before capture or release. */
 export async function retrieveStripePaymentIntent(env, paymentIntentId) {
   if (typeof paymentIntentId !== "string" || !/^pi_[A-Za-z0-9]+$/.test(paymentIntentId)) {
     throw new Error("Payment intent ID is invalid.");
   }
   return validateManualPaymentIntent(
     await stripeRequest(env, `/v1/payment_intents/${encodeURIComponent(paymentIntentId)}`),
-    paymentIntentId,
+    paymentIntentId, null, liveRides(env),
   );
 }
 
@@ -474,7 +488,7 @@ export async function captureStripePaymentIntent(env, { paymentAttemptId, paymen
   }
 
   const current = await retrieveStripePaymentIntent(env, paymentIntentId);
-  validateManualPaymentIntent(current, paymentIntentId, amountCents);
+  validateManualPaymentIntent(current, paymentIntentId, amountCents, liveRides(env));
   if (current.status === "succeeded" && current.amount_received === amountCents) return current;
   if (current.status !== "requires_capture" || current.amount_capturable !== amountCents) {
     throw new Error("The card authorization is not ready for the stored fare amount.");
@@ -488,14 +502,14 @@ export async function captureStripePaymentIntent(env, { paymentAttemptId, paymen
       body: new URLSearchParams({ amount_to_capture: String(amountCents) }),
       idempotencyKey: `steadlane-capture-${paymentAttemptId}`,
     },
-  ), paymentIntentId, amountCents);
+  ), paymentIntentId, amountCents, liveRides(env));
   if (captured.status !== "succeeded" || captured.amount_received !== amountCents) {
     throw new Error("Stripe did not confirm the full ride charge.");
   }
   return captured;
 }
 
-/** Release a test-mode card hold only while Stripe still reports it capturable. */
+/** Release a card hold only while Stripe still reports it capturable. */
 export async function cancelStripePaymentIntent(env, paymentIntentId) {
   if (typeof paymentIntentId !== "string" || !/^pi_[A-Za-z0-9]+$/.test(paymentIntentId)) {
     throw new Error("Payment intent ID is invalid.");
@@ -509,7 +523,7 @@ export async function cancelStripePaymentIntent(env, paymentIntentId) {
     env,
     `/v1/payment_intents/${encodeURIComponent(paymentIntentId)}/cancel`,
     { method: "POST", body: new URLSearchParams() },
-  ), paymentIntentId);
+  ), paymentIntentId, null, liveRides(env));
   if (cancelled.status !== "canceled") throw new Error("Stripe did not confirm the authorization release.");
   return cancelled;
 }
@@ -547,7 +561,7 @@ function hexToBytes(value) {
 }
 
 /** Verify Stripe's timestamped v1 signature over the exact raw request body. */
-export async function verifyStripeWebhook(rawBody, signatureHeader, webhookSecret, nowMs = Date.now()) {
+export async function verifyStripeWebhook(rawBody, signatureHeader, webhookSecret, nowMs = Date.now(), live = false) {
   if (
     typeof rawBody !== "string" ||
     typeof webhookSecret !== "string" ||
@@ -597,9 +611,25 @@ export async function verifyStripeWebhook(rawBody, signatureHeader, webhookSecre
     typeof event.id !== "string" ||
     !/^evt_[A-Za-z0-9]+$/.test(event.id) ||
     typeof event.type !== "string" ||
-    event.livemode !== false ||
+    event.livemode !== live ||
     !isPlainObject(event.data) ||
     !isPlainObject(event.data.object)
   ) return null;
   return event;
+}
+
+export async function refundCancelledRide(env, { bookingId, paymentIntentId, refundCents }) {
+  if (!uuid(bookingId) || typeof paymentIntentId !== "string" || !/^pi_[a-zA-Z0-9]+$/.test(paymentIntentId) ||
+      !Number.isSafeInteger(refundCents) || refundCents < 1 || refundCents > 500_000) {
+    throw new Error("Invalid ride refund.");
+  }
+  const refund = await stripeRequest(env, "/v1/refunds", {
+    method: "POST",
+    idempotencyKey: `steadlane-cancel-${bookingId}`,
+    body: new URLSearchParams({ payment_intent: paymentIntentId, amount: String(refundCents) }),
+  });
+  if (!/^re_[A-Za-z0-9]+$/.test(refund.id) || refund.payment_intent !== paymentIntentId ||
+      refund.amount !== refundCents || refund.currency !== "usd" ||
+      !["pending", "succeeded"].includes(refund.status)) throw new Error("Unconfirmed ride refund.");
+  return refund.id;
 }
