@@ -436,7 +436,7 @@ test("GET /api/rates reports the known schedule and includes the approved stop p
     rates: {
       baseFare: 3,
       perMile: 1,
-      perMinute: 0.3,
+      perMinute: 0.1,
       minimumFare: 5,
       bookingFee: 1,
       stopFeePerStop: 2,
@@ -1535,9 +1535,9 @@ test("multi-stop route estimates preserve stops, flatten route legs, and include
   ]);
   assert.equal(payload.quote.fare.stopCount, 1);
   assert.equal(payload.quote.fare.stopCharge, 2);
-  assert.equal(payload.quote.fare.knownSubtotal, 20);
+  assert.equal(payload.quote.fare.knownSubtotal, 16);
   assert.equal(payload.quote.fare.bookable, true);
-  assert.equal(payload.quote.fare.total, 22);
+  assert.equal(payload.quote.fare.total, 18);
   assert.equal(payload.quote.bookingEligible, false);
   assert.equal(calls.length, 4);
 });
@@ -5253,7 +5253,7 @@ test("PWA service worker and app include opt-in driver-status notifications", as
   const sw = await readFile(new URL("../service-worker.js", import.meta.url), "utf8");
   const html = await readFile(new URL("../index.html", import.meta.url), "utf8");
   const app = await readFile(new URL("../src/app.js", import.meta.url), "utf8");
-  assert.match(sw, /steadlane-shell-v19/);
+  assert.match(sw, /steadlane-shell-v20/);
   assert.match(sw, /\/src\/app\.js\?v=19/);
   assert.match(html, /src="\.\/src\/app\.js\?v=19"/);
   assert.match(sw, /addEventListener\("push"/);

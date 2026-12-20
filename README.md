@@ -21,13 +21,14 @@ The Worker calculates the estimate using `src/pricing.js`; public `GET /api/rate
 
 - $3 base fare
 - $1.00 per mile
-- $0.30 per driving minute
+- $0.10 per driving minute
+- $0.30 per minute waiting at a stop (disclosed in terms; not automatically metered in upfront quotes)
 - $5 minimum subtotal
 - $1 booking fee
 
 The passenger sees the quote as provisional. Approve the fare schedule before describing estimates as final customer prices.
 
-Each intermediate stop adds $2 before applying the minimum. A 10-mile, 20-minute ride without stops is $20.
+Each intermediate stop adds $2 before applying the minimum. A 10-mile, 20-minute ride without stops is $16.
 
 ## Ohio, Kentucky, and Indiana beta area
 

@@ -19,8 +19,13 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -30,6 +35,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import now.steadlane.app.location.NavigationApps
 import now.steadlane.app.ui.components.SolidPanel
 import now.steadlane.app.ui.theme.AppearancePreference
 import now.steadlane.app.ui.theme.LocalAppearanceSettings
@@ -169,5 +175,73 @@ internal fun AppearanceSettingsPanel() {
             Switch(checked = appearance.reduceMotion, onCheckedChange = null)
         }
     }
+    NavigationAppSettingsPanel()
     Text("These preferences apply only to Steadlane on this device.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+}
+
+@Composable
+private fun NavigationAppSettingsPanel() {
+    val context = LocalContext.current
+    val installed = remember(context) { NavigationApps.installedApps(context) }
+    var preferred by remember(context) { mutableStateOf(NavigationApps.getPreferredPackage(context)) }
+    SolidPanel {
+        Text("Navigation app", style = MaterialTheme.typography.titleLarge, modifier = Modifier.semantics { heading() })
+        Text(
+            "Choose which installed map app opens for driver pickup and drop-off directions.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Column(Modifier.fillMaxWidth().selectableGroup()) {
+            val askSelected = preferred == null || installed.none { it.packageName == preferred }
+            Row(
+                Modifier.fillMaxWidth()
+                    .heightIn(min = 56.dp)
+                    .selectable(
+                        selected = askSelected,
+                        role = Role.RadioButton,
+                        onClick = {
+                            preferred = null
+                            NavigationApps.setPreferredPackage(context, null)
+                        },
+                    )
+                    .padding(vertical = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                RadioButton(selected = askSelected, onClick = null)
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text("Ask every time", style = MaterialTheme.typography.titleMedium)
+                    Text("Pick from installed navigation apps when you tap Navigate.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+            installed.forEach { app ->
+                val selected = preferred == app.packageName
+                Row(
+                    Modifier.fillMaxWidth()
+                        .heightIn(min = 56.dp)
+                        .selectable(
+                            selected = selected,
+                            role = Role.RadioButton,
+                            onClick = {
+                                preferred = app.packageName
+                                NavigationApps.setPreferredPackage(context, app.packageName)
+                            },
+                        )
+                        .padding(vertical = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    RadioButton(selected = selected, onClick = null)
+                    Text(app.label, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+                }
+            }
+            if (installed.isEmpty()) {
+                Text(
+                    "No compatible navigation apps were detected on this phone yet. Install Google Maps, Waze, or another map app to enable directions.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+    }
 }

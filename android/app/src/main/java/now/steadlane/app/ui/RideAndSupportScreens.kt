@@ -88,6 +88,9 @@ import now.steadlane.app.data.AdminSupportConversationSummary
 import now.steadlane.app.data.AdminTipReconciliation
 import now.steadlane.app.data.SupportTicket
 import now.steadlane.app.location.DriverLocationService
+import now.steadlane.app.location.InstalledNavApp
+import now.steadlane.app.location.NavigationApps
+import now.steadlane.app.location.NavigationTarget
 import now.steadlane.app.location.PassengerRideService
 import now.steadlane.app.ui.components.EmptyMessage
 import now.steadlane.app.ui.components.ErrorMessage
@@ -518,6 +521,122 @@ internal fun RideDetailScreen(
             }
 
             if (isAssignedDriver) {
+                var navDialogTarget by remember { mutableStateOf<NavigationTarget?>(null) }
+                var navApps by remember { mutableStateOf<List<InstalledNavApp>>(emptyList()) }
+                var rememberNavChoice by remember { mutableStateOf(false) }
+
+                val navTarget = when (ride.status) {
+                    "assigned", "accepted", "driver_en_route" -> {
+                        val stop = ride.stops.firstOrNull()
+                        NavigationTarget(
+                            label = stop?.label ?: ride.pickupLabel,
+                            latitude = stop?.latitude,
+                            longitude = stop?.longitude,
+                            isPickup = true,
+                        )
+                    }
+                    "arrived", "in_progress" -> {
+                        val stop = ride.stops.lastOrNull()
+                        NavigationTarget(
+                            label = stop?.label ?: ride.destinationLabel,
+                            latitude = stop?.latitude,
+                            longitude = stop?.longitude,
+                            isPickup = false,
+                        )
+                    }
+                    else -> null
+                }
+
+                if (navTarget != null) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(
+                            onClick = {
+                                val installed = NavigationApps.installedApps(context)
+                                val preferred = NavigationApps.getPreferredPackage(context)
+                                val matchingPreferred = installed.firstOrNull { it.packageName == preferred }
+                                when {
+                                    matchingPreferred != null -> {
+                                        if (!NavigationApps.launch(context, navTarget, matchingPreferred.packageName)) {
+                                            actionError = "Could not open ${matchingPreferred.label}."
+                                        }
+                                    }
+                                    installed.size == 1 -> {
+                                        if (!NavigationApps.launch(context, navTarget, installed[0].packageName)) {
+                                            actionError = "Could not open ${installed[0].label}."
+                                        }
+                                    }
+                                    installed.isNotEmpty() -> {
+                                        navApps = installed
+                                        rememberNavChoice = false
+                                        navDialogTarget = navTarget
+                                    }
+                                    else -> {
+                                        if (!NavigationApps.launch(context, navTarget, null)) {
+                                            actionError = "No compatible navigation app was found on this phone."
+                                        }
+                                    }
+                                }
+                            },
+                            modifier = Modifier.weight(1f).height(48.dp),
+                        ) { Text(if (navTarget.isPickup) "Navigate to pickup" else "Navigate to drop-off") }
+                        if (NavigationApps.getPreferredPackage(context) != null) {
+                            TextButton(
+                                onClick = {
+                                    val installed = NavigationApps.installedApps(context)
+                                    if (installed.isNotEmpty()) {
+                                        navApps = installed
+                                        rememberNavChoice = true
+                                        navDialogTarget = navTarget
+                                    } else {
+                                        actionError = "No compatible navigation app was found on this phone."
+                                    }
+                                },
+                                modifier = Modifier.height(48.dp),
+                            ) { Text("App") }
+                        }
+                    }
+                }
+
+                navDialogTarget?.let { target ->
+                    AlertDialog(
+                        onDismissRequest = { navDialogTarget = null },
+                        title = { Text("Choose navigation app") },
+                        text = {
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                navApps.forEach { app ->
+                                    TextButton(
+                                        onClick = {
+                                            if (rememberNavChoice) {
+                                                NavigationApps.setPreferredPackage(context, app.packageName)
+                                            }
+                                            navDialogTarget = null
+                                            if (!NavigationApps.launch(context, target, app.packageName)) {
+                                                actionError = "Could not open ${app.label}."
+                                            }
+                                        },
+                                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                                    ) {
+                                        Text(app.label, modifier = Modifier.fillMaxWidth(), style = MaterialTheme.typography.titleMedium)
+                                    }
+                                }
+                                Row(
+                                    Modifier.fillMaxWidth()
+                                        .toggleable(value = rememberNavChoice, role = Role.Checkbox, onValueChange = { rememberNavChoice = it })
+                                        .padding(top = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Checkbox(checked = rememberNavChoice, onCheckedChange = null)
+                                    Text("Remember my choice", style = MaterialTheme.typography.bodyMedium)
+                                }
+                            }
+                        },
+                        confirmButton = {
+                            TextButton(onClick = { navDialogTarget = null }) { Text("Cancel") }
+                        },
+                    )
+                }
+
                 if (graph.config.rideLifecycleEnabled && lifecycleNext != null) {
                     Button(
                         onClick = {

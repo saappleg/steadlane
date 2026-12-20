@@ -46,16 +46,27 @@ class PassengerRideService : Service() {
                         "arrived" -> "Your driver has arrived"
                         else -> "Driver assigned"
                     }
+                    val etaMinutes = info.etaSeconds?.takeIf { info.location != null && it > 0 }?.let { (it + 59) / 60 }
                     val detail = when (info.status) {
                         "arrived" -> "Meet your driver at the pickup point."
-                        "driver_en_route" -> info.etaSeconds?.takeIf { info.location != null && it > 0 }?.let {
-                            "About " + ((it + 59) / 60) + " min to pickup"
+                        "driver_en_route" -> etaMinutes?.let {
+                            "About $it min to pickup"
                         } ?: "Open Steadlane for the latest ride status."
                         else -> "Waiting for your driver to leave."
                     }
-                    manager.notify(WATCH, notification(title, detail))
+                    val criticalText = when (info.status) {
+                        "arrived" -> "Arrived"
+                        "driver_en_route" -> etaMinutes?.let { "$it min" } ?: "En route"
+                        else -> "Assigned"
+                    }
+                    val progress = when (info.status) {
+                        "arrived" -> 100
+                        "driver_en_route" -> 55
+                        else -> 15
+                    }
+                    manager.notify(WATCH, notification(title, detail, shortText = criticalText, progress = progress))
                     if (info.status != previous && info.status != "assigned") {
-                        manager.notify(ALERT, notification(title, detail, true))
+                        manager.notify(ALERT, notification(title, detail, alert = true, shortText = criticalText, progress = progress))
                     }
                     previous = info.status
                     failures = 0
@@ -72,7 +83,13 @@ class PassengerRideService : Service() {
         return START_NOT_STICKY
     }
 
-    private fun notification(title: String, detail: String, alert: Boolean = false): Notification {
+    private fun notification(
+        title: String,
+        detail: String,
+        alert: Boolean = false,
+        shortText: String? = null,
+        progress: Int? = null,
+    ): Notification {
         val open = PendingIntent.getActivity(this, WATCH, Intent(this, MainActivity::class.java)
             .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP), PendingIntent.FLAG_IMMUTABLE)
         val stop = PendingIntent.getService(this, WATCH, Intent(this, PassengerRideService::class.java), PendingIntent.FLAG_IMMUTABLE)
@@ -80,7 +97,28 @@ class PassengerRideService : Service() {
             .setSmallIcon(R.drawable.ic_steadlane).setContentTitle(title).setContentText(detail)
             .setContentIntent(open).setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
             .setOngoing(!alert).setOnlyAlertOnce(!alert).setAutoCancel(alert)
-            .apply { if (!alert) addAction(0, "Stop alerts", stop) else setTimeoutAfter(120_000L) }
+            .apply {
+                if (!alert) {
+                    setRequestPromotedOngoing(true)
+                    if (!shortText.isNullOrBlank()) setShortCriticalText(shortText)
+                    if (progress != null) {
+                        setStyle(
+                            NotificationCompat.ProgressStyle()
+                                .setProgress(progress.coerceIn(0, 100))
+                                .setStyledByProgress(true)
+                                .setProgressSegments(
+                                    listOf(
+                                        NotificationCompat.ProgressStyle.Segment(50),
+                                        NotificationCompat.ProgressStyle.Segment(50),
+                                    ),
+                                ),
+                        )
+                    }
+                    addAction(0, "Stop alerts", stop)
+                } else {
+                    setTimeoutAfter(120_000L)
+                }
+            }
             .build()
     }
 
