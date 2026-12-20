@@ -80,7 +80,16 @@ async function stripeRequest(env, path, { method = "GET", body, idempotencyKey }
     throw new Error("Stripe returned an invalid response.");
   }
   if (!response.ok || !isPlainObject(payload)) {
-    throw new Error("Stripe could not complete the payment request.");
+    const err = isPlainObject(payload?.error) ? payload.error : null;
+    const parts = [
+      `HTTP ${response.status}`,
+      typeof err?.type === "string" ? err.type : null,
+      typeof err?.code === "string" ? err.code : null,
+      typeof err?.param === "string" ? `param=${err.param}` : null,
+    ].filter(Boolean);
+    const error = new Error("Stripe could not complete the payment request.");
+    error.stripeDetail = parts.join(" ");
+    throw error;
   }
   return payload;
 }

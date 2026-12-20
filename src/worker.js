@@ -1403,7 +1403,7 @@ async function listCustomerDrivers(request, env, user) {
       driver.languages.some((language) => typeof language !== "string" || language.length < 1 || language.length > 40) ||
       !isPlainObject(driver.vehicle) ||
       ["make", "model", "color"].some((key) => typeof driver.vehicle[key] !== "string" || driver.vehicle[key].length < 1 || driver.vehicle[key].length > 80) ||
-      typeof driver.drivingStory !== "string" || driver.drivingStory.length > 500 ||
+      !(driver.drivingStory === null || (typeof driver.drivingStory === "string" && driver.drivingStory.length <= 500)) ||
       typeof driver.hasPhoto !== "boolean" || !isPlainObject(driver.rating) ||
       typeof driver.rating.average !== "number" || !Number.isFinite(driver.rating.average) || driver.rating.average < 0 || driver.rating.average > 5 ||
       !Number.isSafeInteger(driver.rating.count) || driver.rating.count < 0 ||
@@ -1421,7 +1421,7 @@ async function listCustomerDrivers(request, env, user) {
       hometown: driver.hometown,
       languages: driver.languages,
       vehicle: { make: driver.vehicle.make, model: driver.vehicle.model, color: driver.vehicle.color },
-      drivingStory: driver.drivingStory,
+      drivingStory: typeof driver.drivingStory === "string" ? driver.drivingStory : "",
       hasPhoto: driver.hasPhoto,
       rating: { average: driver.rating.average, count: driver.rating.count },
     };
@@ -1880,14 +1880,16 @@ async function createBookingPaymentIntent(env, user, bookingId) {
         bookingId,
         amountCents: prepared.amount_cents,
       });
-  } catch {
+  } catch (cause) {
     if (!prepared.payment_intent_id) {
       await supabaseRequest(env, "/rest/v1/rpc/fail_booking_payment_intent_creation", {
         method: "POST", secretKey: requireSupabaseSecretKey(env),
         body: { p_payment_attempt_id: prepared.payment_attempt_id },
       });
     }
-    fail(502, "stripe_unavailable", "Card authorization could not be prepared.");
+    const detail = typeof cause?.stripeDetail === "string" && cause.stripeDetail ? ` (${cause.stripeDetail})` : "";
+    console.error("prepare_payment_intent_failed", cause?.message || String(cause), detail);
+    fail(502, "stripe_unavailable", `Card authorization could not be prepared.${detail}`);
   }
   if (!prepared.payment_intent_id) {
     try {
