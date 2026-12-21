@@ -149,6 +149,7 @@ test("GET /api/config exposes only the public Supabase URL and publishable key",
     driverTipsEnabled: false,
     weeklyBookingsEnabled: false,
     supportAssistantEnabled: false,
+    webPushPublicKey: null,
   });
   assert.equal(JSON.stringify(payload).includes(SUPABASE_SECRET_KEY), false);
   assert.equal(JSON.stringify(payload).includes(GEOAPIFY_API_KEY), false);

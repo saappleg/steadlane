@@ -151,6 +151,7 @@ let driverRouteEstimatesEnabled = false;
 let driverFeedbackEnabled = false;
 let driverTipsEnabled = false;
 let supportAssistantEnabled = false;
+let webPushPublicKey = null;
 let weeklyBookingsEnabled = false;
 let currentRecurringSeries = null;
 let activeCheckoutBookingId = null;
@@ -2971,16 +2972,71 @@ function sendRideNotification(title, body, tag) {
   }
 }
 
+function urlBase64ToUint8Array(base64String) {
+  const padding = "=".repeat((4 - (base64String.length % 4)) % 4);
+  const base64 = (base64String + padding).replace(/-/g, "+").replace(/_/g, "/");
+  const raw = atob(base64);
+  const out = new Uint8Array(raw.length);
+  for (let i = 0; i < raw.length; i++) out[i] = raw.charCodeAt(i);
+  return out;
+}
+
+function isIosNonStandalone() {
+  if (typeof navigator === "undefined") return false;
+  const ua = navigator.userAgent || "";
+  const isIos = /iPad|iPhone|iPod/.test(ua) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+  const standalone = window.navigator?.standalone === true || window.matchMedia?.("(display-mode: standalone)").matches === true;
+  return isIos && !standalone;
+}
+
+async function ensureWebPushSubscription() {
+  if (!webPushPublicKey || !bookingApi || !signedInRole) return false;
+  if (!("serviceWorker" in navigator) || !("PushManager" in window)) return false;
+  if (!rideAlertsSupported() || Notification.permission !== "granted") return false;
+  try {
+    const registration = await navigator.serviceWorker.ready;
+    let subscription = await registration.pushManager.getSubscription();
+    if (!subscription) {
+      subscription = await registration.pushManager.subscribe({
+        userVisibleOnly: true,
+        applicationServerKey: urlBase64ToUint8Array(webPushPublicKey),
+      });
+    }
+    const json = subscription.toJSON();
+    if (json?.endpoint && json?.keys?.p256dh && json?.keys?.auth) {
+      await bookingApi.savePushSubscription({
+        endpoint: json.endpoint,
+        p256dh: json.keys.p256dh,
+        auth: json.keys.auth,
+        platform: "web_push",
+      });
+      return true;
+    }
+  } catch {
+    // Ignore push registration errors on unsupported devices.
+  }
+  return false;
+}
+
 function syncRequiredNotificationsGate() {
   const banner = $("#notifications-required-banner");
   const button = $("#notifications-required-button");
   const statusEl = $("#notifications-required-status");
   if (!banner || !button || !statusEl) return;
+  if (isIosNonStandalone()) {
+    banner.hidden = false;
+    button.hidden = true;
+    statusEl.textContent = "On iPhone, tap Share → Add to Home Screen, then open Steadlane from your Home Screen to enable ride notifications.";
+    statusEl.hidden = false;
+    return;
+  }
+  button.hidden = false;
   if (!rideAlertsSupported() || Notification.permission === "granted") {
     banner.hidden = true;
     statusEl.hidden = true;
     if (rideAlertsSupported() && Notification.permission === "granted") {
       setRideAlertsPreference(true);
+      void ensureWebPushSubscription();
     }
     return;
   }
@@ -3001,6 +3057,7 @@ async function requestRequiredNotifications() {
   if (!rideAlertsSupported()) return true;
   if (Notification.permission === "granted") {
     setRideAlertsPreference(true);
+    void ensureWebPushSubscription();
     syncRequiredNotificationsGate();
     syncRideAlertsControl();
     return true;
@@ -3013,6 +3070,7 @@ async function requestRequiredNotifications() {
   const permission = await Notification.requestPermission();
   const granted = permission === "granted";
   setRideAlertsPreference(granted);
+  if (granted) void ensureWebPushSubscription();
   syncRequiredNotificationsGate();
   syncRideAlertsControl();
   return granted;
@@ -6629,6 +6687,10 @@ async function initializeApplication() {
     driverFeedbackEnabled = configuration.driverFeedbackEnabled === true;
     driverTipsEnabled = configuration.driverTipsEnabled === true;
     supportAssistantEnabled = configuration.supportAssistantEnabled === true;
+    webPushPublicKey = typeof configuration.webPushPublicKey === "string" && configuration.webPushPublicKey.trim()
+      ? configuration.webPushPublicKey.trim()
+      : null;
+    void ensureWebPushSubscription();
     updatePaymentMethodCopy();
     if (currentQuote) updateQuoteActions(currentQuote);
     authClient = createAuthClient(configuration);

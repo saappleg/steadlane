@@ -18,6 +18,7 @@ import {
   retrieveStripeCheckoutSession,
   verifyStripeWebhook, liveRides, validStripeKey,
 } from "./stripe.js";
+import { sendWebPushMessage, webPushConfigured } from "./web-push.js";
 
 const MAX_API_BODY_BYTES = 20_000;
 const ADMIN_ACCOUNT_PAGE_SIZE = 25;
@@ -3374,6 +3375,8 @@ async function createBooking(request, env, user) {
   }
   if (result.booking.status === "cancelled" && result.booking.payment_method === "card") {
     await processPendingCardReleases(env, [result.booking.id]);
+  } else if (result.booking.status === "pending") {
+    await sendBookingPush(env, result.booking.id, "ride_requested");
   }
   let [booking] = await attachContacts(env, user, [result.booking]);
   [booking] = await attachDispatchMetadata(env, user, [booking]);
@@ -3417,6 +3420,9 @@ async function respondToBooking(request, env, user) {
   if (body.decision === "decline" && result.status === "cancelled") {
     await processPendingCardReleases(env, [result.id]);
   }
+  if (body.decision === "accept") {
+    await sendBookingPush(env, result.id, "accepted");
+  }
   const [bookingWithContact] = await attachContacts(env, user, [bookingResult]);
   const [bookingWithMetadata] = await attachDispatchMetadata(env, user, [bookingWithContact]);
   return { booking: bookingWithMetadata };
@@ -3450,6 +3456,7 @@ async function cancelBooking(request, env, user, bookingId) {
     });
     if (booking?.id !== bookingId || booking.status !== "cancelled") fail(502, "booking_invalid_response", "Refresh your rides to verify the cancellation.");
     try { await drainRideRefunds(env); } catch { /* The durable refund queue retries on schedule. */ }
+    await sendBookingPush(env, bookingId, "cancelled", { byDriver: false });
     return { booking };
   }
   const result = await supabaseRequest(env, "/rest/v1/rpc/cancel_booking", {
@@ -3500,6 +3507,7 @@ async function updateBookingLifecycle(request, env, user, bookingId) {
   if (!isPlainObject(result) || result.id !== bookingId || !BOOKING_STATUSES.has(result.status)) {
     fail(502, "booking_invalid_response", "The lifecycle service returned an invalid ride status.");
   }
+  await sendBookingPush(env, bookingId, result.status);
   return { booking: result };
 }
 
@@ -3522,6 +3530,7 @@ async function setDriverOnOtherRide(request, env, user, bookingId) {
   if (!isPlainObject(result) || result.id !== bookingId || !BOOKING_STATUSES.has(result.status)) {
     fail(502, "booking_invalid_response", "The lifecycle service returned an invalid ride status.");
   }
+  if (body.onOtherRide) await sendBookingPush(env, bookingId, "on_other_ride");
   return { booking: result };
 }
 
@@ -3547,6 +3556,7 @@ async function recordPickupDistance(request, env, user, bookingId) {
   if (!isPlainObject(result) || result.id !== bookingId || !BOOKING_STATUSES.has(result.status)) {
     fail(502, "booking_invalid_response", "The lifecycle service returned an invalid ride status.");
   }
+  if (body.distanceMiles > 0) await sendBookingPush(env, bookingId, "pickup_fee_needed");
   return { booking: result };
 }
 
@@ -3562,7 +3572,165 @@ async function approvePickupFee(request, env, user, bookingId) {
   if (!isPlainObject(result) || result.id !== bookingId || !BOOKING_STATUSES.has(result.status)) {
     fail(502, "booking_invalid_response", "The lifecycle service returned an invalid ride status.");
   }
+  await sendBookingPush(env, bookingId, "pickup_fee_approved");
   return { booking: result };
+}
+
+async function sendWebPushToUser(env, userId, payload) {
+  if (!userId || !webPushConfigured(env)) return;
+  try {
+    const secretKey = requireSupabaseSecretKey(env);
+    const subs = await supabaseRequest(env, "/rest/v1/rpc/list_push_subscriptions_for_user", {
+      method: "POST",
+      secretKey,
+      body: { p_user_id: userId },
+    });
+    if (!Array.isArray(subs) || subs.length === 0) return;
+    await Promise.allSettled(
+      subs.map(async (sub) => {
+        if (sub.platform !== "web_push") return;
+        const result = await sendWebPushMessage(env, sub, payload);
+        if (result.stale) {
+          await supabaseRequest(env, "/rest/v1/rpc/delete_stale_push_subscription", {
+            method: "POST",
+            secretKey,
+            body: { p_endpoint: sub.endpoint },
+          }).catch(() => {});
+        }
+      }),
+    );
+  } catch {
+    // Push delivery is best-effort and must never fail booking operations.
+  }
+}
+
+async function sendBookingPush(env, bookingId, kind, extra = {}) {
+  if (!bookingId || !webPushConfigured(env)) return;
+  try {
+    const secretKey = requireSupabaseSecretKey(env);
+    const info = await supabaseRequest(env, "/rest/v1/rpc/get_booking_push_recipients", {
+      method: "POST",
+      secretKey,
+      body: { p_booking_id: bookingId },
+    });
+    if (!isPlainObject(info)) return;
+    const pickup = typeof info.pickupLabel === "string" && info.pickupLabel.trim()
+      ? info.pickupLabel.trim()
+      : "your pickup";
+    let recipientId = info.passengerId;
+    let payload = null;
+    if (kind === "ride_requested") {
+      recipientId = info.driverId;
+      payload = {
+        title: "New ride request",
+        body: `Pickup at ${pickup}. Open Steadlane to respond.`,
+        tag: `steadlane-request-${bookingId}`,
+        url: "/#driver-panel",
+      };
+    } else if (kind === "accepted") {
+      payload = {
+        title: "Your driver accepted your ride",
+        body: `Pickup at ${pickup}. Open Steadlane for updates.`,
+        tag: `steadlane-ride-${bookingId}`,
+        url: "/#ride-tracking-section",
+      };
+    } else if (kind === "on_other_ride") {
+      payload = {
+        title: "Driver is finishing another ride",
+        body: "They’ll notify you as soon as they’re on the way. You can cancel for free until then.",
+        tag: `steadlane-ride-${bookingId}`,
+        url: "/#ride-tracking-section",
+      };
+    } else if (kind === "driver_en_route") {
+      payload = {
+        title: "Your driver is on the way",
+        body: `Heading to ${pickup}. Open Steadlane for live tracking.`,
+        tag: `steadlane-ride-${bookingId}`,
+        url: "/#ride-tracking-section",
+      };
+    } else if (kind === "arrived") {
+      payload = {
+        title: "Your driver has arrived",
+        body: `Meet your driver at ${pickup}.`,
+        tag: `steadlane-ride-${bookingId}`,
+        url: "/#ride-tracking-section",
+      };
+    } else if (kind === "in_progress") {
+      payload = {
+        title: "Your ride has started",
+        body: "Have a great ride with Steadlane.",
+        tag: `steadlane-ride-${bookingId}`,
+        url: "/#ride-tracking-section",
+      };
+    } else if (kind === "completed") {
+      payload = {
+        title: "Ride completed",
+        body: "Thanks for riding with Steadlane.",
+        tag: `steadlane-ride-${bookingId}`,
+        url: "/#passenger-history-panel",
+      };
+    } else if (kind === "pickup_fee_needed") {
+      const miles = Number(info.pickupDistanceMiles || 0);
+      const rate = Number(info.pickupRatePerMile ?? 0.25);
+      const fee = `$${((miles * rate)).toFixed(2)}`;
+      payload = {
+        title: "Pickup distance fee approval needed",
+        body: `Approve the ${fee} (${miles.toFixed(2)} mi at $${rate.toFixed(2)}/mi) pickup fee before your ride starts.`,
+        tag: `steadlane-pickup-fee-${bookingId}`,
+        url: "/#ride-tracking-section",
+      };
+    } else if (kind === "pickup_fee_approved") {
+      recipientId = info.driverId;
+      payload = {
+        title: "Pickup distance fee approved",
+        body: "The passenger approved the pickup fee. You can start the ride.",
+        tag: `steadlane-pickup-fee-${bookingId}`,
+        url: "/#driver-panel",
+      };
+    } else if (kind === "cancelled") {
+      recipientId = extra.byDriver ? info.passengerId : info.driverId;
+      payload = {
+        title: "Ride cancelled",
+        body: extra.byDriver ? "Your driver cancelled this ride." : "A passenger cancelled their ride.",
+        tag: `steadlane-ride-${bookingId}`,
+        url: extra.byDriver ? "/#passenger-history-panel" : "/#driver-panel",
+      };
+    }
+    if (recipientId && payload) {
+      await sendWebPushToUser(env, recipientId, payload);
+    }
+  } catch {
+    // Best-effort push delivery.
+  }
+}
+
+async function savePushSubscriptionHandler(request, env, user) {
+  const body = await readJson(request);
+  const endpoint = typeof body?.endpoint === "string" ? body.endpoint.trim() : "";
+  const p256dh = typeof body?.p256dh === "string" ? body.p256dh.trim() : "";
+  const auth = typeof body?.auth === "string" ? body.auth.trim() : "";
+  const platform = body?.platform === "android_fcm" ? "android_fcm" : "web_push";
+  if (!endpoint || (platform === "web_push" && (!p256dh || !auth))) {
+    fail(400, "invalid_push_subscription", "Push subscription details are invalid.");
+  }
+  await supabaseRequest(env, "/rest/v1/rpc/upsert_push_subscription", {
+    method: "POST",
+    accessToken: user.token,
+    body: { p_endpoint: endpoint, p_p256dh: p256dh, p_auth: auth, p_platform: platform },
+  });
+  return { ok: true };
+}
+
+async function deletePushSubscriptionHandler(request, env, user) {
+  const body = await readJson(request);
+  const endpoint = typeof body?.endpoint === "string" ? body.endpoint.trim() : "";
+  if (!endpoint) fail(400, "invalid_push_subscription", "Push subscription endpoint is required.");
+  await supabaseRequest(env, "/rest/v1/rpc/delete_push_subscription", {
+    method: "POST",
+    accessToken: user.token,
+    body: { p_endpoint: endpoint },
+  });
+  return { ok: true };
 }
 
 function validateRecordedAt(value) {
@@ -4716,7 +4884,18 @@ async function handleApiRequest(request, env) {
       driverTipsEnabled: tipCheckoutIsEnabled(env),
       weeklyBookingsEnabled: weeklyRequestsEnabled(env),
       supportAssistantEnabled: supportTicketsAreEnabled(env),
+      webPushPublicKey: webPushConfigured(env) ? env.VAPID_PUBLIC_KEY.trim() : null,
     });
+  }
+
+  if (path === "/api/push/subscribe" && request.method === "POST") {
+    const user = await requireUser(request, env);
+    return jsonResponse(await savePushSubscriptionHandler(request, env, user));
+  }
+
+  if (path === "/api/push/subscribe" && request.method === "DELETE") {
+    const user = await requireUser(request, env);
+    return jsonResponse(await deletePushSubscriptionHandler(request, env, user));
   }
 
   if (path === "/api/rates" && request.method === "GET") {

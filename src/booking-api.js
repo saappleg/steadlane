@@ -1317,6 +1317,20 @@ export function createBookingApi(authClient, { weeklyBookingsEnabled = false, li
       return { booking: normalizeBooking(payload?.booking) };
     },
 
+    async savePushSubscription({ endpoint, p256dh, auth, platform = "web_push" }) {
+      return request("/api/push/subscribe", {
+        method: "POST",
+        body: { endpoint, p256dh, auth, platform },
+      });
+    },
+
+    async removePushSubscription({ endpoint }) {
+      return request("/api/push/subscribe", {
+        method: "DELETE",
+        body: { endpoint },
+      });
+    },
+
     async updateDriverLocation({ bookingId, latitude, longitude, recordedAt }) {
       const payload = await request(`/api/bookings/${encodeURIComponent(bookingId)}/location`, {
         method: "PUT",
