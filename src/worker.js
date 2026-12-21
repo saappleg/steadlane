@@ -2015,7 +2015,7 @@ async function createTipPaymentIntent(env, user, bookingId, request) {
     publishableKey: env.STRIPE_PUBLISHABLE_KEY.trim(),
     amountCents: payment.amountCents,
     currency: "usd",
-    testMode: true,
+    testMode: !liveRides(env),
     tipId: prepared.tipId,
   } };
 }

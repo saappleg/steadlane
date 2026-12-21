@@ -901,8 +901,8 @@ export function createBookingApi(authClient, { weeklyBookingsEnabled = false, li
       const payload = await request(`/api/bookings/${encodeURIComponent(bookingId)}/tip-payment-intent`, {
         method: "POST", body: { amountCents },
       });
-      const payment = normalizePaymentIntent(payload, { tip: true });
-      if (!payment) throw new Error("The tip service returned an invalid test payment.");
+      const payment = normalizePaymentIntent(payload, { tip: true, live });
+      if (!payment) throw new Error(live ? "The tip service returned an invalid payment." : "The tip service returned an invalid test payment.");
       return { payment };
     },
 
