@@ -895,7 +895,7 @@ private fun DriverQueueRow(
 
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
             Text("Request status", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Text(statusLabel(booking.status), style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
+            Text(statusLabel(booking.status, booking.driverOnOtherRideAt), style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
         }
         TextButton(
             onClick = { detailsExpanded = !detailsExpanded },

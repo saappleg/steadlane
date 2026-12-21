@@ -905,6 +905,16 @@ class SteadlaneApi internal constructor(
             ?: throw IllegalStateException("The service returned an incomplete ride update.")
     }
 
+    suspend fun setDriverOnOtherRide(bookingId: String, onOtherRide: Boolean = true): Booking {
+        requireUuid(bookingId)
+        val payload = request(
+            "/api/bookings/$bookingId/driver-busy",
+            buildJsonObject { put("onOtherRide", onOtherRide) },
+        )
+        return booking(requiredObject(payload, "booking"))
+            ?: throw IllegalStateException("The service returned an incomplete ride update.")
+    }
+
     suspend fun uploadDriverLocation(
         bookingId: String,
         latitude: Double,
@@ -1142,6 +1152,7 @@ class SteadlaneApi internal constructor(
             waitSeconds = (item.intOrNull("wait_seconds", "waitSeconds") ?: 0).coerceIn(0, 86_400),
             waitRatePerMinute = item.doubleOrNull("wait_rate_per_minute", "waitRatePerMinute"),
             waitFeeCents = (item.intOrNull("wait_fee_cents", "waitFeeCents") ?: 0).coerceIn(0, 100_000),
+            driverOnOtherRideAt = item.stringOrNull("driver_on_other_ride_at", "driverOnOtherRideAt"),
         )
     }
 

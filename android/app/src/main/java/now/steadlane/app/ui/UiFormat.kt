@@ -27,15 +27,21 @@ internal fun formatRideTime(value: String?): String {
         .format(instant)
 }
 
-internal fun statusLabel(value: String): String = when (value.lowercase()) {
-    "requested", "pending" -> "Requested"
-    "assigned", "accepted" -> "Driver assigned"
-    "driver_en_route" -> "Driver on the way"
-    "arrived" -> "Driver arrived"
-    "in_progress" -> "Ride in progress"
-    "completed" -> "Completed"
-    "cancelled" -> "Cancelled"
-    else -> value.replace('_', ' ').replaceFirstChar { it.uppercase() }
+internal fun statusLabel(value: String, driverOnOtherRideAt: String? = null): String {
+    val normalized = value.lowercase()
+    if (normalized == "assigned" && !driverOnOtherRideAt.isNullOrBlank()) {
+        return "Driver finishing another ride"
+    }
+    return when (normalized) {
+        "requested", "pending" -> "Requested"
+        "assigned", "accepted" -> "Driver assigned"
+        "driver_en_route" -> "Driver on the way"
+        "arrived" -> "Driver arrived"
+        "in_progress" -> "Ride in progress"
+        "completed" -> "Completed"
+        "cancelled" -> "Cancelled"
+        else -> value.replace('_', ' ').replaceFirstChar { it.uppercase() }
+    }
 }
 
 internal fun paymentStatusLabel(value: String?): String = when (value?.lowercase()) {

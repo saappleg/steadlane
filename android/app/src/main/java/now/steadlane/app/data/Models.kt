@@ -100,6 +100,7 @@ data class Booking(
     val waitSeconds: Int = 0,
     val waitRatePerMinute: Double? = null,
     val waitFeeCents: Int = 0,
+    val driverOnOtherRideAt: String? = null,
 )
 
 data class WaitTimerState(

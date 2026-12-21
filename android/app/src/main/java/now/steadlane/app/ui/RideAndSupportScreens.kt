@@ -242,8 +242,9 @@ internal fun RideDetailScreen(
         "in_progress" -> "completed"
         else -> null
     }
+    val isOnOtherRide = currentBooking?.status == "assigned" && !currentBooking?.driverOnOtherRideAt.isNullOrBlank()
     val lifecycleLabel = when (lifecycleNext) {
-        "driver_en_route" -> "Start route"
+        "driver_en_route" -> if (isOnOtherRide) "Done with ride — I’m on the way" else "I’m on the way"
         "arrived" -> "Mark arrived"
         "in_progress" -> "Start ride"
         "completed" -> "Complete ride"
@@ -303,7 +304,7 @@ internal fun RideDetailScreen(
                 ) {
                     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text("ACTIVE RIDE", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
-                        Text(statusLabel(ride.status), style = MaterialTheme.typography.headlineSmall)
+                        Text(statusLabel(ride.status, ride.driverOnOtherRideAt), style = MaterialTheme.typography.headlineSmall)
                     }
                 }
             } else {
@@ -353,7 +354,7 @@ internal fun RideDetailScreen(
             }
             SolidPanel {
                 if (!mapLedActiveRide) {
-                    Text(statusLabel(ride.status), style = MaterialTheme.typography.headlineSmall, color = MaterialTheme.colorScheme.primary)
+                    Text(statusLabel(ride.status, ride.driverOnOtherRideAt), style = MaterialTheme.typography.headlineSmall, color = MaterialTheme.colorScheme.primary)
                 }
                 Text("Pickup", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Text(
@@ -676,6 +677,35 @@ internal fun RideDetailScreen(
                         enabled = !working,
                         modifier = Modifier.fillMaxWidth().height(52.dp),
                     ) { Text(if (working) "Updating ride…" else lifecycleLabel ?: "Update ride") }
+                    if (ride.status == "assigned") {
+                        if (ride.driverOnOtherRideAt.isNullOrBlank()) {
+                            OutlinedButton(
+                                onClick = {
+                                    working = true
+                                    actionError = null
+                                    actionMessage = null
+                                    scope.launch {
+                                        try {
+                                            booking = graph.api.setDriverOnOtherRide(ride.id, true)
+                                            actionMessage = "Customer notified that you are currently on another ride."
+                                        } catch (cause: Exception) {
+                                            actionError = cause.message ?: "Ride status could not be updated."
+                                        } finally {
+                                            working = false
+                                        }
+                                    }
+                                },
+                                enabled = !working,
+                                modifier = Modifier.fillMaxWidth().height(48.dp),
+                            ) { Text("Currently on a ride") }
+                        } else {
+                            Text(
+                                "Marked as currently on another ride. The customer was notified and can cancel for free until you tap that you’re on the way.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
                 } else if (!graph.config.rideLifecycleEnabled && ride.status in activeRideStatuses) {
                     FeatureClosed("Ride updates are closed", "Driver status changes stay disabled until the lifecycle launch gate passes.")
                 }
