@@ -107,6 +107,13 @@ data class Booking(
     val pickupFeeApprovedAt: String? = null,
 )
 
+data class AndroidReleaseInfo(
+    val tagName: String,
+    val versionName: String,
+    val downloadUrl: String,
+    val releaseUrl: String,
+)
+
 data class WaitTimerState(
     val bookingId: String,
     val waitStartedAt: String?,

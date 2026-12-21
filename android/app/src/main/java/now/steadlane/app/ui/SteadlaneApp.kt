@@ -240,6 +240,16 @@ object SteadlaneApp {
         }
 
         val fcmContext = androidx.compose.ui.platform.LocalContext.current.applicationContext
+        var availableUpdate by remember { mutableStateOf<now.steadlane.app.data.AndroidReleaseInfo?>(null) }
+        var updatingApp by remember { mutableStateOf(false) }
+        var updateError by remember { mutableStateOf<String?>(null) }
+        androidx.compose.runtime.LaunchedEffect(Unit) {
+            val latest = graph.api.getLatestAndroidRelease() ?: return@LaunchedEffect
+            val installed = now.steadlane.app.data.AppUpdater.installedVersionName(fcmContext)
+            if (now.steadlane.app.data.AppUpdater.isNewerVersion(installed, latest.versionName)) {
+                availableUpdate = latest
+            }
+        }
         androidx.compose.runtime.LaunchedEffect(sessionStatus) {
             if (sessionStatus is SessionStatus.Authenticated) {
                 if (profile == null) refreshProfile()
@@ -248,6 +258,50 @@ object SteadlaneApp {
                     graph.api,
                 )
             }
+        }
+
+        if (availableUpdate != null) {
+            val release = availableUpdate!!
+            androidx.compose.material3.AlertDialog(
+                onDismissRequest = { if (!updatingApp) availableUpdate = null },
+                title = { Text("Update available (${release.tagName})") },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("A newer version of Steadlane is ready to download and install.")
+                        if (updateError != null) {
+                            Text(
+                                updateError!!,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.error,
+                            )
+                        }
+                    }
+                },
+                confirmButton = {
+                    androidx.compose.material3.TextButton(
+                        onClick = {
+                            updatingApp = true
+                            updateError = null
+                            scope.launch {
+                                val result = now.steadlane.app.data.AppUpdater.downloadAndInstall(fcmContext, release)
+                                updatingApp = false
+                                result.onSuccess {
+                                    availableUpdate = null
+                                }.onFailure { cause ->
+                                    updateError = cause.message ?: "Update failed. Try downloading from steadlane.now."
+                                }
+                            }
+                        },
+                        enabled = !updatingApp,
+                    ) { Text(if (updatingApp) "Downloading…" else "Download & install") }
+                },
+                dismissButton = {
+                    androidx.compose.material3.TextButton(
+                        onClick = { availableUpdate = null },
+                        enabled = !updatingApp,
+                    ) { Text("Later") }
+                },
+            )
         }
 
         if (profile == null) {

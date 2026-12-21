@@ -4902,6 +4902,60 @@ async function handleApiRequest(request, env) {
     return jsonResponse(await deletePushSubscriptionHandler(request, env, user));
   }
 
+  if ((path === "/api/app/android/latest" || path === "/download/android") && request.method === "GET") {
+    const fallbackReleasesUrl = "https://github.com/saappleg/steadlane/releases";
+    try {
+      const ghResponse = await fetch("https://api.github.com/repos/saappleg/steadlane/releases?per_page=15", {
+        headers: {
+          Accept: "application/vnd.github+json",
+          "User-Agent": "steadlane-worker",
+        },
+      });
+      if (!ghResponse.ok) {
+        if (path === "/download/android") return Response.redirect(fallbackReleasesUrl, 302);
+        return jsonResponse({ error: { code: "release_unavailable", message: "Could not check latest Android release." } }, 502);
+      }
+      const releases = await ghResponse.json();
+      const match = Array.isArray(releases)
+        ? releases
+            .filter((r) => r && !r.draft && Array.isArray(r.assets))
+            .map((r) => {
+              const asset = r.assets.find((a) => a.name === "steadlane-android-release.apk")
+                || r.assets.find((a) => typeof a.name === "string" && a.name.endsWith(".apk") && !a.name.includes("debug"));
+              return asset ? { r, asset } : null;
+            })
+            .filter(Boolean)[0]
+        : null;
+      if (!match) {
+        if (path === "/download/android") return Response.redirect(fallbackReleasesUrl, 302);
+        return jsonResponse({ error: { code: "release_not_found", message: "No Android APK release found." } }, 404);
+      }
+      const tagName = String(match.r.tag_name || "");
+      const versionName = tagName.replace(/^v/, "");
+      const downloadUrl = String(match.asset.browser_download_url || fallbackReleasesUrl);
+      const releaseUrl = String(match.r.html_url || fallbackReleasesUrl);
+      if (path === "/download/android") {
+        return new Response(null, {
+          status: 302,
+          headers: {
+            Location: downloadUrl,
+            "Cache-Control": "public, max-age=60",
+          },
+        });
+      }
+      return new Response(JSON.stringify({ tagName, versionName, downloadUrl, releaseUrl }), {
+        status: 200,
+        headers: {
+          "Content-Type": "application/json; charset=utf-8",
+          "Cache-Control": "public, max-age=60",
+        },
+      });
+    } catch {
+      if (path === "/download/android") return Response.redirect(fallbackReleasesUrl, 302);
+      return jsonResponse({ error: { code: "release_unavailable", message: "Could not check latest Android release." } }, 502);
+    }
+  }
+
   if (path === "/api/rates" && request.method === "GET") {
     ensureSameOrigin(request);
     return jsonResponse(ratePayload(await getPricingSchedule(env)));

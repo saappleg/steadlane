@@ -960,6 +960,20 @@ class SteadlaneApi internal constructor(
         )
     }
 
+    suspend fun getLatestAndroidRelease(): AndroidReleaseInfo? = runCatching {
+        val payload = request("/api/app/android/latest")
+        val tagName = payload.stringOrNull("tagName") ?: return@runCatching null
+        val versionName = payload.stringOrNull("versionName") ?: tagName.removePrefix("v")
+        val downloadUrl = payload.stringOrNull("downloadUrl") ?: return@runCatching null
+        val releaseUrl = payload.stringOrNull("releaseUrl") ?: downloadUrl
+        AndroidReleaseInfo(
+            tagName = tagName,
+            versionName = versionName,
+            downloadUrl = downloadUrl,
+            releaseUrl = releaseUrl,
+        )
+    }.getOrNull()
+
     suspend fun uploadDriverLocation(
         bookingId: String,
         latitude: Double,
