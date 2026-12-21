@@ -187,7 +187,7 @@ jobs:
 
           Signed releases from 0.1.0-beta.3 onward use the current signing identity and can be updated in place. Versions 0.1.0-beta.2 and earlier use a different identity; uninstall them before installing this release. Debug builds use a separate package ID and cannot replace the signed release app.
           EOF
-          release_id="$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$tag" --jq '.id' 2>/dev/null || true)"
+          release_id="$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$tag" --jq '.id' 2>/dev/null | grep -E '^[0-9]+$' || true)"
           if [[ -n "$release_id" ]]; then
             asset_count="$(gh api "repos/$GITHUB_REPOSITORY/releases/$release_id" --jq '.assets | length')"
             if [[ "$asset_count" != "0" ]]; then

@@ -114,6 +114,10 @@ const BOOKING_COLUMNS = [
   "wait_seconds",
   "wait_rate_per_minute",
   "wait_fee_cents",
+  "pickup_distance_miles",
+  "pickup_rate_per_mile",
+  "pickup_fee_cents",
+  "pickup_fee_approved_at",
 ].join(",");
 
 class HttpError extends Error {
@@ -3521,6 +3525,46 @@ async function setDriverOnOtherRide(request, env, user, bookingId) {
   return { booking: result };
 }
 
+async function recordPickupDistance(request, env, user, bookingId) {
+  const profile = await getProfile(user, env);
+  if (profile.role !== "driver") fail(403, "driver_required", "Invited driver access is required for this action.");
+  if (!validUuid(bookingId)) fail(400, "invalid_booking_id", "The ride request ID is invalid.");
+  const body = await readJson(request);
+  if (
+    Object.keys(body).some((key) => key !== "distanceMiles") ||
+    typeof body.distanceMiles !== "number" ||
+    !Number.isFinite(body.distanceMiles) ||
+    body.distanceMiles < 0 ||
+    body.distanceMiles > 500
+  ) {
+    fail(400, "invalid_pickup_distance", "Provide a pickup distance between 0 and 500 miles.");
+  }
+  const result = await supabaseRequest(env, "/rest/v1/rpc/record_pickup_distance", {
+    method: "POST",
+    accessToken: user.token,
+    body: { p_booking_id: bookingId, p_distance_miles: body.distanceMiles },
+  });
+  if (!isPlainObject(result) || result.id !== bookingId || !BOOKING_STATUSES.has(result.status)) {
+    fail(502, "booking_invalid_response", "The lifecycle service returned an invalid ride status.");
+  }
+  return { booking: result };
+}
+
+async function approvePickupFee(request, env, user, bookingId) {
+  await requireCustomer(user, env);
+  if (!validUuid(bookingId)) fail(400, "invalid_booking_id", "The ride request ID is invalid.");
+  await readJson(request);
+  const result = await supabaseRequest(env, "/rest/v1/rpc/approve_pickup_fee", {
+    method: "POST",
+    accessToken: user.token,
+    body: { p_booking_id: bookingId },
+  });
+  if (!isPlainObject(result) || result.id !== bookingId || !BOOKING_STATUSES.has(result.status)) {
+    fail(502, "booking_invalid_response", "The lifecycle service returned an invalid ride status.");
+  }
+  return { booking: result };
+}
+
 function validateRecordedAt(value) {
   if (
     typeof value !== "string" ||
@@ -5005,6 +5049,31 @@ async function handleApiRequest(request, env) {
       fail(400, "invalid_booking_id", "The ride request ID is invalid.");
     }
     return jsonResponse(await setDriverOnOtherRide(request, env, user, bookingId));
+  }
+
+  const pickupDistanceMatch = /^\/api\/bookings\/([^/]+)\/pickup-distance$/.exec(path);
+  if (pickupDistanceMatch && request.method === "POST") {
+    requireFeatureEnabled(env, "RIDE_LIFECYCLE_ENABLED", "ride_lifecycle_not_enabled", "Ride status updates are not available yet.");
+    const user = await requireUser(request, env);
+    let bookingId;
+    try {
+      bookingId = decodeURIComponent(pickupDistanceMatch[1]);
+    } catch {
+      fail(400, "invalid_booking_id", "The ride request ID is invalid.");
+    }
+    return jsonResponse(await recordPickupDistance(request, env, user, bookingId));
+  }
+
+  const approvePickupFeeMatch = /^\/api\/bookings\/([^/]+)\/approve-pickup-fee$/.exec(path);
+  if (approvePickupFeeMatch && request.method === "POST") {
+    const user = await requireUser(request, env);
+    let bookingId;
+    try {
+      bookingId = decodeURIComponent(approvePickupFeeMatch[1]);
+    } catch {
+      fail(400, "invalid_booking_id", "The ride request ID is invalid.");
+    }
+    return jsonResponse(await approvePickupFee(request, env, user, bookingId));
   }
 
   const waitTimerMatch = /^\/api\/bookings\/([^/]+)\/wait-timer$/.exec(path);

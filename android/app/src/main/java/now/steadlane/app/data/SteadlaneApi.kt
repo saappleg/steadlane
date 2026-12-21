@@ -915,6 +915,41 @@ class SteadlaneApi internal constructor(
             ?: throw IllegalStateException("The service returned an incomplete ride update.")
     }
 
+    suspend fun cancelBooking(
+        bookingId: String,
+        expectedStatus: String? = null,
+        feeCents: Int? = null,
+    ): Booking {
+        requireUuid(bookingId)
+        val body = buildJsonObject {
+            if (expectedStatus != null && feeCents != null) {
+                put("expectedStatus", expectedStatus)
+                put("feeCents", feeCents)
+            }
+        }
+        val payload = request("/api/bookings/$bookingId/cancel", body)
+        return booking(requiredObject(payload, "booking"))
+            ?: throw IllegalStateException("The service returned an incomplete cancellation update.")
+    }
+
+    suspend fun recordPickupDistance(bookingId: String, distanceMiles: Double): Booking {
+        requireUuid(bookingId)
+        require(distanceMiles.isFinite() && distanceMiles in 0.0..500.0)
+        val payload = request(
+            "/api/bookings/$bookingId/pickup-distance",
+            buildJsonObject { put("distanceMiles", distanceMiles) },
+        )
+        return booking(requiredObject(payload, "booking"))
+            ?: throw IllegalStateException("The service returned an incomplete ride update.")
+    }
+
+    suspend fun approvePickupFee(bookingId: String): Booking {
+        requireUuid(bookingId)
+        val payload = request("/api/bookings/$bookingId/approve-pickup-fee", buildJsonObject {})
+        return booking(requiredObject(payload, "booking"))
+            ?: throw IllegalStateException("The service returned an incomplete ride update.")
+    }
+
     suspend fun uploadDriverLocation(
         bookingId: String,
         latitude: Double,
@@ -1153,6 +1188,10 @@ class SteadlaneApi internal constructor(
             waitRatePerMinute = item.doubleOrNull("wait_rate_per_minute", "waitRatePerMinute"),
             waitFeeCents = (item.intOrNull("wait_fee_cents", "waitFeeCents") ?: 0).coerceIn(0, 100_000),
             driverOnOtherRideAt = item.stringOrNull("driver_on_other_ride_at", "driverOnOtherRideAt"),
+            pickupDistanceMiles = item.doubleOrNull("pickup_distance_miles", "pickupDistanceMiles"),
+            pickupRatePerMile = item.doubleOrNull("pickup_rate_per_mile", "pickupRatePerMile") ?: 0.25,
+            pickupFeeCents = (item.intOrNull("pickup_fee_cents", "pickupFeeCents") ?: 0).coerceIn(0, 100_000),
+            pickupFeeApprovedAt = item.stringOrNull("pickup_fee_approved_at", "pickupFeeApprovedAt"),
         )
     }
 

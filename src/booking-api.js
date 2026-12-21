@@ -306,6 +306,20 @@ function normalizeBooking(row) {
     createdAt: row.created_at ?? row.createdAt ?? null,
     passengerName: row.passenger_name ?? row.passengerName ?? null,
     passengerPhone: row.passenger_phone ?? row.passengerPhone ?? null,
+    pickupDistanceMiles: row.pickup_distance_miles !== undefined && row.pickup_distance_miles !== null
+      ? Number(row.pickup_distance_miles)
+      : row.pickupDistanceMiles !== undefined && row.pickupDistanceMiles !== null
+        ? Number(row.pickupDistanceMiles)
+        : null,
+    pickupRatePerMile: row.pickup_rate_per_mile !== undefined && row.pickup_rate_per_mile !== null
+      ? Number(row.pickup_rate_per_mile)
+      : row.pickupRatePerMile !== undefined && row.pickupRatePerMile !== null
+        ? Number(row.pickupRatePerMile)
+        : 0.25,
+    pickupFeeCents: Number.isFinite(Number(row.pickup_fee_cents ?? row.pickupFeeCents))
+      ? Number(row.pickup_fee_cents ?? row.pickupFeeCents)
+      : 0,
+    pickupFeeApprovedAt: row.pickup_fee_approved_at ?? row.pickupFeeApprovedAt ?? null,
     routeGeometry: row.route_geometry ?? row.routeGeometry ?? null,
     hasRated: row.hasRated === true,
     myRatingStars: Number.isInteger(row.myRatingStars) && row.myRatingStars >= 1 && row.myRatingStars <= 5
@@ -1283,6 +1297,22 @@ export function createBookingApi(authClient, { weeklyBookingsEnabled = false, li
       const payload = await request(`/api/bookings/${encodeURIComponent(bookingId)}/driver-busy`, {
         method: "POST",
         body: { onOtherRide },
+      });
+      return { booking: normalizeBooking(payload?.booking) };
+    },
+
+    async recordPickupDistance({ bookingId, distanceMiles }) {
+      const payload = await request(`/api/bookings/${encodeURIComponent(bookingId)}/pickup-distance`, {
+        method: "POST",
+        body: { distanceMiles },
+      });
+      return { booking: normalizeBooking(payload?.booking) };
+    },
+
+    async approvePickupFee({ bookingId }) {
+      const payload = await request(`/api/bookings/${encodeURIComponent(bookingId)}/approve-pickup-fee`, {
+        method: "POST",
+        body: {},
       });
       return { booking: normalizeBooking(payload?.booking) };
     },

@@ -243,6 +243,7 @@ internal fun RideDetailScreen(
         else -> null
     }
     val isOnOtherRide = currentBooking?.status == "assigned" && !currentBooking?.driverOnOtherRideAt.isNullOrBlank()
+    var showCancelDialog by remember { mutableStateOf(false) }
     val lifecycleLabel = when (lifecycleNext) {
         "driver_en_route" -> if (isOnOtherRide) "Done with ride — I’m on the way" else "I’m on the way"
         "arrived" -> "Mark arrived"
@@ -752,6 +753,132 @@ internal fun RideDetailScreen(
                             },
                             modifier = Modifier.fillMaxWidth().height(52.dp),
                         ) { Text("Start location sharing") }
+                    }
+                }
+
+                val isPassengerOwnRide = !driverMode && ride.isOwnRequest == true
+                ride.pickupDistanceMiles?.let { miles ->
+                    val estCents = Math.round(miles * ride.pickupRatePerMile * 100.0).toLong().coerceIn(0L, 100_000L)
+                    val shownCents = if (ride.status == "completed") ride.pickupFeeCents.toLong() else estCents
+                    val approved = !ride.pickupFeeApprovedAt.isNullOrBlank()
+                    val label = when {
+                        ride.status == "completed" -> "Pickup distance fee"
+                        approved -> "Pickup distance fee (approved)"
+                        else -> "Pickup distance fee (approval required)"
+                    }
+                    DetailRow(
+                        label,
+                        "${"%.2f".format(miles)} mi · ${formatMoneyCents(shownCents, ride.currency)}",
+                    )
+                    if (miles > 0.0 && !approved && ride.status in setOf("assigned", "driver_en_route", "arrived")) {
+                        if (isPassengerOwnRide) {
+                            Button(
+                                onClick = {
+                                    working = true
+                                    actionError = null
+                                    actionMessage = null
+                                    scope.launch {
+                                        try {
+                                            booking = graph.api.approvePickupFee(ride.id)
+                                            actionMessage = "Pickup distance fee approved."
+                                        } catch (cause: Exception) {
+                                            actionError = cause.message ?: "Pickup fee could not be approved."
+                                        } finally {
+                                            working = false
+                                        }
+                                    }
+                                },
+                                enabled = !working,
+                                modifier = Modifier.fillMaxWidth().height(48.dp),
+                            ) { Text("Approve pickup fee (${formatMoneyCents(estCents, ride.currency)})") }
+                        } else if (isAssignedDriver) {
+                            Text(
+                                "Waiting for passenger to approve the pickup distance fee before starting the ride.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+                val isAcceptedPaid = ride.paymentStatus == "paid" && ride.status in setOf("assigned", "driver_en_route", "arrived", "in_progress") && (ride.fareTotalCents ?: 0L) > 0L
+                val canCancelPending = isPassengerOwnRide && ride.status == "pending"
+                val canCancelAccepted = (isPassengerOwnRide || isAssignedDriver) && isAcceptedPaid
+                if (canCancelPending || canCancelAccepted) {
+                    val fareCents = ride.fareTotalCents ?: 0L
+                    val feeCents = if (isAssignedDriver || ride.status == "assigned" || ride.status == "pending") {
+                        0L
+                    } else if (ride.status == "driver_en_route") {
+                        fareCents / 2L
+                    } else {
+                        fareCents
+                    }
+                    val refundCents = fareCents - feeCents
+                    val cancelButtonLabel = if (isAssignedDriver) "Cancel and refund passenger" else "Cancel ride"
+                    val cancelMessage = when {
+                        canCancelPending -> "Cancel this ride request?"
+                        isAssignedDriver -> "Cancel this ride and refund the passenger ${formatMoneyCents(refundCents, ride.currency)}?"
+                        feeCents == 0L && !ride.driverOnOtherRideAt.isNullOrBlank() ->
+                            "Your driver is currently finishing another ride. Cancel for free? Your refund will be ${formatMoneyCents(refundCents, ride.currency)}."
+                        feeCents == 0L ->
+                            "Cancel for free? Your refund will be ${formatMoneyCents(refundCents, ride.currency)}."
+                        refundCents > 0L ->
+                            "Your driver has left for pickup. Cancel for a 50% fee of ${formatMoneyCents(feeCents, ride.currency)}? Your refund will be ${formatMoneyCents(refundCents, ride.currency)}."
+                        else ->
+                            "Your driver has already arrived. Cancelling now charges the full fare (${formatMoneyCents(feeCents, ride.currency)}) with no refund. Cancel anyway?"
+                    }
+                    OutlinedButton(
+                        onClick = { showCancelDialog = true },
+                        enabled = !working,
+                        modifier = Modifier.fillMaxWidth().height(48.dp),
+                    ) { Text(cancelButtonLabel) }
+                    if (showCancelDialog) {
+                        AlertDialog(
+                            onDismissRequest = { if (!working) showCancelDialog = false },
+                            title = { Text(if (isAssignedDriver) "Cancel ride?" else "Cancel this ride?") },
+                            text = { Text(cancelMessage) },
+                            confirmButton = {
+                                TextButton(
+                                    onClick = {
+                                        working = true
+                                        actionError = null
+                                        actionMessage = null
+                                        scope.launch {
+                                            try {
+                                                val updated = if (canCancelAccepted) {
+                                                    graph.api.cancelBooking(ride.id, ride.status, feeCents.toInt())
+                                                } else {
+                                                    graph.api.cancelBooking(ride.id)
+                                                }
+                                                if (sharing) {
+                                                    DriverLocationService.stopLocal(context)
+                                                    sharing = false
+                                                }
+                                                if (notificationEnabled) PassengerRideService.stop(context)
+                                                booking = updated
+                                                showCancelDialog = false
+                                                actionMessage = when {
+                                                    canCancelPending -> "Ride request cancelled."
+                                                    refundCents > 0L -> "Ride cancelled. Refund requested. Your bank may take time to post it."
+                                                    else -> "Ride cancelled. Full fare charged because the driver had already arrived."
+                                                }
+                                            } catch (cause: Exception) {
+                                                actionError = cause.message ?: "Ride could not be cancelled. Refresh and try again."
+                                                showCancelDialog = false
+                                            } finally {
+                                                working = false
+                                            }
+                                        }
+                                    },
+                                    enabled = !working,
+                                ) { Text("Confirm cancel") }
+                            },
+                            dismissButton = {
+                                TextButton(
+                                    onClick = { showCancelDialog = false },
+                                    enabled = !working,
+                                ) { Text("Keep ride") }
+                            },
+                        )
                     }
                 }
             }

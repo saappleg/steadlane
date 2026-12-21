@@ -101,6 +101,10 @@ data class Booking(
     val waitRatePerMinute: Double? = null,
     val waitFeeCents: Int = 0,
     val driverOnOtherRideAt: String? = null,
+    val pickupDistanceMiles: Double? = null,
+    val pickupRatePerMile: Double = 0.25,
+    val pickupFeeCents: Int = 0,
+    val pickupFeeApprovedAt: String? = null,
 )
 
 data class WaitTimerState(
