@@ -950,6 +950,16 @@ class SteadlaneApi internal constructor(
             ?: throw IllegalStateException("The service returned an incomplete ride update.")
     }
 
+    suspend fun registerPushToken(token: String) {
+        request(
+            "/api/push/subscribe",
+            buildJsonObject {
+                put("endpoint", token.trim())
+                put("platform", "android_fcm")
+            },
+        )
+    }
+
     suspend fun uploadDriverLocation(
         bookingId: String,
         latitude: Double,

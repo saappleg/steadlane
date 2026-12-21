@@ -239,8 +239,15 @@ object SteadlaneApp {
             }
         }
 
+        val fcmContext = androidx.compose.ui.platform.LocalContext.current.applicationContext
         androidx.compose.runtime.LaunchedEffect(sessionStatus) {
-            if (sessionStatus is SessionStatus.Authenticated && profile == null) refreshProfile()
+            if (sessionStatus is SessionStatus.Authenticated) {
+                if (profile == null) refreshProfile()
+                now.steadlane.app.location.SteadlaneMessagingService.syncTokenIfAvailable(
+                    fcmContext,
+                    graph.api,
+                )
+            }
         }
 
         if (profile == null) {

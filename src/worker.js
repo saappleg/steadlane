@@ -19,6 +19,7 @@ import {
   verifyStripeWebhook, liveRides, validStripeKey,
 } from "./stripe.js";
 import { sendWebPushMessage, webPushConfigured } from "./web-push.js";
+import { fcmConfigured, sendFcmMessage } from "./fcm.js";
 
 const MAX_API_BODY_BYTES = 20_000;
 const ADMIN_ACCOUNT_PAGE_SIZE = 25;
@@ -3577,7 +3578,7 @@ async function approvePickupFee(request, env, user, bookingId) {
 }
 
 async function sendWebPushToUser(env, userId, payload) {
-  if (!userId || !webPushConfigured(env)) return;
+  if (!userId || (!webPushConfigured(env) && !fcmConfigured(env))) return;
   try {
     const secretKey = requireSupabaseSecretKey(env);
     const subs = await supabaseRequest(env, "/rest/v1/rpc/list_push_subscriptions_for_user", {
@@ -3588,8 +3589,11 @@ async function sendWebPushToUser(env, userId, payload) {
     if (!Array.isArray(subs) || subs.length === 0) return;
     await Promise.allSettled(
       subs.map(async (sub) => {
-        if (sub.platform !== "web_push") return;
-        const result = await sendWebPushMessage(env, sub, payload);
+        const result = sub.platform === "android_fcm"
+          ? await sendFcmMessage(env, sub.endpoint, payload)
+          : sub.platform === "web_push"
+            ? await sendWebPushMessage(env, sub, payload)
+            : { ok: false, stale: false };
         if (result.stale) {
           await supabaseRequest(env, "/rest/v1/rpc/delete_stale_push_subscription", {
             method: "POST",
@@ -3605,7 +3609,7 @@ async function sendWebPushToUser(env, userId, payload) {
 }
 
 async function sendBookingPush(env, bookingId, kind, extra = {}) {
-  if (!bookingId || !webPushConfigured(env)) return;
+  if (!bookingId || (!webPushConfigured(env) && !fcmConfigured(env))) return;
   try {
     const secretKey = requireSupabaseSecretKey(env);
     const info = await supabaseRequest(env, "/rest/v1/rpc/get_booking_push_recipients", {

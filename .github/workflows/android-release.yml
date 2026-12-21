@@ -93,8 +93,15 @@ jobs:
           STEADLANE_RELEASE_STORE_PASSWORD: ${{ secrets.STEADLANE_RELEASE_STORE_PASSWORD }}
           STEADLANE_RELEASE_KEY_ALIAS: steadlane-android-release
           STEADLANE_RELEASE_KEY_PASSWORD: ${{ secrets.STEADLANE_RELEASE_STORE_PASSWORD }}
+          GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
         working-directory: android
-        run: ./gradlew --no-daemon assembleRelease
+        run: |
+          if [[ -n "$GOOGLE_SERVICES_JSON_BASE64" ]]; then
+            printf '%s' "$GOOGLE_SERVICES_JSON_BASE64" | base64 --decode > app/google-services.json
+            ./gradlew --no-daemon assembleRelease -PincludeGoogleServices=true
+          else
+            ./gradlew --no-daemon assembleRelease
+          fi
 
       - name: Verify APK identity, versions, and signatures
         run: |

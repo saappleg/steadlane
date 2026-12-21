@@ -4,6 +4,10 @@ plugins {
     id("org.jetbrains.kotlin.plugin.serialization")
 }
 
+if (file("google-services.json").exists() && project.findProperty("includeGoogleServices") == "true") {
+    apply(plugin = "com.google.gms.google-services")
+}
+
 val releaseStoreFile = System.getenv("STEADLANE_RELEASE_STORE_FILE")?.takeIf(String::isNotBlank)
 val releaseStorePassword = System.getenv("STEADLANE_RELEASE_STORE_PASSWORD")?.takeIf(String::isNotBlank)
 val releaseKeyAlias = System.getenv("STEADLANE_RELEASE_KEY_ALIAS")?.takeIf(String::isNotBlank)
@@ -26,8 +30,8 @@ android {
         applicationId = "now.steadlane.app"
         minSdk = 26
         targetSdk = 36
-        versionCode = 21
-        versionName = "0.1.0-beta.21"
+        versionCode = 22
+        versionName = "0.1.0-beta.22"
     }
 
     buildFeatures {
@@ -87,6 +91,7 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.11.0")
     implementation("com.stripe:stripe-android:24.1.0")
     implementation("androidx.exifinterface:exifinterface:1.4.2")
+    implementation("com.google.firebase:firebase-messaging:24.1.2")
 
     testImplementation("junit:junit:4.13.2")
     debugImplementation("androidx.compose.ui:ui-tooling:1.13.1")
