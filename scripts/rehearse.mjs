@@ -200,29 +200,41 @@ try {
   await db.exec("reset role; set role service_role");
   await rpc('prepare_booking_capture',id);
   await webhook('evt_paid','payment_intent.succeeded',2000,0,'succeeded');
+  await asUser(driver);
+  const busyBooking = await rpc('set_driver_on_other_ride',id,true);
+  assert.ok(busyBooking.driver_on_other_ride_at);
+  await db.exec('reset role');
   async function verifyCancellation(status) {
     for (const actor of [rider, driver]) {
-      const fee = actor===driver || status==='assigned' ? 0 : 1000;
+      const fee = actor===driver || status==='assigned' ? 0 : status==='driver_en_route' ? 1000 : 2000;
+      const expectedRefund = 2000 - fee;
       await db.exec('begin');
       try {
         await asUser(actor);
         await db.exec('savepoint before_cancel');
-        await assert.rejects(rpc('cancel_accepted_ride',id,status,fee+1),/Ride changed/);
+        await assert.rejects(rpc('cancel_accepted_ride',id,status,fee===2000?1000:fee+1),/Ride changed/);
         await db.exec('rollback to before_cancel');
         const cancellation = await rpc('cancel_accepted_ride',id,status,fee);
         assert.equal(cancellation.status,'cancelled');
-        assert.equal(cancellation.refundCents,2000-fee);
+        assert.equal(cancellation.refundCents,expectedRefund);
         await db.exec('reset role;set role service_role');
-        const claim = await rpc('claim_ride_refund');
-        assert.equal(claim.paymentIntentId,intent);
-        assert.equal(claim.refundCents,2000-fee);
-        assert.deepEqual(await rpc('claim_ride_refund'),{});
-        await rpc('note_ride_refund',id,'re_synthetic');
-        await rpc('process_stripe_webhook_event','evt_refunded','charge.refunded',live,null,null,
-          null,intent,2000,null,null,2000-fee,'usd',null,null,null,new Date(Date.now()+5000));
-        await db.exec('reset role');
-        assert.equal((await rows('select outcome from private.ride_cancellations'))[0].outcome,'refunded');
-        assert.equal((await rows('select payment_status from bookings'))[0].payment_status,fee?'partially_refunded':'refunded');
+        if (expectedRefund > 0) {
+          const claim = await rpc('claim_ride_refund');
+          assert.equal(claim.paymentIntentId,intent);
+          assert.equal(claim.refundCents,expectedRefund);
+          assert.deepEqual(await rpc('claim_ride_refund'),{});
+          await rpc('note_ride_refund',id,'re_synthetic');
+          await rpc('process_stripe_webhook_event','evt_refunded','charge.refunded',live,null,null,
+            null,intent,2000,null,null,expectedRefund,'usd',null,null,null,new Date(Date.now()+5000));
+          await db.exec('reset role');
+          assert.equal((await rows('select outcome from private.ride_cancellations'))[0].outcome,'refunded');
+          assert.equal((await rows('select payment_status from bookings'))[0].payment_status,fee?'partially_refunded':'refunded');
+        } else {
+          assert.deepEqual(await rpc('claim_ride_refund'),{});
+          await db.exec('reset role');
+          assert.equal((await rows('select outcome from private.ride_cancellations'))[0].outcome,'refunded');
+          assert.equal((await rows('select payment_status from bookings'))[0].payment_status,'paid');
+        }
       } finally {
         await db.exec('rollback');
       }

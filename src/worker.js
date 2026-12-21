@@ -100,6 +100,7 @@ const BOOKING_COLUMNS = [
   "payment_authorized_at",
   "payment_received_at",
   "payment_received_by",
+  "driver_on_other_ride_at",
   "driver_en_route_at",
   "arrived_at",
   "in_progress_at",
@@ -3498,6 +3499,28 @@ async function updateBookingLifecycle(request, env, user, bookingId) {
   return { booking: result };
 }
 
+async function setDriverOnOtherRide(request, env, user, bookingId) {
+  const profile = await getProfile(user, env);
+  if (profile.role !== "driver") fail(403, "driver_required", "Invited driver access is required for this action.");
+  if (!validUuid(bookingId)) fail(400, "invalid_booking_id", "The ride request ID is invalid.");
+  const body = await readJson(request);
+  if (
+    Object.keys(body).some((key) => key !== "onOtherRide") ||
+    typeof body.onOtherRide !== "boolean"
+  ) {
+    fail(400, "invalid_lifecycle_status", "Choose whether you are currently on another ride.");
+  }
+  const result = await supabaseRequest(env, "/rest/v1/rpc/set_driver_on_other_ride", {
+    method: "POST",
+    accessToken: user.token,
+    body: { p_booking_id: bookingId, p_on_other_ride: body.onOtherRide },
+  });
+  if (!isPlainObject(result) || result.id !== bookingId || !BOOKING_STATUSES.has(result.status)) {
+    fail(502, "booking_invalid_response", "The lifecycle service returned an invalid ride status.");
+  }
+  return { booking: result };
+}
+
 function validateRecordedAt(value) {
   if (
     typeof value !== "string" ||
@@ -4969,6 +4992,19 @@ async function handleApiRequest(request, env) {
       fail(400, "invalid_booking_id", "The ride request ID is invalid.");
     }
     return jsonResponse(await updateBookingLifecycle(request, env, user, bookingId));
+  }
+
+  const driverBusyMatch = /^\/api\/bookings\/([^/]+)\/driver-busy$/.exec(path);
+  if (driverBusyMatch && request.method === "POST") {
+    requireFeatureEnabled(env, "RIDE_LIFECYCLE_ENABLED", "ride_lifecycle_not_enabled", "Ride status updates are not available yet.");
+    const user = await requireUser(request, env);
+    let bookingId;
+    try {
+      bookingId = decodeURIComponent(driverBusyMatch[1]);
+    } catch {
+      fail(400, "invalid_booking_id", "The ride request ID is invalid.");
+    }
+    return jsonResponse(await setDriverOnOtherRide(request, env, user, bookingId));
   }
 
   const waitTimerMatch = /^\/api\/bookings\/([^/]+)\/wait-timer$/.exec(path);

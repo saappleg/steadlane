@@ -2488,13 +2488,19 @@ function cancellationTerms(booking, driver = false) {
   if (!["assigned", "driver_en_route", "arrived", "in_progress"].includes(status)) return null;
   if (!Number.isFinite(booking.fareTotal) || booking.fareTotal <= 0) return null;
   const cents = Math.round(100 * booking.fareTotal);
-  const feeCents = driver || status === "assigned" ? 0 : Math.floor(cents / 2);
+  const feeCents = driver || status === "assigned" ? 0 : status === "driver_en_route" ? Math.floor(cents / 2) : cents;
+  const refundCents = cents - feeCents;
   const fee = formatCurrency(feeCents / 100, "USD");
-  const refund = formatCurrency((cents - feeCents) / 100, "USD");
+  const refund = formatCurrency(refundCents / 100, "USD");
   const message = driver ? `Cancel this ride and refund the passenger ${refund}?`
-    : feeCents ? `Your driver has left for pickup. Cancel for a 50% fee of ${fee}? Your refund will be ${refund}.`
-      : `Cancel for free? Your refund will be ${refund}.`;
-  return { message, expectedStatus: status, feeCents };
+    : feeCents === 0
+      ? booking.driverOnOtherRideAt
+        ? `Your driver is currently finishing another ride. Cancel for free? Your refund will be ${refund}.`
+        : `Cancel for free? Your refund will be ${refund}.`
+      : refundCents > 0
+        ? `Your driver has left for pickup. Cancel for a 50% fee of ${fee}? Your refund will be ${refund}.`
+        : `Your driver has already arrived. Cancelling now charges the full fare (${fee}) with no refund. Cancel anyway?`;
+  return { message, expectedStatus: status, feeCents, refundCents };
 }
 
 async function cancelAcceptedRide(booking, driver, button) {
@@ -2511,7 +2517,9 @@ async function cancelAcceptedRide(booking, driver, button) {
       if (currentBooking?.id === booking.id) renderBookingStatus(result.booking);
       await loadHistory({ quiet: true });
     }
-    output.textContent = "Ride cancelled. Refund requested. Your bank may take time to post it.";
+    output.textContent = terms.refundCents > 0
+      ? "Ride cancelled. Refund requested. Your bank may take time to post it."
+      : "Ride cancelled. Full fare charged because the driver had already arrived.";
   } catch (error) {
     output.textContent = errorMessage(error, "Review the latest ride status before trying again.");
     button.disabled = false;
@@ -2553,7 +2561,9 @@ function hasPendingHistoryRide() {
   return [...historyBookings.values()].some((booking) => String(booking.status || "").toLowerCase() === "pending");
 }
 
-function historyStatus(status) {
+function historyStatus(status, driverOnOtherRideAt = null) {
+  const normalized = String(status || "").toLowerCase();
+  if (normalized === "assigned" && driverOnOtherRideAt) return "Driver finishing another ride";
   const labels = {
     pending: "Waiting for a driver",
     accepted: "Accepted",
@@ -2565,7 +2575,7 @@ function historyStatus(status) {
     declined: "Not accepted",
     cancelled: "Cancelled",
   };
-  return labels[String(status || "").toLowerCase()] || "Request status unavailable";
+  return labels[normalized] || "Request status unavailable";
 }
 
 function historyPaymentCopy(booking) {
@@ -2576,7 +2586,9 @@ function historyPaymentCopy(booking) {
   return `${paymentMethodLabels[method] || "Payment"} · ${paymentStatusCopy(status, method, booking?.status)}`;
 }
 
-function lifecycleStatusLabel(status) {
+function lifecycleStatusLabel(status, driverOnOtherRideAt = null) {
+  const normalized = String(status || "").toLowerCase();
+  if (normalized === "assigned" && driverOnOtherRideAt) return "Driver is finishing another ride";
   const labels = {
     pending: "Waiting for a driver",
     assigned: "Driver assigned",
@@ -2588,7 +2600,7 @@ function lifecycleStatusLabel(status) {
     cancelled: "Ride cancelled",
     declined: "No driver accepted this ride",
   };
-  return labels[String(status || "").toLowerCase()] || "Ride status unavailable";
+  return labels[normalized] || "Ride status unavailable";
 }
 
 function isActiveRide(booking) {
@@ -2734,7 +2746,7 @@ function renderRideTracking(tracking, booking) {
   updated.textContent = hasRecordedDate
     ? new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }).format(recordedDate)
     : "No driver location yet";
-  text("#ride-tracking-status", lifecycleStatusLabel(status));
+  text("#ride-tracking-status", lifecycleStatusLabel(status, booking.driverOnOtherRideAt));
   text("#ride-tracking-route", `${booking.pickupLabel || "Pickup"} → ${booking.destinationLabel || "Destination"}`);
   const pickupTime = $("#ride-tracking-pickup-time");
   const pickupDate = new Date(tracking?.pickupAt || booking.pickupAt || "");
@@ -3921,7 +3933,7 @@ async function loadHistory({ quiet = false } = {}) {
       time.dateTime = booking.pickupAt || "";
       time.textContent = formatPickupTime(booking.pickupAt);
       fragment.querySelector("[data-history-passengers]").textContent = `${booking.passengerCount} ${booking.passengerCount === 1 ? "passenger" : "passengers"}`;
-      fragment.querySelector("[data-history-status]").textContent = historyStatus(booking.status);
+      fragment.querySelector("[data-history-status]").textContent = historyStatus(booking.status, booking.driverOnOtherRideAt);
       fragment.querySelector("[data-history-total]").textContent = formatCurrency(booking.fareTotal, booking.currency);
       fragment.querySelector("[data-history-payment]").textContent = historyPaymentCopy(booking);
       const historyItem = fragment.querySelector("li");
@@ -4831,11 +4843,47 @@ function renderDriverBookings(bookings) {
       fragment.querySelector("[data-driver-lifecycle]").after(cancel);
     }
     const lifecycleButton = fragment.querySelector("[data-driver-lifecycle]");
-    const nextStatus = nextRideStatuses[String(booking.status || "").toLowerCase()];
+    const bookingStatusValue = String(booking.status || "").toLowerCase();
+    const nextStatus = nextRideStatuses[bookingStatusValue];
+    const isOnOtherRide = bookingStatusValue === "assigned" && Boolean(booking.driverOnOtherRideAt);
     lifecycleButton.dataset.bookingId = booking.id;
-    lifecycleButton.textContent = nextStatus ? nextLifecycleLabel(nextStatus) : "Update ride status";
+    lifecycleButton.textContent = nextStatus
+      ? nextStatus === "driver_en_route"
+        ? isOnOtherRide ? "Done with ride — I’m on the way" : "I’m on the way"
+        : nextLifecycleLabel(nextStatus)
+      : "Update ride status";
     lifecycleButton.hidden = !rideLifecycleEnabled || !nextStatus;
     lifecycleButton.disabled = !navigator.onLine || !rideLifecycleEnabled || !nextStatus;
+    if (rideLifecycleEnabled && bookingStatusValue === "assigned") {
+      if (isOnOtherRide) {
+        const lifecycleFeedback = fragment.querySelector("[data-driver-lifecycle-feedback]");
+        lifecycleFeedback.textContent = "Marked as currently on another ride. The customer was notified and can cancel for free until you tap that you’re on the way.";
+        lifecycleFeedback.hidden = false;
+      } else {
+        const busyButton = document.createElement("button");
+        busyButton.type = "button";
+        busyButton.className = "button button--quiet";
+        busyButton.dataset.bookingId = booking.id;
+        busyButton.textContent = "Currently on a ride";
+        busyButton.disabled = !navigator.onLine || !rideLifecycleEnabled;
+        busyButton.addEventListener("click", async () => {
+          if (busyButton.disabled || !navigator.onLine || !bookingApi) return;
+          busyButton.disabled = true;
+          const errorOutput = busyButton.closest("[data-driver-request]")?.querySelector("[data-driver-lifecycle-error]");
+          try {
+            await bookingApi.setDriverOnOtherRide({ bookingId: booking.id, onOtherRide: true });
+            await loadDriverQueue({ quiet: true });
+          } catch (error) {
+            if (errorOutput) {
+              errorOutput.textContent = errorMessage(error, "We couldn’t update your ride status. Refresh and try again.");
+              errorOutput.hidden = false;
+            }
+            busyButton.disabled = false;
+          }
+        });
+        lifecycleButton.after(busyButton);
+      }
+    }
     if (!rideLifecycleEnabled && isActiveRide(booking)) {
       const lifecycleFeedback = fragment.querySelector("[data-driver-lifecycle-feedback]");
       lifecycleFeedback.textContent = "Ride status updates are disabled until their launch gates pass.";

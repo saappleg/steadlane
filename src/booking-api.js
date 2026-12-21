@@ -297,6 +297,7 @@ function normalizeBooking(row) {
     paymentAuthorizedAt: row.payment_authorized_at ?? row.paymentAuthorizedAt ?? null,
     paymentReceivedAt: row.payment_received_at ?? row.paymentReceivedAt ?? null,
     paymentReceivedBy: row.payment_received_by ?? row.paymentReceivedBy ?? null,
+    driverOnOtherRideAt: row.driver_on_other_ride_at ?? row.driverOnOtherRideAt ?? null,
     driverEnRouteAt: row.driver_en_route_at ?? row.driverEnRouteAt ?? null,
     arrivedAt: row.arrived_at ?? row.arrivedAt ?? null,
     inProgressAt: row.in_progress_at ?? row.inProgressAt ?? null,
@@ -1274,6 +1275,14 @@ export function createBookingApi(authClient, { weeklyBookingsEnabled = false, li
       const payload = await request(`/api/bookings/${encodeURIComponent(bookingId)}/lifecycle`, {
         method: "POST",
         body: { status },
+      });
+      return { booking: normalizeBooking(payload?.booking) };
+    },
+
+    async setDriverOnOtherRide({ bookingId, onOtherRide = true }) {
+      const payload = await request(`/api/bookings/${encodeURIComponent(bookingId)}/driver-busy`, {
+        method: "POST",
+        body: { onOtherRide },
       });
       return { booking: normalizeBooking(payload?.booking) };
     },
