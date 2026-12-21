@@ -6,9 +6,9 @@
   "vars": {
     "SUPABASE_URL": "https://cfypnovyfipeqpfktuxc.supabase.co",
     "SUPABASE_PUBLISHABLE_KEY": "sb_publishable_-f35M2RMXLbacJ3EPp6-fg_6LXaZUgZ",
-    "STRIPE_MODE": "test",
-    "STRIPE_PUBLISHABLE_KEY": "pk_test_51UbugPIoqjMUdBJg8TImjjVqglBjvNxwxOaTp8gG2ykjzwvDZgTAe1avN0yyRiD9Cs53Jw713kP6MnfVqPfHdTrd00Lp2N2xe3",
-    "SOLO_LAUNCH_APPROVED": "false",
+    "STRIPE_MODE": "live",
+    "STRIPE_PUBLISHABLE_KEY": "pk_live_51UbugPIoqjMUdBJgRvEeNA1UhUBgTTxpDA24T0ysLEpirFPSrtmowXiEMcMhoQ1BX27xmnNNwOcHWKWCFTgKgnqr00Ys6xfmLJ",
+    "SOLO_LAUNCH_APPROVED": "true",
     "BOOKING_ENABLED": "true",
     "STRIPE_PAYMENTS_ENABLED": "true",
     "STRIPE_REFUNDS_ENABLED": "true",
