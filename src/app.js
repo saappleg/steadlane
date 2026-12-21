@@ -168,6 +168,7 @@ let supportRequestSequence = 0;
 const cachedTrackingByBooking = new Map();
 const RIDE_ALERTS_STORAGE_KEY = "steadlane.rideAlerts";
 const rideAlertStatusByBooking = new Map();
+const rideAlertPickupFeeByBooking = new Map();
 const cachedSupportBySelection = new Map();
 let cachedDriverEarnings = null;
 let preferredDriverId = null;
@@ -584,6 +585,7 @@ function clearPassengerSessionState() {
   checkoutConfirmationPending.clear();
   cachedTrackingByBooking.clear();
   rideAlertStatusByBooking.clear();
+  rideAlertPickupFeeByBooking.clear();
   cachedSupportBySelection.clear();
   cachedDriverEarnings = null;
   preferredDriverId = null;
@@ -2390,6 +2392,15 @@ async function requestRide() {
     showAuthTab("login");
     return;
   }
+  if (rideAlertsSupported() && Notification.permission !== "granted") {
+    syncRequiredNotificationsGate();
+    const accepted = await requestRequiredNotifications();
+    if (!accepted) {
+      setFormError(rideFormError, "Enable notifications to request a ride and receive pickup fee approvals and driver updates.");
+      $("#notifications-required-button")?.focus();
+      return;
+    }
+  }
   if (!currentQuote || !isValidQuote(currentQuote) || new Date(currentQuote.expiresAt).getTime() <= Date.now()) {
     setQuoteExpired();
     return;
@@ -2747,6 +2758,8 @@ function renderRideTracking(tracking, booking) {
     ? new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }).format(recordedDate)
     : "No driver location yet";
   text("#ride-tracking-status", lifecycleStatusLabel(status, booking.driverOnOtherRideAt));
+  renderTrackingPickupFee(booking);
+  maybeNotifyPickupFee(booking);
   text("#ride-tracking-route", `${booking.pickupLabel || "Pickup"} → ${booking.destinationLabel || "Destination"}`);
   const pickupTime = $("#ride-tracking-pickup-time");
   const pickupDate = new Date(tracking?.pickupAt || booking.pickupAt || "");
@@ -2927,6 +2940,154 @@ function maybeNotifyRideStatus(bookingId, tracking) {
     new Notification(title, { body, tag: options.tag, icon: options.icon });
   } catch {
     // Ignore notification errors.
+  }
+}
+
+function sendRideNotification(title, body, tag) {
+  const options = {
+    body,
+    tag,
+    renotify: true,
+    icon: "/assets/steadlane-icon.svg",
+    badge: "/assets/steadlane-icon.svg",
+    data: { url: "/#ride-tracking-section" },
+  };
+  if ("serviceWorker" in navigator) {
+    navigator.serviceWorker.ready
+      .then((registration) => registration.showNotification(title, options))
+      .catch(() => {
+        try {
+          new Notification(title, { body, tag: options.tag, icon: options.icon });
+        } catch {
+          // Ignore notification errors.
+        }
+      });
+    return;
+  }
+  try {
+    new Notification(title, { body, tag: options.tag, icon: options.icon });
+  } catch {
+    // Ignore notification errors.
+  }
+}
+
+function syncRequiredNotificationsGate() {
+  const banner = $("#notifications-required-banner");
+  const button = $("#notifications-required-button");
+  const statusEl = $("#notifications-required-status");
+  if (!banner || !button || !statusEl) return;
+  if (!rideAlertsSupported() || Notification.permission === "granted") {
+    banner.hidden = true;
+    statusEl.hidden = true;
+    if (rideAlertsSupported() && Notification.permission === "granted") {
+      setRideAlertsPreference(true);
+    }
+    return;
+  }
+  banner.hidden = false;
+  if (Notification.permission === "denied") {
+    button.textContent = "Notifications blocked";
+    button.disabled = true;
+    statusEl.textContent = "Allow notifications in your browser settings and reload the page to continue.";
+    statusEl.hidden = false;
+  } else {
+    button.textContent = "Enable notifications";
+    button.disabled = false;
+    statusEl.hidden = true;
+  }
+}
+
+async function requestRequiredNotifications() {
+  if (!rideAlertsSupported()) return true;
+  if (Notification.permission === "granted") {
+    setRideAlertsPreference(true);
+    syncRequiredNotificationsGate();
+    syncRideAlertsControl();
+    return true;
+  }
+  if (Notification.permission === "denied") {
+    syncRequiredNotificationsGate();
+    syncRideAlertsControl();
+    return false;
+  }
+  const permission = await Notification.requestPermission();
+  const granted = permission === "granted";
+  setRideAlertsPreference(granted);
+  syncRequiredNotificationsGate();
+  syncRideAlertsControl();
+  return granted;
+}
+
+function renderTrackingPickupFee(booking) {
+  const box = $("#ride-tracking-pickup-fee");
+  const copy = $("#ride-tracking-pickup-fee-copy");
+  const button = $("#ride-tracking-pickup-fee-approve");
+  if (!box || !copy || !button) return;
+  const miles = Number(booking?.pickupDistanceMiles);
+  if (!Number.isFinite(miles) || miles <= 0) {
+    box.hidden = true;
+    return;
+  }
+  const rate = Number.isFinite(Number(booking?.pickupRatePerMile)) ? Number(booking.pickupRatePerMile) : 0.25;
+  const status = String(booking?.status || "").toLowerCase();
+  const approved = Boolean(booking?.pickupFeeApprovedAt);
+  const feeCents = status === "completed"
+    ? Number(booking.pickupFeeCents || 0)
+    : Math.min(100_000, Math.max(0, Math.round(miles * rate * 100)));
+  const feeLabel = formatCurrency(feeCents / 100, booking.currency || "USD");
+  const milesLabel = miles.toFixed(2);
+  const rateLabel = formatCurrency(rate, booking.currency || "USD");
+  box.hidden = false;
+  if (status === "completed") {
+    copy.textContent = `Pickup distance fee: ${feeLabel} (${milesLabel} mi at ${rateLabel}/mi).`;
+    button.hidden = true;
+  } else if (approved) {
+    copy.textContent = `Pickup distance fee approved: ${feeLabel} (${milesLabel} mi at ${rateLabel}/mi), added if the ride is completed.`;
+    button.hidden = true;
+  } else {
+    copy.textContent = `Approve the ${feeLabel} pickup distance fee (${milesLabel} mi at ${rateLabel}/mi) before your ride begins. It is only added if the ride is completed.`;
+    button.hidden = !["assigned", "driver_en_route", "arrived"].includes(status);
+    button.disabled = !navigator.onLine;
+    button.dataset.bookingId = booking.id;
+    button.textContent = `Approve pickup fee (${feeLabel})`;
+  }
+}
+
+function maybeNotifyPickupFee(booking) {
+  const miles = Number(booking?.pickupDistanceMiles);
+  const status = String(booking?.status || "").toLowerCase();
+  if (!booking?.id || !Number.isFinite(miles) || miles <= 0 || booking.pickupFeeApprovedAt) return;
+  if (!["assigned", "driver_en_route", "arrived"].includes(status)) return;
+  const key = `${miles.toFixed(2)}:${booking.pickupRatePerMile ?? 0.25}`;
+  if (rideAlertPickupFeeByBooking.get(booking.id) === key) return;
+  rideAlertPickupFeeByBooking.set(booking.id, key);
+  if (!areRideAlertsEnabled()) return;
+  const rate = Number.isFinite(Number(booking?.pickupRatePerMile)) ? Number(booking.pickupRatePerMile) : 0.25;
+  const feeCents = Math.min(100_000, Math.max(0, Math.round(miles * rate * 100)));
+  const feeLabel = formatCurrency(feeCents / 100, booking.currency || "USD");
+  const rateLabel = formatCurrency(rate, booking.currency || "USD");
+  sendRideNotification(
+    "Pickup distance fee approval needed",
+    `Approve the ${feeLabel} (${miles.toFixed(2)} mi at ${rateLabel}/mi) pickup distance fee before your ride starts.`,
+    `steadlane-pickup-fee-${booking.id}`,
+  );
+}
+
+async function approveTrackingPickupFee(button) {
+  const bookingId = button?.dataset.bookingId;
+  if (!bookingId || !bookingApi || button.disabled || !navigator.onLine) return;
+  button.disabled = true;
+  try {
+    const result = await bookingApi.approvePickupFee({ bookingId });
+    if (result?.booking) {
+      historyBookings.set(bookingId, { ...historyBookings.get(bookingId), ...result.booking });
+      renderTrackingPickupFee(historyBookings.get(bookingId));
+    }
+    await loadSelectedRideTracking({ quiet: true });
+    await loadHistory({ quiet: true });
+  } catch (error) {
+    text("#ride-tracking-pickup-fee-copy", errorMessage(error, "Could not approve the pickup fee. Refresh and try again."));
+    button.disabled = false;
   }
 }
 
@@ -6950,6 +7111,9 @@ $("#ride-tracking-booking").addEventListener("change", () => {
 });
 $("#ride-tracking-refresh").addEventListener("click", () => void loadSelectedRideTracking());
 $("#ride-tracking-alerts")?.addEventListener("click", () => void toggleRideAlerts());
+$("#notifications-required-button")?.addEventListener("click", () => void requestRequiredNotifications());
+$("#ride-tracking-pickup-fee-approve")?.addEventListener("click", (event) => void approveTrackingPickupFee(event.currentTarget));
+syncRequiredNotificationsGate();
 $("#driver-earnings-refresh").addEventListener("click", () => void loadDriverEarnings());
 $("#driver-feedback-refresh").addEventListener("click", () => void loadDriverFeedback());
 $("#driver-feedback-load-more").addEventListener("click", () => void loadDriverFeedback({ append: true }));

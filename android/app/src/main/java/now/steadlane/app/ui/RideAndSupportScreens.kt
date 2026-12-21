@@ -766,10 +766,14 @@ internal fun RideDetailScreen(
                         approved -> "Pickup distance fee (approved)"
                         else -> "Pickup distance fee (approval required)"
                     }
-                    DetailRow(
-                        label,
-                        "${"%.2f".format(miles)} mi · ${formatMoneyCents(shownCents, ride.currency)}",
-                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(label, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("${"%.2f".format(miles)} mi · ${formatMoneyCents(shownCents, ride.currency)}", style = MaterialTheme.typography.bodyMedium)
+                    }
                     if (miles > 0.0 && !approved && ride.status in setOf("assigned", "driver_en_route", "arrived")) {
                         if (isPassengerOwnRide) {
                             Button(

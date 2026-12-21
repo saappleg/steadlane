@@ -95,6 +95,11 @@
       </div>
 
       <main id="main-content" class="page-shell">
+        <section id="notifications-required-banner" class="state-message" role="region" aria-labelledby="notifications-required-heading" hidden>
+          <p id="notifications-required-heading"><strong>Notifications required:</strong> Enable notifications to receive ride updates (on the way, arrived) and pickup distance fee approval requests.</p>
+          <button id="notifications-required-button" class="button" type="button">Enable notifications</button>
+          <span id="notifications-required-status" class="field-hint" role="status" aria-live="polite" hidden></span>
+        </section>
         <details id="owner-account-manager" class="owner-account-manager" hidden>
           <summary>Manage account access</summary>
           <div class="owner-account-manager__body">
@@ -760,6 +765,10 @@
               <article id="ride-tracking-content" class="ride-tracking-content" data-booking-id aria-labelledby="ride-tracking-content-heading" hidden>
                 <h4 id="ride-tracking-content-heading">Current ride</h4>
                 <p id="ride-tracking-status" class="ride-tracking-lifecycle-status" role="status" aria-live="polite"></p>
+                <div id="ride-tracking-pickup-fee" class="ride-tracking-controls" hidden>
+                  <p id="ride-tracking-pickup-fee-copy"></p>
+                  <button id="ride-tracking-pickup-fee-approve" class="button" type="button" hidden>Approve pickup fee</button>
+                </div>
                 <div class="map-shell ride-tracking-map-shell">
                   <div
                     id="ride-tracking-map"
