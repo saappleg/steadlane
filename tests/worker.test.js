@@ -5368,7 +5368,9 @@ test("Google prediction, details and traffic-aware multi-stop quote work without
   const data = await result.json();
   assert.equal(result.status, 200, JSON.stringify(data.error));
   assert.equal(sent.routingPreference, "TRAFFIC_AWARE");
-  assert.deepEqual(sent.intermediates, [{ location: { latLng: { latitude: 39.15, longitude: -84.5 } } }]);
+  assert.deepEqual(sent.origin, { placeId: "pickup123" });
+  assert.deepEqual(sent.intermediates, [{ placeId: "middle123" }]);
+  assert.deepEqual(sent.destination, { placeId: "finish123" });
   assert.equal(data.quote.route.geometry.coordinates.length, 3);
 });
 

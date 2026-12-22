@@ -2745,7 +2745,13 @@ async function resolveRouteablePlace(place, apiKey) {
 async function drivingRoute(env, places, departureTime) {
   const key = googleMapsApiKey(env);
   if (!key) return fetchGeoapifyRouteJson(createGeoapifyRouteUrl(places, places.length - 2, requireGeoapifyKey(env)));
-  const points = places.map(({ latitude, longitude }) => ({ location: { latLng: { latitude, longitude } } }));
+  // Preserve the selected entrance for large venues. GPS fixes and legacy
+  // bookings still use coordinates, never client-supplied waypoint strings.
+  const points = places.map(({ latitude, longitude, placeId, sourceName }) =>
+    sourceName === "google_places" && /^gp_[A-Za-z0-9_-]{8,300}$/.test(placeId)
+      ? { placeId: placeId.slice(3) }
+      : { location: { latLng: { latitude, longitude } } },
+  );
   const body = {
     origin: points[0], destination: points.at(-1),
     travelMode: "DRIVE", routingPreference: "TRAFFIC_AWARE", polylineEncoding: "GEO_JSON_LINESTRING",
