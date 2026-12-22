@@ -5391,7 +5391,7 @@ test("Google map proxy bounds requests, hides credentials and disables caching",
 
 test("route quotes recover from a traffic-only denial without resending on a key restriction", async t => {
   const env = googleEnv();
-  let blocked = false;
+  let mode = "transient";
   const requests = [];
   installFetchMock(t, async (input, init) => {
     const url = new URL(input);
@@ -5402,9 +5402,13 @@ test("route quotes recover from a traffic-only denial without resending on a key
     }
     const body = JSON.parse(init.body);
     requests.push(body);
-    if (blocked || body.routingPreference) return new Response(JSON.stringify({ error: {
-      message: "private upstream diagnostic", details: blocked ? [{reason:"API_KEY_SERVICE_BLOCKED"}] : []
-    }}), {status:403});
+    if (mode === "blocked" || mode === "billing" || mode === "persistent" ||
+        (mode === "traffic" && body.routingPreference) || requests.length === 1) {
+      return new Response(JSON.stringify({ error: {
+        message: mode === "billing" ? "Billing disabled" : "private upstream diagnostic",
+        details: mode === "blocked" ? [{reason:"API_KEY_SERVICE_BLOCKED"}] : [],
+      }}), {status:403});
+    }
     return jsonResponse({routes:[{distanceMeters:12000,duration:"900s",polyline:{geoJsonLinestring:{
       type:"LineString",coordinates:[[-84.5,39.1],[-84.5,39.2]]
     }}}]});
@@ -5415,10 +5419,27 @@ test("route quotes recover from a traffic-only denial without resending on a key
   }}),env);
   assert.equal((await quote()).status,200);
   assert.equal(requests.length,2);
-  assert.equal(requests[1].departureTime,undefined);
-  assert.deepEqual(requests[1].destination,requests[0].destination);
-  blocked=true;
-  const response=await quote();
+  assert.deepEqual(requests[0],requests[1]);
+  mode = "traffic";
+  requests.length = 0;
+  assert.equal((await quote()).status,200);
   assert.equal(requests.length,3);
+  assert.deepEqual(requests[0],requests[1]);
+  assert.equal(requests[2].departureTime,undefined);
+  assert.equal(requests[2].routingPreference,undefined);
+  assert.deepEqual(requests[2].origin,requests[0].origin);
+  assert.deepEqual(requests[1].destination,requests[0].destination);
+  mode = "persistent";
+  requests.length = 0;
+  assert.equal((await quote()).status,502);
+  assert.equal(requests.length,3);
+  mode = "billing";
+  requests.length = 0;
+  assert.equal((await quote()).status,502);
+  assert.equal(requests.length,1);
+  mode = "blocked";
+  requests.length = 0;
+  const response=await quote();
+  assert.equal(requests.length,1);
   assert.equal((await response.json()).error.message,"The Steadlane key does not allow Google Routes.");
 });

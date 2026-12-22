@@ -2753,11 +2753,13 @@ async function drivingRoute(env, places, departureTime) {
   if (points.length > 2) body.intermediates = points.slice(1, -1);
   if (Date.parse(departureTime) > Date.now() + 30000) body.departureTime = new Date(departureTime).toISOString();
 
+  // All attempts share the original deadline. Never retry the enclosing quote or booking.
+  const signal = AbortSignal.timeout(12000);
   async function compute() {
     try {
       const response = await fetch("https://routes.googleapis.com/directions/v2:computeRoutes", {
         method: "POST",
-        signal: AbortSignal.timeout(12000),
+        signal,
         headers: {
           "Content-Type": "application/json",
           "X-Goog-Api-Key": key,
@@ -2772,15 +2774,24 @@ async function drivingRoute(env, places, departureTime) {
   }
 
   let result = await compute();
-  if (result.status === 400 && body.departureTime && /departure|timestamp/i.test(result.payload?.error?.message || "")) {
-    // A near-term pickup can be in the past by the time Google validates it.
-    delete body.departureTime;
-    result = await compute();
-  }
-  // Some projects allow standard driving routes but lack traffic-aware access.
-  if (result.status === 403 && !result.payload?.error?.details?.some?.(d => d?.reason)) {
-    delete body.departureTime;
-    delete body.routingPreference;
+  for (const [retry, delay] of [450, 1100].entries()) {
+    const error = result.payload?.error;
+    const detail = String(error?.message || "");
+    if (result.status === 400 && body.departureTime && /departure|timestamp/i.test(detail)) {
+      delete body.departureTime;
+    } else if (result.status === 403 && error && !error.details?.some?.(item => item?.reason)
+      && !/billing|payment|quota|disabled|not enabled|not been used|referrer|referer|ip address|blocked|api.key|not authorized|region|country|restriction|credential|forbidden|not allowed/i.test(detail)) {
+      // A fresh request recovered intermittent denials on CVG trips. Keep the
+      // scheduled traffic estimate on the first retry before trying standard driving.
+      await new Promise(resolve => setTimeout(resolve, delay + Math.floor(Math.random() * 150)));
+      if (retry === 1) {
+        delete body.departureTime;
+        delete body.routingPreference;
+      }
+    } else {
+      break;
+    }
+    if (signal.aborted) break;
     result = await compute();
   }
   if (result.status !== 200 || !result.payload) {
