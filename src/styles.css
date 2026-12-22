@@ -3489,3 +3489,17 @@ a:focus-visible {
     padding-block: 10px;
   }
 }
+
+[data-travel-meter]:not([hidden]) {
+  display: grid;
+  gap: .4rem;
+  padding: .8rem 0;
+  margin-block: .5rem;
+  border-block: 1px solid currentColor;
+  font-variant-numeric: tabular-nums;
+  text-align: start;
+  overflow-wrap: anywhere;
+}
+[data-travel-meter] strong { font-size: 1.1rem; }
+[data-travel-meter] p { margin: 0; }
+[data-travel-meter] small { line-height: 1.5; }

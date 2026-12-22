@@ -329,6 +329,7 @@ private fun EstimateResult(
     val backdropBlurEnabled = rememberBackdropBlurEnabled()
     val fareLabel = moneyFromDollars(quote.fare.total ?: quote.fare.knownSubtotal, quote.fare.currency)
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Text("Five extra minutes are free. Additional travel is $0.30/min, one cent per two seconds. Stop waits are excluded. Pay separately after the ride. Balances under $0.50 are waived.", style = MaterialTheme.typography.bodyMedium)
         RouteMapPanel(
             graph = graph,
             geometry = quote.geometry,

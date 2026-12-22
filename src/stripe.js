@@ -656,3 +656,26 @@ export async function refundCancelledRide(env, { bookingId, paymentIntentId, ref
       !["pending", "succeeded"].includes(refund.status)) throw new Error("Unconfirmed ride refund.");
   return refund.id;
 }
+
+// One automatic-capture intent for the separate, rider-confirmed completion balance.
+export async function extraTimeIntent(env, bookingId, amountCents, existingId) {
+  if (!uuid(bookingId) || !Number.isSafeInteger(amountCents) || amountCents < 50 || amountCents > 99999999 ||
+      (existingId !== null && !/^pi_[A-Za-z0-9]+$/.test(existingId))) throw new Error("Invalid extra time balance.");
+  const result = existingId
+    ? await stripeRequest(env, "/v1/payment_intents/" + existingId)
+    : await stripeRequest(env, "/v1/payment_intents", {
+        method: "POST",
+        idempotencyKey: "steadlane-extra-time-v1-" + bookingId,
+        body: new URLSearchParams({
+          amount: String(amountCents), currency: "usd", capture_method: "automatic",
+          "payment_method_types[]": "card",
+          "metadata[steadlane_extra_time]": bookingId,
+          description: "Steadlane extra travel time",
+        }),
+      });
+  const intent = validatePaymentIntent(result, {
+    expectedId: existingId, amountCents, live: liveRides(env), captureMethod: "automatic",
+  });
+  if (intent.metadata?.steadlane_extra_time !== bookingId) throw new Error("Incorrect ride.");
+  return intent;
+}

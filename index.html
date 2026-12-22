@@ -28,8 +28,8 @@
     <link rel="manifest" href="./manifest.webmanifest">
     <link rel="icon" type="image/svg+xml" href="./assets/steadlane-icon.svg">
     <link rel="apple-touch-icon" href="./assets/steadlane-icon.svg">
-    <link rel="stylesheet" href="./src/styles.css?v=18">
-    <script type="module" src="./src/app.js?v=25"></script>
+    <link rel="stylesheet" href="./src/styles.css?v=19">
+    <script type="module" src="./src/app.js?v=26"></script>
   </head>
   <body>
     <a class="skip-link" href="#main-content">Skip to main content</a>
@@ -508,6 +508,7 @@
                   <p id="route-empty" class="state-message" hidden>Choose a pickup and destination to find a route.</p>
                   <p id="route-error" class="state-message state-message--error" role="alert" hidden>We couldn’t find a route. Check both addresses and try again.</p>
 
+                  <p class="input-hint">Your quote includes five extra minutes. After that, travel time costs $0.30/minute, prorated at one cent per two seconds. Stop waits are excluded. Pay separately after the ride. Extra balances under $0.50 are waived.</p>
                   <p id="ride-form-error" class="form-error" role="alert" hidden></p>
                   <div class="form-actions">
                     <button class="button button--primary" type="submit">Get route and fare</button>
@@ -693,6 +694,7 @@
                     <p class="step-label">Ride confirmed</p>
                     <h3 id="booking-accepted-heading">A driver accepted your ride</h3>
                     <p id="booking-driver-details"></p>
+                    <div id="booking-meter" data-travel-meter hidden></div>
                     <p id="booking-accepted-payment-status" class="form-status" role="status" aria-live="polite"></p>
                     <button id="pay-for-ride-button" class="button button--primary" type="button" data-action="pay-for-ride" hidden>Continue card authorization</button>
                     <p id="checkout-feedback" class="form-status" role="status" aria-live="polite"></p>
@@ -763,6 +765,7 @@
               <article id="ride-tracking-content" class="ride-tracking-content" data-booking-id aria-labelledby="ride-tracking-content-heading" hidden>
                 <h4 id="ride-tracking-content-heading">Current ride</h4>
                 <p id="ride-tracking-status" class="ride-tracking-lifecycle-status" role="status" aria-live="polite"></p>
+                <div id="tracking-meter" data-travel-meter hidden></div>
                 <div id="ride-tracking-pickup-fee" class="ride-tracking-controls" hidden>
                   <p id="ride-tracking-pickup-fee-copy"></p>
                   <button id="ride-tracking-pickup-fee-approve" class="button" type="button" hidden>Approve pickup fee</button>
@@ -844,6 +847,7 @@
                   <p data-history-status></p>
                   <p data-history-total></p>
                   <p data-history-payment></p>
+                  <div data-travel-meter hidden></div>
                   <button class="button button--quiet" type="button" data-history-book-again hidden>Book again</button>
                   <button class="button button--quiet" type="button" data-history-receipt hidden>Copy receipt</button>
                   <p data-history-receipt-status class="form-status" role="status" aria-live="polite" hidden></p>
@@ -1280,7 +1284,7 @@
                 <dl class="request-details">
                   <div class="request-detail request-detail--fare">
                     <dt>Fare quote</dt>
-                    <dd data-request-total></dd>
+                    <dd data-request-total></dd><dd data-travel-meter hidden></dd>
                   </div>
                   <div class="request-detail request-detail--pickup-distance">
                     <dt>Road distance to pickup</dt>

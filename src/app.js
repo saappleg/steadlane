@@ -1,5 +1,6 @@
+import { travelTime, elapsedLabel } from "./travel-time.js";
 import { createAuthClient } from "./auth.js";
-import { createBookingApi } from "./booking-api.js?v=16";
+import { createBookingApi } from "./booking-api.js?v=17";
 import { createRouteMap } from "./map.js";
 
 const $ = (selector) => document.querySelector(selector);
@@ -1604,6 +1605,7 @@ async function requestRouteAndFare(event) {
 
   try {
     const result = await bookingApi.createRouteQuote({
+      extraTimePolicy: "v1",
       pickup: trip.pickup,
       stops: trip.stops,
       destination: trip.destination,
@@ -1765,8 +1767,73 @@ function customerDispatchCopy(booking) {
   return "";
 }
 
+function displayTravelTime(element, ride, passenger = true) {
+  if (!element) return;
+  const state = travelTime(ride);
+  element.hidden = !state;
+  element.replaceChildren();
+  if (!state) return;
+  element.setAttribute("aria-live", "off");
+  const heading = document.createElement("strong");
+  const line = document.createElement("p");
+  const detail = document.createElement("small");
+  const money = cents => formatCurrency(cents / 100, "USD");
+  const original = Math.round(ride.fareTotal * 100);
+  const render = () => {
+    const t = travelTime(ride);
+    heading.textContent = ride.paymentStatus === "paid"
+      ? "Charged so far " + money(original + t.paid) : "Quoted fare " + money(original);
+    const timer = t.remaining > 300 ? "Estimated time left " + elapsedLabel(t.remaining - 300)
+      : t.remaining > 0 ? "Free time left " + elapsedLabel(t.remaining)
+      : "Extra time " + elapsedLabel(t.extra);
+    line.textContent = t.done ? "Extra travel " + elapsedLabel(t.extra) + " · " + money(t.fee)
+      : (t.paused ? "Paused for stop · " : "") + timer;
+    if (t.done) {
+      detail.textContent = ride.extraRefund ? "Extra payment refunded " + money(ride.extraRefund)
+        : ride.extraPaidAt ? "Extra time paid separately"
+        : t.due ? "Balance due " + money(t.due) + " · Fare with extra time " + money(original + t.fee)
+        : t.fee ? "Extra time payment unavailable · check original payment"
+        : t.accrued ? "Under $0.50 · waived" : "No extra travel charge";
+    } else {
+      detail.textContent = "Additional " + money(t.accrued) + " · " +
+        (t.accrued > 0 && t.accrued < 50 ? "Waived if under $0.50 at finish" :
+        "Estimated fare with extra time " + money(original + t.fee)) +
+        " · Five minutes free, then $0.30/min. Separate payment after the ride.";
+    }
+  };
+  render();
+  element.append(heading, line, detail);
+  if (!state.done) element.updateClock = render;
+  else element.updateClock = null;
+  if (passenger && state.due > 0 && stripePaymentsOpen()) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "button button--primary";
+    button.textContent = "Pay extra time " + money(state.due);
+    const feedback = document.createElement("p");
+    feedback.setAttribute("role", "status");
+    button.addEventListener("click", async () => {
+      if (activeStripePayment || button.disabled) return;
+      button.disabled = true;
+      try {
+        const payment = await bookingApi.extraTimePayment(ride.id);
+        await mountEmbeddedPayment({ payment, bookingId: ride.id, purpose: "travel", button, feedback, expectedAmountCents: state.due });
+      } catch (error) {
+        feedback.textContent = errorMessage(error, "Refresh the ride to check the balance.");
+        button.disabled = false;
+      }
+    });
+    element.append(button, feedback);
+  }
+}
+
+window.setInterval(() => {
+  if (!document.hidden) for (const meter of $$("[data-travel-meter]:not([hidden])")) meter.updateClock?.();
+}, 1000);
+
 function renderBookingStatus(booking, { focus = false } = {}) {
   currentBooking = booking;
+  displayTravelTime($("#booking-meter"), booking);
   const status = bookingStatusCopy(booking?.status);
   bookingStatus.hidden = false;
   for (const name of ["requested", "accepted", "declined", "cancelled"]) {
@@ -1904,6 +1971,13 @@ async function mountEmbeddedPayment({ payment, bookingId, purpose, button, feedb
   text("#payment-description", purpose === "tip"
     ? "This optional tip is separate from the ride fare. The full tip amount goes to your driver; the tip is processed only in Stripe test mode."
     : "Your card details go directly to Stripe. This creates a temporary authorization, not a charge. Steadlane does not receive your full card number.");
+  if (purpose === "travel") {
+    text("#payment-submit", "Pay " + amount);
+    text("#stripe-mode-label", stripeTestMode ? "Test payment" : "Extra travel time");
+    text("#payment-heading", "Pay for extra travel time");
+    text("#payment-amount", amount);
+    text("#payment-description", "This payment covers only the time beyond your estimate and five free minutes. Your original fare will not be charged again.");
+  }
   hidden("#payment-status", false);
   text("#payment-status", "Loading Stripe’s secure card form…");
   hidden("#payment-error", true);
@@ -1979,7 +2053,10 @@ async function submitEmbeddedPayment(event) {
     ) throw new Error("Stripe returned a payment that does not match this ride. Refresh before trying again.");
 
     let confirmationCopy = "";
-    if (payment.purpose === "ride") {
+    if (payment.purpose === "travel") {
+      if (!["succeeded", "processing"].includes(intent.status)) throw new Error("Check your extra time payment before trying again.");
+      confirmationCopy = "Extra time payment submitted. Refreshing your ride…";
+    } else if (payment.purpose === "ride") {
       if (intent.status === "requires_capture") {
         confirmationCopy = "Card authorization confirmed. The card is on hold and has not been charged.";
         checkoutConfirmationPending.add(payment.bookingId);
@@ -2768,6 +2845,7 @@ function renderRideTracking(tracking, booking) {
     ? new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }).format(recordedDate)
     : "No driver location yet";
   text("#ride-tracking-status", lifecycleStatusLabel(status, booking.driverOnOtherRideAt));
+  displayTravelTime($("#tracking-meter"), booking);
   renderTrackingPickupFee(booking);
   maybeNotifyPickupFee(booking);
   text("#ride-tracking-route", `${booking.pickupLabel || "Pickup"} → ${booking.destinationLabel || "Destination"}`);
@@ -4162,6 +4240,8 @@ async function loadHistory({ quiet = false } = {}) {
       time.textContent = formatPickupTime(booking.pickupAt);
       fragment.querySelector("[data-history-passengers]").textContent = `${booking.passengerCount} ${booking.passengerCount === 1 ? "passenger" : "passengers"}`;
       fragment.querySelector("[data-history-status]").textContent = historyStatus(booking.status, booking.driverOnOtherRideAt);
+      displayTravelTime(fragment.querySelector("[data-travel-meter]"), booking);
+      if (currentBooking?.id === booking.id) displayTravelTime($("#booking-meter"), booking);
       fragment.querySelector("[data-history-total]").textContent = formatCurrency(booking.fareTotal, booking.currency);
       fragment.querySelector("[data-history-payment]").textContent = historyPaymentCopy(booking);
       const historyItem = fragment.querySelector("li");
@@ -4257,7 +4337,11 @@ async function copyRideReceipt(booking, statusEl) {
     `To: ${booking.destinationLabel || "Destination"}`,
     `Passengers: ${booking.passengerCount}`,
     booking.driverName ? `Driver: ${booking.driverName}` : null,
-    `Fare total: ${formatCurrency(booking.fareTotal, booking.currency)}`,
+    `Original fare: ${formatCurrency(booking.fareTotal, booking.currency)}`,
+    ...(booking.extraTime && booking.status === "completed" ? [
+      `Extra travel after grace: ${elapsedLabel(booking.extraSeconds)} at $0.30/min · ${formatCurrency(booking.extraCents / 100, booking.currency)}`,
+      `Extra payment: ${booking.extraRefund ? "Refunded " + formatCurrency(booking.extraRefund / 100, booking.currency) : booking.extraPaidAt ? "Paid" : booking.extraCents ? "Outstanding" : "None"}`,
+    ] : []),
     `Payment: ${historyPaymentCopy(booking)}`,
   ].filter(Boolean);
   const textReceipt = lines.join("\n");
@@ -5063,6 +5147,7 @@ function renderDriverBookings(bookings) {
     const mapShell = fragment.querySelector("[data-driver-request-map-shell]");
     const mapElement = fragment.querySelector("[data-driver-offer-route-map]");
     mapShell.hidden = !estimate?.route;
+    displayTravelTime(fragment.querySelector("[data-travel-meter]"), booking, false);
     fragment.querySelector("[data-request-total]").textContent = formatCurrency(booking.fareTotal, booking.currency);
     fragment.querySelector("[data-request-payment]").textContent = driverPaymentCopy(booking);
 
@@ -7422,6 +7507,11 @@ window.setInterval(() => {
   }
   if (!driverView.hidden) void loadDriverQueue({ quiet: true });
 }, 30_000);
+
+window.setInterval(() => {
+  if (document.hidden || !navigator.onLine || passengerView.hidden || !isCustomerMode()) return;
+  if ([...historyBookings.values(), currentBooking].some(b => b?.extraTime && ["accepted","assigned","driver_en_route","arrived","in_progress"].includes(b.status))) void loadHistory({ quiet: true });
+}, 10000);
 
 window.setInterval(() => {
   if (!navigator.onLine || passengerView.hidden || !driverTrackingEnabled || !selectedTrackingBookingId) return;

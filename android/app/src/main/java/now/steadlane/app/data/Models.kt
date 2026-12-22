@@ -105,6 +105,14 @@ data class Booking(
     val pickupRatePerMile: Double = 0.25,
     val pickupFeeCents: Int = 0,
     val pickupFeeApprovedAt: String? = null,
+    val extraTime: Boolean = false,
+    val rideStartedAt: String? = null,
+    val pauseSeconds: Int = 0,
+    val extraSeconds: Int = 0,
+    val extraCents: Int = 0,
+    val extraPaidAt: String? = null,
+    val extraRefund: Int = 0,
+    val serverClockOffset: Long = 0L,
 )
 
 data class AndroidReleaseInfo(

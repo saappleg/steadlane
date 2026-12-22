@@ -533,6 +533,7 @@ class SteadlaneApi internal constructor(
         passengerCount: Int,
     ): RouteQuote {
         val body = buildJsonObject {
+            put("extraTimePolicy", "v1")
             put("pickup", buildJsonObject { put("placeId", pickup.placeId) })
             put("stops", JsonArray(emptyList()))
             put("destination", buildJsonObject { put("placeId", destination.placeId) })
@@ -638,6 +639,14 @@ class SteadlaneApi internal constructor(
                 uri.userInfo == null && uri.fragment == null,
         ) { "Stripe returned an invalid checkout link." }
         return target
+    }
+
+    suspend fun extraTimePayment(bookingId: String, expected: Int): PaymentIntentDetails {
+        requireUuid(bookingId)
+        val payload = request("/api/bookings/$bookingId/extra-time-payment", buildJsonObject { })
+        return paymentIntent(requiredObject(payload, "payment"), expectedTip = false).also {
+            require(it.amountCents.toLong() == expected.toLong() && expected >= 50) { "Refresh your ride to verify the balance." }
+        }
     }
 
     suspend fun createBookingPaymentIntent(bookingId: String): PaymentIntentDetails {
@@ -1231,6 +1240,14 @@ class SteadlaneApi internal constructor(
             pickupRatePerMile = item.doubleOrNull("pickup_rate_per_mile", "pickupRatePerMile") ?: 0.25,
             pickupFeeCents = (item.intOrNull("pickup_fee_cents", "pickupFeeCents") ?: 0).coerceIn(0, 100_000),
             pickupFeeApprovedAt = item.stringOrNull("pickup_fee_approved_at", "pickupFeeApprovedAt"),
+            extraTime = item.boolean("extra_time_v1"),
+            rideStartedAt = item.stringOrNull("in_progress_at"),
+            pauseSeconds = item.intOrNull("travel_pause_seconds") ?: 0,
+            extraSeconds = item.intOrNull("extra_travel_seconds") ?: 0,
+            extraCents = item.intOrNull("extra_time_cents") ?: 0,
+            extraPaidAt = item.stringOrNull("extra_time_paid_at"),
+            extraRefund = item.intOrNull("extra_time_refunded_cents") ?: 0,
+            serverClockOffset = item.longOrNull("serverTimeMs")?.minus(System.currentTimeMillis()) ?: 0L,
         )
     }
 

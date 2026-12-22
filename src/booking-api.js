@@ -304,6 +304,14 @@ function normalizeBooking(row) {
     driverOnOtherRideAt: row.driver_on_other_ride_at ?? row.driverOnOtherRideAt ?? null,
     driverEnRouteAt: row.driver_en_route_at ?? row.driverEnRouteAt ?? null,
     arrivedAt: row.arrived_at ?? row.arrivedAt ?? null,
+    extraTime: row.extra_time_v1 === true,
+    serverOffset: row.serverTimeMs ? row.serverTimeMs - Date.now() : 0,
+    waitStartedAt: row.wait_started_at || null,
+    pauseSeconds: Number(row.travel_pause_seconds || 0),
+    extraSeconds: Number(row.extra_travel_seconds || 0),
+    extraCents: Number(row.extra_time_cents || 0),
+    extraPaidAt: row.extra_time_paid_at || null,
+    extraRefund: Number(row.extra_time_refunded_cents || 0),
     inProgressAt: row.in_progress_at ?? row.inProgressAt ?? null,
     completedAt: row.completed_at ?? row.completedAt ?? null,
     driverId: row.assigned_driver_id ?? row.driver_id ?? row.driverId ?? null,
@@ -1270,6 +1278,11 @@ export function createBookingApi(authClient, { weeklyBookingsEnabled = false, li
       const payload = await request("/api/bookings?limit=50");
       const bookings = Array.isArray(payload?.bookings) ? payload.bookings : [];
       return bookings.map(normalizeBooking).filter(Boolean);
+    },
+
+    async extraTimePayment(id) {
+      const data = await request(`/api/bookings/${encodeURIComponent(id)}/extra-time-payment`, { method: "POST", body: {} });
+      return data.payment;
     },
 
     async createCheckoutSession({ bookingId }) {

@@ -1,6 +1,7 @@
 import { calculateFareBreakdown, DEFAULT_RATES } from "./pricing.js";
 import { validateWeeklySchedule } from "./scheduling.js";
 import {
+  extraTimeIntent,
   cancelStripePaymentIntent,
   refundCancelledRide,
   captureStripePaymentIntent,
@@ -112,6 +113,12 @@ const BOOKING_COLUMNS = [
   "created_at",
   "route_geometry",
   "stops",
+  "extra_time_v1",
+  "travel_pause_seconds",
+  "extra_travel_seconds",
+  "extra_time_cents",
+  "extra_time_paid_at",
+  "extra_time_refunded_cents",
   "wait_started_at",
   "wait_seconds",
   "wait_rate_per_minute",
@@ -764,6 +771,7 @@ async function supabaseRequest(env, path, { method = "GET", accessToken, secretK
   const config = currentConfig(env);
   if (!config) fail(503, "supabase_not_configured", "The booking service is not configured yet.");
   const serverOnlyPostPaths = new Set([
+    "/rest/v1/rpc/extra_time_payment",
     "/rest/v1/rpc/solo_payment_ready",
     "/rest/v1/rpc/claim_ride_refund",
     "/rest/v1/rpc/note_ride_refund",
@@ -1975,6 +1983,43 @@ async function createDriverConnectOnboarding(request, env, user) {
   return { onboarding };
 }
 
+async function extraTimeRecord(env, action, bookingId, passengerId = null, intent = null, amount = null) {
+  return supabaseRequest(env, "/rest/v1/rpc/extra_time_payment", {
+    method: "POST", secretKey: requireSupabaseSecretKey(env),
+    body: { p_action: action, p_booking: bookingId, p_passenger: passengerId, p_intent: intent, p_amount: amount },
+  });
+}
+
+async function openExtraTimePayment(request, env, bookingId) {
+  requireStripeKey(env);
+  const user = await requireUser(request, env);
+  if (!validUuid(bookingId) || Object.keys(await readJson(request)).length) {
+    fail(400, "invalid_extra_time", "The final balance is calculated by Steadlane.");
+  }
+  const due = await extraTimeRecord(env, "read", bookingId, user.id);
+  if (!due?.amountCents) fail(409, "no_balance", "No extra time payment is available. Refresh your ride.");
+  let intent;
+  try {
+    intent = await extraTimeIntent(env, bookingId, due.amountCents, due.intent);
+  } catch {
+    fail(502, "stripe_unavailable", "Unable to verify the extra time payment. Refresh your ride.");
+  }
+  const bound = await extraTimeRecord(env, "bind", bookingId, user.id, intent.id, due.amountCents);
+  if (bound?.intent !== intent.id || bound.amountCents !== intent.amount) {
+    fail(409, "balance_changed", "Refresh the ride to verify the final balance.");
+  }
+  if (intent.status === "succeeded" && intent.amount_received === intent.amount) {
+    await extraTimeRecord(env, "paid", bookingId, null, intent.id, intent.amount_received);
+  }
+  if (!["requires_payment_method", "requires_confirmation", "requires_action"].includes(intent.status)) {
+    fail(409, "check_balance", "Refresh your ride to check this payment before trying again.");
+  }
+  return { payment: {
+    paymentIntentId: intent.id, clientSecret: intent.client_secret, amountCents: intent.amount,
+    currency: "usd", testMode: !liveRides(env), publishableKey: env.STRIPE_PUBLISHABLE_KEY.trim(),
+  } };
+}
+
 async function createTipPaymentIntent(env, user, bookingId, request) {
   requireTipCheckoutEnabled(env);
   requireStripeKey(env);
@@ -3056,6 +3101,7 @@ async function createRouteQuote(request, env) {
       fail(503, "quote_storage_not_configured", "Fare requests are not configured for booking yet.");
     }
     const quoteRow = {
+      ...(body.extraTimePolicy === "v1" ? { extra_time_v1: true } : {}),
       id: quoteId,
       passenger_id: user.id,
       pickup_label: pickup.label,
@@ -3640,7 +3686,8 @@ async function listBookings(request, env, user) {
   const rows = await supabaseRequest(env, `/rest/v1/bookings?${query}`, { accessToken: user.token });
   if (!Array.isArray(rows)) fail(502, "booking_invalid_response", "The booking service returned an invalid response.");
   const bookings = await attachDispatchMetadata(env, user, await attachContacts(env, user, await attachRideRatingStatus(env, user, rows)));
-  return { bookings };
+  const serverTimeMs = Date.now();
+  return { bookings: bookings.map(row => row.extra_time_v1 ? { ...row, serverTimeMs } : row) };
 }
 
 async function respondToBooking(request, env, user) {
@@ -4971,6 +5018,20 @@ async function handleStripeWebhook(request, env) {
     }
     return { received: true, ignored: !synced.recorded };
   }
+  if (validUuid(object.metadata?.steadlane_extra_time)) {
+    const refund = event.type === "charge.refunded";
+    if (!refund && event.type !== "payment_intent.succeeded") return { received: true, ignored: true };
+    const id = refund ? stripeEventId(object.payment_intent) : object.id;
+    const amount = refund ? object.amount_refunded : object.amount_received;
+    if (object.livemode !== liveRides(env) || object.currency !== "usd" || !/^pi_[A-Za-z0-9]+$/.test(id) ||
+        !Number.isSafeInteger(amount) || amount < 1 || (!refund && (object.status !== "succeeded" ||
+        object.capture_method !== "automatic" || amount !== object.amount))) {
+      fail(400, "invalid_time_payment", "Invalid extra time payment.");
+    }
+    const saved = await extraTimeRecord(env, refund ? "refund" : "paid", object.metadata.steadlane_extra_time, null, id, amount);
+    if (!saved?.recorded) fail(409, "time_payment_mismatch", "Payment does not match the ride.");
+    return { received: true };
+  }
   if (event.type.startsWith("payment_intent.") && validUuid(object.metadata?.steadlane_tip_id)) {
     if (!new Set([
       "payment_intent.succeeded",
@@ -5475,6 +5536,11 @@ async function handleApiRequest(request, env) {
       fail(400, "invalid_booking_id", "The ride request ID is invalid.");
     }
     return jsonResponse(await submitRideRating(request, env, user, bookingId), 201);
+  }
+
+  const timePayment = /^\/api\/bookings\/([^/]+)\/extra-time-payment$/.exec(path);
+  if (timePayment && request.method === "POST") {
+    return jsonResponse(await openExtraTimePayment(request, env, timePayment[1]), 201);
   }
 
   const bookingTipPaymentMatch = /^\/api\/bookings\/([^/]+)\/tip-payment-intent$/.exec(path);

@@ -5259,9 +5259,9 @@ test("PWA service worker and app include opt-in driver-status notifications", as
   const sw = await readFile(new URL("../service-worker.js", import.meta.url), "utf8");
   const html = await readFile(new URL("../index.html", import.meta.url), "utf8");
   const app = await readFile(new URL("../src/app.js", import.meta.url), "utf8");
-  assert.match(sw, /steadlane-shell-v25/);
-  assert.match(sw, /\/src\/app\.js\?v=25/);
-  assert.match(html, /src="\.\/src\/app\.js\?v=25"/);
+  assert.match(sw, /steadlane-shell-v26/);
+  assert.match(sw, /\/src\/app\.js\?v=26/);
+  assert.match(html, /src="\.\/src\/app\.js\?v=26"/);
   assert.match(sw, /addEventListener\("push"/);
   assert.match(sw, /addEventListener\("notificationclick"/);
   assert.match(sw, /target\.origin === self\.location\.origin/);
@@ -5465,4 +5465,77 @@ test("web quote makes one fresh request after an unexplained denial and cancels 
   assert.equal(calls, 3);
   await assert.rejects(api.createRouteQuote({}), /Temporary denial/);
   assert.equal(calls, 5);
+});
+
+test("live meter gives five free minutes, excludes stops and freezes on completion", async () => {
+  const {travelTime} = await import("../src/travel-time.js");
+  const start = Date.parse("2026-12-22T16:00:00Z");
+  const ride = {status:"in_progress", extraTime:true, inProgressAt:new Date(start).toISOString(),
+    durationMinutes:30, pauseSeconds:0, paymentStatus:"paid", extraRefund:0};
+  const at = seconds => travelTime(ride,start+seconds*1000);
+  assert.equal(at(2100).fee,0);
+  assert.equal(at(2199).fee,0);
+  assert.equal(at(2200).fee,50);
+  assert.equal(at(2700).fee,300);
+  assert.equal(at(2700).due,0);
+  ride.waitStartedAt = new Date(start+2400000).toISOString();
+  assert.equal(at(2700).fee,150);
+  ride.waitStartedAt = null;
+  ride.pauseSeconds = 300;
+  assert.equal(at(2700).fee,150);
+  Object.assign(ride,{status:"completed",extraCents:150,extraSeconds:300});
+  assert.equal(at(5000).due,150);
+  ride.extraPaidAt = "paid";
+  assert.equal(at(6000).due,0);
+  assert.equal(at(6000).paid,150);
+  ride.status = "cancelled";
+  assert.equal(at(7000),null);
+});
+
+test("separate extra time payment binds server amount, reuses Stripe intent and verifies settlement", async t => {
+  const id="22222222-2222-4222-8222-222222222222";
+  const env=makeBookingEnabledTestEnv();
+  let bound=null, created=0, recorded=0;
+  const intent={id:"pi_extra123",client_secret:"pi_extra123_secret_1234567890123456",currency:"usd",
+    amount:300,capture_method:"automatic",status:"requires_payment_method",livemode:false,metadata:{steadlane_extra_time:id}};
+  installFetchMock(t,async(input,init)=>{
+    const u=new URL(input);
+    if(u.pathname==="/auth/v1/user")return jsonResponse({id:USER_ID});
+    if(u.pathname==="/rest/v1/rpc/extra_time_payment"){
+      const b=JSON.parse(init.body);
+      assert.equal(b.p_booking,id);
+      assert.equal(new Headers(init.headers).get("apikey"),SUPABASE_SECRET_KEY);
+      if(b.p_action==="paid"){
+        assert.equal(b.p_amount,300);
+        assert.equal(b.p_intent,bound);
+        recorded++;
+        return jsonResponse({recorded:true});
+      }
+      assert.equal(b.p_passenger,USER_ID);
+      if(b.p_action==="bind")bound=b.p_intent;
+      return jsonResponse({amountCents:300,intent:bound});
+    }
+    assert.equal(u.hostname,"api.stripe.com");
+    if(init.method==="POST"){
+      created++;
+      assert.equal(new URLSearchParams(init.body).get("amount"),"300");
+      assert.equal(new Headers(init.headers).get("idempotency-key"),"steadlane-extra-time-v1-"+id);
+    }else assert.equal(u.pathname,"/v1/payment_intents/"+intent.id);
+    return jsonResponse(intent);
+  });
+  const pay=body=>worker.fetch(apiRequest("/api/bookings/"+id+"/extra-time-payment",{method:"POST",headers:{authorization:"Bearer "+USER_TOKEN},body}),env);
+  assert.equal((await pay({amount:1})).status,400);
+  for(let i=0;i<2;i++){
+    const result=await pay({});
+    assert.equal(result.status,201);
+    assert.equal((await result.json()).payment.amountCents,300);
+  }
+  assert.equal(created,1);
+  const timestamp=Math.floor(Date.now()/1000);
+  const event={id:"evt_extra123",livemode:false,type:"payment_intent.succeeded",created:timestamp,
+    data:{object:{...intent,amount_received:300,status:"succeeded"}}};
+  const signature=createHmac("sha256",STRIPE_WEBHOOK_SECRET).update(timestamp+"."+JSON.stringify(event)).digest("hex");
+  const result=await worker.fetch(apiRequest("/api/stripe/webhook",{method:"POST",headers:{"stripe-signature":"t="+timestamp+",v1="+signature},body:event}),env);
+  assert.equal(result.status,200);
+  assert.equal(recorded,1);
 });

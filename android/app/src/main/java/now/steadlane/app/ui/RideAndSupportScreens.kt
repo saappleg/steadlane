@@ -135,6 +135,7 @@ internal fun RideDetailScreen(
     val monitoredRide by PassengerRideService.active.collectAsState()
     val notificationEnabled = monitoredRide == bookingId
     var notificationPermissionError by remember(bookingId) { mutableStateOf<String?>(null) }
+    var timeIntent by remember(bookingId) { mutableStateOf<PaymentIntentDetails?>(null) }
     var paymentIntent by remember(bookingId) { mutableStateOf<PaymentIntentDetails?>(null) }
     var paymentWorking by rememberSaveable(bookingId) { mutableStateOf(false) }
     var assignedDriverProfile by remember(bookingId) { mutableStateOf<DriverDirectoryProfile?>(null) }
@@ -200,6 +201,21 @@ internal fun RideDetailScreen(
                 .onFailure { tipError = it.message ?: "Tip status could not be loaded." }
         } else {
             rideTip = null
+        }
+    }
+
+    LaunchedEffect(bookingId, currentBooking?.status, currentBooking?.extraTime, lifecycleOwner) {
+        if (currentBooking?.extraTime == true && currentBooking.status in setOf("assigned", "driver_en_route", "arrived", "in_progress", "completed")) {
+            lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                while (isActive) {
+                    val refreshed = runCatching { graph.api.listBookings().firstOrNull { it.id == bookingId } }.getOrNull()
+                    if (refreshed != null) {
+                        booking = refreshed
+                        if (refreshed.status == "completed") break
+                    }
+                    delay(10_000)
+                }
+            }
         }
     }
 
@@ -310,6 +326,48 @@ internal fun RideDetailScreen(
                 }
             } else {
                 ScreenHeading("Ride", "Ride details", "Review the status, route, and payment record for this ride.")
+            }
+            if (ride.extraTime && ride.status in setOf("in_progress", "completed")) {
+                TravelTimeMeter(ride)
+                if (!driverMode && ride.isOwnRequest == true && ride.status == "completed" &&
+                    ride.extraCents >= 50 && ride.extraPaidAt == null && ride.extraRefund == 0 && ride.paymentStatus == "paid") {
+                    Button(
+                        enabled = !paymentWorking && timeIntent == null,
+                        onClick = {
+                            paymentWorking = true
+                            scope.launch {
+                                try {
+                                    timeIntent = graph.api.extraTimePayment(ride.id, ride.extraCents)
+                                } catch (cause: Exception) {
+                                    actionError = cause.message ?: "Refresh this ride to check your balance."
+                                    refreshRide()
+                                } finally { paymentWorking = false }
+                            }
+                        },
+                    ) { Text("Pay extra time " + formatMoneyCents(ride.extraCents.toLong(), ride.currency)) }
+                }
+                timeIntent?.let { details ->
+                    StripePaymentSheet(details) { outcome ->
+                        timeIntent = null
+                        when (outcome) {
+                            NativePaymentOutcome.Completed -> scope.launch {
+                                actionMessage = "Checking your separate payment…"
+                                repeat(8) {
+                                    delay(1500)
+                                    val updated = runCatching { graph.api.listBookings().firstOrNull { it.id == ride.id } }.getOrNull()
+                                    if (updated?.extraPaidAt != null) {
+                                        booking = updated
+                                        actionMessage = "Extra time paid."
+                                        return@launch
+                                    }
+                                }
+                                actionMessage = "Awaiting payment confirmation. Refresh before retrying."
+                            }
+                            NativePaymentOutcome.Cancelled -> actionMessage = "Extra payment canceled."
+                            NativePaymentOutcome.Failed -> actionError = "Check your ride before retrying payment."
+                        }
+                    }
+                }
             }
             if (ride.routeGeometry != null) {
                 RouteMapPanel(
@@ -2460,5 +2518,46 @@ private fun OwnerAccountRoleManager(
             onDismiss = { roleAttestationAccount = null; checksAttested = false },
             onConfirm = { saveAccountRole(account, "driver", attested = checksAttested) },
         )
+    }
+}
+
+@Composable
+private fun TravelTimeMeter(ride: Booking) {
+    val done = ride.status == "completed"
+    val start = runCatching { java.time.Instant.parse(ride.rideStartedAt).toEpochMilli() }.getOrNull() ?: return
+    val original = ride.fareTotalCents ?: return
+    val minutes = ride.durationMinutes?.toInt() ?: return
+    val paused = ride.waitStartedAt?.let { runCatching { java.time.Instant.parse(it).toEpochMilli() }.getOrNull() }
+    var now by remember(ride.id) { mutableStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(ride.id, done) {
+        while (!done && isActive) {
+            now = System.currentTimeMillis()
+            delay(1000)
+        }
+    }
+    val elapsed = (((paused ?: (now + ride.serverClockOffset)) - start) / 1000).toInt() - ride.pauseSeconds
+    val left = (minutes + 5) * 60 - elapsed.coerceAtLeast(0)
+    val extra = if (done) ride.extraSeconds else (-left).coerceAtLeast(0)
+    val cents = if (done) ride.extraCents else extra / 2
+    val paid = if (ride.extraPaidAt != null) cents - ride.extraRefund else 0
+    fun money(value: Long) = formatMoneyCents(value, ride.currency)
+    SolidPanel {
+        Text(if (ride.paymentStatus == "paid") "Charged so far " + money(original + paid)
+            else "Quoted fare " + money(original), style = MaterialTheme.typography.titleLarge)
+        Text(when {
+            done -> "Extra travel " + formatWaitClock(extra) + " · " + money(cents.toLong())
+            paused != null -> "Travel timer paused for stop"
+            left > 300 -> "Estimated time left " + formatWaitClock(left - 300)
+            left > 0 -> "Free time left " + formatWaitClock(left)
+            else -> "Extra travel " + formatWaitClock(extra) + " · " + money(cents.toLong())
+        }, style = MaterialTheme.typography.titleMedium)
+        Text(when {
+            ride.extraRefund > 0 -> "Refunded " + money(ride.extraRefund.toLong())
+            ride.extraPaidAt != null -> "Extra time paid separately"
+            done && cents == 0 -> if (extra > 0) "Under $0.50 · waived" else "No extra travel charge"
+            done -> "Extra balance " + money(cents.toLong()) + " · Fare with extra time " + money(original + cents)
+            else -> "Estimated fare with extra time " + money(original + if (cents >= 50) cents else 0) +
+                ". Five minutes free, then $0.30/min. Pay separately at completion. Under $0.50 is waived."
+        }, style = MaterialTheme.typography.bodyMedium)
     }
 }

@@ -128,11 +128,11 @@ try {
       destination_label,destination_latitude,destination_longitude,pickup_at,passenger_count,
       distance_meters,duration_seconds,distance_miles,duration_minutes,route_geometry,
       fare_base_cents,fare_distance_cents,fare_duration_cents,fare_minimum_adjustment_cents,
-      fare_booking_fee_cents,fare_stop_cents,fare_known_subtotal_cents,fare_total_cents,pricing_version,expires_at)
+      fare_booking_fee_cents,fare_stop_cents,fare_known_subtotal_cents,fare_total_cents,pricing_version,expires_at,extra_time_v1)
     values ('${quote}','${rider}','Pickup',39.1,-84.5,'Destination',39.2,-84.6,
       (date_trunc('day',now() at time zone 'America/New_York')+interval '36 hours') at time zone 'America/New_York',
       1,16093,1200,10,20,'{"type":"LineString","coordinates":[[-84.5,39.1],[-84.6,39.2]]}',
-      300,1000,600,0,100,0,2000,2000,'sample-v2',now()+interval '10 minutes');
+      300,1000,600,0,100,0,2000,2000,'sample-v2',now()+interval '10 minutes',true);
   `);
   assert.equal((await rows(`select count(*)::int n from public.driver_weekly_availability
     where driver_id='${driver}' and start_time='00:00' and end_time='24:00'`))[0].n,7);
@@ -245,9 +245,35 @@ try {
   for (const status of ['driver_en_route','arrived','in_progress','completed']) {
     assert.equal((await rpc('update_booking_lifecycle',id,status)).status,status);
     if (status !== "completed") await verifyCancellation(status);
+    if (status === "in_progress") {
+      await db.exec("reset role");
+      // Advance only the synthetic completion clock, preserving lifecycle order.
+      await db.exec(`create function private.simulate_long_trip() returns trigger language plpgsql as $$
+        begin
+          if new.status='completed' then new.completed_at := old.in_progress_at + interval '40 minutes'; end if;
+          return new;
+        end $$;
+        create trigger z_simulate_time before update of status on bookings
+        for each row execute function private.simulate_long_trip();
+        update bookings set wait_started_at=in_progress_at+interval '35 minutes' where id='${id}'`);
+      await asUser(driver);
+    }
   }
   await db.exec('reset role');
   assert.deepEqual(await rows('select status,payment_status from bookings'),[{status:'completed',payment_status:'paid'}]);
+  assert.equal((await rows("select extra_time_cents from bookings"))[0].extra_time_cents,300);
+  assert.deepEqual((await rows("select private.extra_time_fee(x) fee from (values(0),(99),(100),(600)) v(x)")).map(r=>r.fee),[0,0,50,300]);
+  await db.exec("set role service_role");
+  const extra = (...args) => rpc("extra_time_payment", ...args);
+  assert.equal(await extra("read",id,driver),null);
+  assert.equal((await extra("read",id,rider)).amountCents,300);
+  assert.equal(await extra("bind",id,rider,"pi_extra",301),null);
+  assert.equal((await extra("bind",id,rider,"pi_extra",300)).intent,"pi_extra");
+  assert.equal(await extra("bind",id,rider,"pi_other",300),null);
+  assert.equal(await extra("paid",id,null,"pi_extra",299),null);
+  for(let retry=0;retry<2;retry++) assert.equal((await extra("paid",id,null,"pi_extra",300)).recorded,true);
+  assert.equal(await extra("read",id,rider),null);
+  await db.exec("reset role");
   console.log("Passed migrations, gates, permissions, support, booking, simulated payment, eight cancellation cases and ride completion.");
 } catch (error) {
   console.error(error.message, error.position ?? "");
