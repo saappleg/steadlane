@@ -5352,6 +5352,7 @@ test("Google prediction, details and traffic-aware multi-stop quote work without
     }
     assert.equal(url.href, "https://routes.googleapis.com/directions/v2:computeRoutes");
     sent = JSON.parse(init.body);
+    assert.equal(new Headers(init.headers).get("X-Goog-FieldMask"), "routes.distanceMeters,routes.duration,routes.polyline");
     return jsonResponse({ routes: [{ distanceMeters: 12000, duration: "765.1s",
       polyline: { geoJsonLinestring: { type: "LineString", coordinates: [[-84.5,39.1],[-84.5,39.15],[-84.5,39.2]] } } }] });
   });

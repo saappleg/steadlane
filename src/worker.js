@@ -2746,27 +2746,54 @@ async function drivingRoute(env, places, departureTime) {
   const key = googleMapsApiKey(env);
   if (!key) return fetchGeoapifyRouteJson(createGeoapifyRouteUrl(places, places.length - 2, requireGeoapifyKey(env)));
   const points = places.map(({ latitude, longitude }) => ({ location: { latLng: { latitude, longitude } } }));
-  let route;
-  try {
-    const response = await fetch("https://routes.googleapis.com/directions/v2:computeRoutes", {
-      method: "POST",
-      signal: AbortSignal.timeout(12000),
-      headers: {
-        "Content-Type": "application/json",
-        "X-Goog-Api-Key": key,
-        "X-Goog-FieldMask": "routes.distanceMeters,routes.duration,routes.polyline.geoJsonLinestring",
-      },
-      body: JSON.stringify({
-        origin: points[0], destination: points.at(-1), intermediates: points.slice(1, -1),
-        departureTime: Date.parse(departureTime) > Date.now() + 30000 ? departureTime : undefined,
-        travelMode: "DRIVE", routingPreference: "TRAFFIC_AWARE", polylineEncoding: "GEO_JSON_LINESTRING",
-      }),
-    });
-    if (!response.ok) throw new Error();
-    route = (await response.json()).routes?.[0];
-  } catch {
-    fail(502, "maps_unavailable", "Google Maps could not calculate the route. Please try again.");
+  const body = {
+    origin: points[0], destination: points.at(-1),
+    travelMode: "DRIVE", routingPreference: "TRAFFIC_AWARE", polylineEncoding: "GEO_JSON_LINESTRING",
+  };
+  if (points.length > 2) body.intermediates = points.slice(1, -1);
+  if (Date.parse(departureTime) > Date.now() + 30000) body.departureTime = new Date(departureTime).toISOString();
+
+  async function compute() {
+    try {
+      const response = await fetch("https://routes.googleapis.com/directions/v2:computeRoutes", {
+        method: "POST",
+        signal: AbortSignal.timeout(12000),
+        headers: {
+          "Content-Type": "application/json",
+          "X-Goog-Api-Key": key,
+          "X-Goog-FieldMask": "routes.distanceMeters,routes.duration,routes.polyline",
+        },
+        body: JSON.stringify(body),
+      });
+      return { status: response.status, payload: await response.json().catch(() => null) };
+    } catch {
+      fail(502, "maps_unavailable", "Google Routes could not be reached. Please try again.");
+    }
   }
+
+  let result = await compute();
+  if (result.status === 400 && body.departureTime && /departure|timestamp/i.test(result.payload?.error?.message || "")) {
+    // A near-term pickup can be in the past by the time Google validates it.
+    delete body.departureTime;
+    result = await compute();
+  }
+  if (result.status !== 200 || !result.payload) {
+    const reason = result.payload?.error?.details?.find?.(item => item?.reason)?.reason;
+    const messages = new Map([
+      ["API_KEY_SERVICE_BLOCKED", "The Steadlane key does not allow Google Routes."],
+      ["SERVICE_DISABLED", "Google Routes is disabled for this project."],
+      ["BILLING_DISABLED", "Google Routes billing is unavailable."],
+      ["API_KEY_HTTP_REFERRER_BLOCKED", "Google Routes requires a server key."],
+      ["API_KEY_IP_ADDRESS_BLOCKED", "Google Routes denied the routing server."],
+    ]);
+    const message = messages.get(reason) || ({
+      400: "Google Routes rejected the trip parameters.",
+      403: "Google Routes denied access for this project.",
+      429: "Google Routes is at its usage limit. Please try again later.",
+    })[result.status] || "Google Routes is temporarily unavailable. Please try again.";
+    fail(502, "maps_unavailable", message);
+  }
+  const route = result.payload.routes?.[0];
   if (!route) return null;
   const time = /^\d+(?:\.\d+)?s$/.test(route.duration) ? Number(route.duration.slice(0, -1)) : NaN;
   if (!Number.isFinite(time) || !Number.isSafeInteger(route.distanceMeters)) {
