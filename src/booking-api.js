@@ -32,7 +32,11 @@ async function readResponse(response) {
       throw new Error("The service returned an unreadable response.");
     }
   }
-  if (!response.ok) throw apiError(payload, response.status);
+  if (!response.ok) {
+    const error = apiError(payload, response.status);
+    if (response.status === 502 && payload?.error?.code === "route_retryable") error.code = "route_retryable";
+    throw error;
+  }
   return payload;
 }
 
@@ -807,8 +811,18 @@ export function createBookingApi(authClient, { weeklyBookingsEnabled = false, li
       return { suggestions: Array.isArray(payload?.suggestions) ? payload.suggestions : [] };
     },
 
-    async createRouteQuote(input) {
-      const payload = await request("/api/route-quote", { method: "POST", body: input, auth: "optional" });
+    async createRouteQuote(input, { isCurrent = () => true, onRetry = () => {} } = {}) {
+      const fetchQuote = () => request("/api/route-quote", { method: "POST", body: input, auth: "optional" });
+      let payload;
+      try {
+        payload = await fetchQuote();
+      } catch (error) {
+        if (error.code !== "route_retryable" || !isCurrent()) throw error;
+        onRetry();
+        await new Promise(resolve => setTimeout(resolve, 1500));
+        if (!isCurrent()) return null;
+        payload = await fetchQuote();
+      }
       return payload?.quote ?? null;
     },
 

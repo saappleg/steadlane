@@ -5259,9 +5259,9 @@ test("PWA service worker and app include opt-in driver-status notifications", as
   const sw = await readFile(new URL("../service-worker.js", import.meta.url), "utf8");
   const html = await readFile(new URL("../index.html", import.meta.url), "utf8");
   const app = await readFile(new URL("../src/app.js", import.meta.url), "utf8");
-  assert.match(sw, /steadlane-shell-v24/);
-  assert.match(sw, /\/src\/app\.js\?v=24/);
-  assert.match(html, /src="\.\/src\/app\.js\?v=24"/);
+  assert.match(sw, /steadlane-shell-v25/);
+  assert.match(sw, /\/src\/app\.js\?v=25/);
+  assert.match(html, /src="\.\/src\/app\.js\?v=25"/);
   assert.match(sw, /addEventListener\("push"/);
   assert.match(sw, /addEventListener\("notificationclick"/);
   assert.match(sw, /target\.origin === self\.location\.origin/);
@@ -5442,4 +5442,25 @@ test("route quotes recover from a traffic-only denial without resending on a key
   const response=await quote();
   assert.equal(requests.length,1);
   assert.equal((await response.json()).error.message,"The Steadlane key does not allow Google Routes.");
+});
+
+test("web quote makes one fresh request after an unexplained denial and cancels on trip changes", async t => {
+  const original = globalThis.window;
+  globalThis.window = { location: { origin: APP_ORIGIN } };
+  t.after(() => { globalThis.window = original; });
+  let calls = 0;
+  installFetchMock(t, async input => {
+    assert.equal(new URL(input).pathname, "/api/route-quote");
+    calls++;
+    if (calls === 2) return jsonResponse({ quote: { id: "recovered" } });
+    return new Response(JSON.stringify({error:{code: "route_retryable", message:"Temporary denial"}}), {status:502});
+  });
+  const api = createBookingApi();
+  assert.equal((await api.createRouteQuote({})).id, "recovered");
+  assert.equal(calls, 2);
+  let current = true;
+  assert.equal(await api.createRouteQuote({}, { isCurrent: () => current, onRetry: () => { current = false; } }), null);
+  assert.equal(calls, 3);
+  await assert.rejects(api.createRouteQuote({}), /Temporary denial/);
+  assert.equal(calls, 5);
 });

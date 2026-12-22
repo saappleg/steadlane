@@ -2819,6 +2819,10 @@ async function drivingRoute(env, places, departureTime) {
       403: result.payload?.error ? "Google Routes denied access to driving directions." : "The routing service returned an access block before a Google API response.",
       429: "Google Routes is at its usage limit. Please try again later.",
     })[result.status] || "Google Routes is temporarily unavailable. Please try again.";
+    if (result.status === 403 && result.payload?.error && !reason && !explanation &&
+        !/not authorized|restriction|credential|forbidden|not allowed/i.test(detail)) {
+      fail(502, "route_retryable", message);
+    }
     fail(502, "maps_unavailable", message);
   }
   const route = result.payload.routes?.[0];

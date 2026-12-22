@@ -1,5 +1,5 @@
 import { createAuthClient } from "./auth.js";
-import { createBookingApi } from "./booking-api.js?v=15";
+import { createBookingApi } from "./booking-api.js?v=16";
 import { createRouteMap } from "./map.js";
 
 const $ = (selector) => document.querySelector(selector);
@@ -1609,6 +1609,9 @@ async function requestRouteAndFare(event) {
       destination: trip.destination,
       pickupAt: trip.pickupAt,
       passengerCount: trip.passengerCount,
+    }, {
+      isCurrent: () => sequence === quoteRequestSequence,
+      onRetry: () => { routeStatus.textContent = "Checking the route again…"; },
     });
     if (sequence !== quoteRequestSequence) return;
     const quote = result?.quote ?? result;
