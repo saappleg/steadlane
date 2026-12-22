@@ -17,6 +17,7 @@ internal data class NavigationTarget(
     val latitude: Double?,
     val longitude: Double?,
     val isPickup: Boolean,
+    val waypoints: List<String> = emptyList(),
 )
 
 internal object NavigationApps {
@@ -39,14 +40,14 @@ internal object NavigationApps {
 
     fun getPreferredPackage(context: Context): String? =
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .getString(KEY_PREFERRED_PACKAGE, null)
+            .getString(KEY_PREFERRED_PACKAGE, GOOGLE_MAPS_PACKAGE)
             ?.takeIf(String::isNotBlank)
 
     fun setPreferredPackage(context: Context, packageName: String?) {
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit()
             .apply {
-                if (packageName.isNullOrBlank()) remove(KEY_PREFERRED_PACKAGE)
+                if (packageName.isNullOrBlank()) putString(KEY_PREFERRED_PACKAGE, "")
                 else putString(KEY_PREFERRED_PACKAGE, packageName)
             }
             .apply()
@@ -119,6 +120,16 @@ internal object NavigationApps {
         target: NavigationTarget,
         packageName: String? = null,
     ): Boolean {
+        if (packageName == GOOGLE_MAPS_PACKAGE) {
+            val destination = if (target.latitude != null && target.longitude != null) "${target.latitude},${target.longitude}" else target.label
+            val builder = Uri.parse("https://www.google.com/maps/dir/").buildUpon()
+                .appendQueryParameter("api", "1").appendQueryParameter("travelmode", "driving")
+                .appendQueryParameter("destination", destination).appendQueryParameter("dir_action", "navigate")
+            if (target.waypoints.isNotEmpty()) builder.appendQueryParameter("waypoints", target.waypoints.joinToString("|"))
+            val intent = Intent(Intent.ACTION_VIEW, builder.build()).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            return runCatching { context.startActivity(intent.setPackage(GOOGLE_MAPS_PACKAGE)) }
+                .recoverCatching { context.startActivity(intent.setPackage(null)) }.isSuccess
+        }
         val uriString = buildUriString(packageName, target.latitude, target.longitude, target.label)
         val intent = Intent(Intent.ACTION_VIEW, Uri.parse(uriString)).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)

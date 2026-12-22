@@ -1319,9 +1319,7 @@ a:focus-visible {
   background: #e6ece8;
 }
 
-#route-map .route-map__attribution {
-  display: none;
-}
+.route-map__canvas { max-width: 640px; max-height: 640px; margin-inline: auto; }
 
 .route-map .map-state {
   position: absolute;

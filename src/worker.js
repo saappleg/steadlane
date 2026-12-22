@@ -158,7 +158,7 @@ function supabaseConnectSource(supabaseUrl) {
 
 function buildContentSecurityPolicy(env, secureRequest) {
   const connectSources = ["'self'"];
-  const imageSources = ["'self'"];
+  const imageSources = ["'self'", "blob:"];
   const supabaseSource = supabaseConnectSource(env.SUPABASE_URL);
   if (supabaseSource) {
     connectSources.push(supabaseSource);
@@ -1757,10 +1757,10 @@ async function createDriverRouteEstimate(request, env, user) {
   if (!isPlainObject(target?.pickup) || !validCoordinate(target.pickup.latitude, target.pickup.longitude)) {
     fail(502, "route_estimate_invalid_response", "The pickup route is unavailable.");
   }
-  const route = await fetchGeoapifyRouteJson(createGeoapifyRouteUrl([
+  const route = await drivingRoute(env, [
     { latitude: body.origin.latitude, longitude: body.origin.longitude },
     { latitude: target.pickup.latitude, longitude: target.pickup.longitude },
-  ], 0, requireGeoapifyKey(env)));
+  ]);
   const feature = Array.isArray(route?.features) ? route.features[0] : null;
   const distanceMeters = Number(feature?.properties?.distance);
   const durationSeconds = Math.ceil(Number(feature?.properties?.time));
@@ -2602,7 +2602,7 @@ async function getGooglePlaceDetails(prefixedPlaceId, apiKey) {
     fail(400, "invalid_place", "Choose an address returned by the address suggestions.");
   }
   const response = await fetch(`https://places.googleapis.com/v1/places/${encodeURIComponent(googlePlaceId)}`, {
-    method: "GET",
+    method: "GET", signal: AbortSignal.timeout(10000),
     headers: {
       "X-Goog-Api-Key": apiKey,
       "X-Goog-FieldMask": "id,displayName,formattedAddress,location,addressComponents",
@@ -2742,6 +2742,39 @@ async function resolveRouteablePlace(place, apiKey) {
   };
 }
 
+async function drivingRoute(env, places, departureTime) {
+  const key = googleMapsApiKey(env);
+  if (!key) return fetchGeoapifyRouteJson(createGeoapifyRouteUrl(places, places.length - 2, requireGeoapifyKey(env)));
+  const points = places.map(({ latitude, longitude }) => ({ location: { latLng: { latitude, longitude } } }));
+  let route;
+  try {
+    const response = await fetch("https://routes.googleapis.com/directions/v2:computeRoutes", {
+      method: "POST",
+      signal: AbortSignal.timeout(12000),
+      headers: {
+        "Content-Type": "application/json",
+        "X-Goog-Api-Key": key,
+        "X-Goog-FieldMask": "routes.distanceMeters,routes.duration,routes.polyline.geoJsonLinestring",
+      },
+      body: JSON.stringify({
+        origin: points[0], destination: points.at(-1), intermediates: points.slice(1, -1),
+        departureTime: Date.parse(departureTime) > Date.now() + 30000 ? departureTime : undefined,
+        travelMode: "DRIVE", routingPreference: "TRAFFIC_AWARE", polylineEncoding: "GEO_JSON_LINESTRING",
+      }),
+    });
+    if (!response.ok) throw new Error();
+    route = (await response.json()).routes?.[0];
+  } catch {
+    fail(502, "maps_unavailable", "Google Maps could not calculate the route. Please try again.");
+  }
+  if (!route) return null;
+  const time = /^\d+(?:\.\d+)?s$/.test(route.duration) ? Number(route.duration.slice(0, -1)) : NaN;
+  if (!Number.isFinite(time) || !Number.isSafeInteger(route.distanceMeters)) {
+    fail(502, "maps_invalid_response", "Google Maps returned an incomplete route.");
+  }
+  return { features: [{ geometry: route.polyline?.geoJsonLinestring, properties: { distance: route.distanceMeters, time } }] };
+}
+
 function createGeoapifyRouteUrl(places, stopCount, apiKey) {
   const url = new URL("https://api.geoapify.com/v1/routing");
   url.searchParams.set(
@@ -2825,7 +2858,7 @@ async function createRouteQuote(request, env) {
 
   const pricingSchedule = await getPricingSchedule(env);
   const rates = pricingSchedule.rates;
-  const apiKey = requireGeoapifyKey(env);
+  const apiKey = selectedPlaceIds.every(id => id.startsWith("gp_")) ? null : requireGeoapifyKey(env);
   const resolvedPlaces = await Promise.all(
     selectedPlaceIds.map((placeId) => getPlaceDetails(placeId, apiKey, env)),
   );
@@ -2836,9 +2869,7 @@ async function createRouteQuote(request, env) {
     fail(422, "outside_service_area", "Pickup, stops, and destination must be within Ohio, Kentucky, or Indiana.");
   }
   let routePlaces = resolvedPlaces;
-  let routePayload = await fetchGeoapifyRouteJson(
-    createGeoapifyRouteUrl(routePlaces, stopPlaceIds.length, apiKey),
-  );
+  let routePayload = await drivingRoute(env, routePlaces, pickupAt);
   if (routePayload === null) {
     const routeablePlaces = await Promise.all(resolvedPlaces.map((place) => resolveRouteablePlace(place, apiKey)));
     const hasAlternateWaypoint = routeablePlaces.some((place, index) =>
@@ -2846,9 +2877,7 @@ async function createRouteQuote(request, env) {
     );
     if (hasAlternateWaypoint) {
       routePlaces = routeablePlaces;
-      routePayload = await fetchGeoapifyRouteJson(
-        createGeoapifyRouteUrl(routePlaces, stopPlaceIds.length, apiKey),
-      );
+      routePayload = await drivingRoute(env, routePlaces, pickupAt);
     }
   }
   if (routePayload === null) {
@@ -3040,6 +3069,7 @@ async function createRouteQuote(request, env) {
 
 async function searchGooglePlacesAutocomplete(query, apiKey) {
   const response = await fetch("https://places.googleapis.com/v1/places:autocomplete", {
+    signal: AbortSignal.timeout(10000),
     method: "POST",
     headers: {
       "Content-Type": "application/json",
@@ -3063,7 +3093,7 @@ async function searchGooglePlacesAutocomplete(query, apiKey) {
       },
     }),
   });
-  if (!response.ok) return [];
+  if (!response.ok) throw new Error("Places unavailable");
   const data = await response.json();
   const raw = Array.isArray(data?.suggestions) ? data.suggestions : [];
   const out = [];
@@ -3101,9 +3131,10 @@ async function searchAddresses(request, env) {
   }
   const gKey = googleMapsApiKey(env);
   if (gKey) {
-    const googleMatches = await searchGooglePlacesAutocomplete(query, gKey).catch(() => []);
-    if (googleMatches.length > 0) {
-      return { suggestions: googleMatches };
+    try {
+      return { suggestions: await searchGooglePlacesAutocomplete(query, gKey) };
+    } catch {
+      fail(502, "maps_unavailable", "Google address search is unavailable. Please try again.");
     }
   }
   const apiKey = requireGeoapifyKey(env);
@@ -4018,9 +4049,7 @@ async function getBookingTracking(env, user, bookingId) {
       typeof result.etaClaimedAt === "string" && Number.isFinite(Date.parse(result.etaClaimedAt))
     ) {
       try {
-        const route = await fetchGeoapifyRouteJson(
-          createGeoapifyRouteUrl(routePoints, routePoints.length - 2, requireGeoapifyKey(env)),
-        );
+        const route = await drivingRoute(env, routePoints);
         const routeFeature = Array.isArray(route?.features) ? route.features[0] : null;
         const distanceMeters = Number(routeFeature?.properties?.distance);
         const etaSeconds = Math.ceil(Number(routeFeature?.properties?.time));
@@ -5108,6 +5137,25 @@ async function handleApiRequest(request, env) {
     return jsonResponse(ratePayload(await getPricingSchedule(env)));
   }
 
+  if (path === "/api/map/static" && request.method === "GET") {
+    ensureSameOrigin(request);
+    const key = googleMapsApiKey(env);
+    if (!key) return new Response(null, { status: 204, headers: { "cache-control": "no-store" } });
+    await enforceRateLimit(request, env, "MAP_TILE_RATE_LIMITER");
+    const [lat, lng, zoom, width, height] = ["lat", "lng", "zoom", "width", "height"].map(k => Number(url.searchParams.get(k)));
+    if (!(lat >= 35 && lat <= 43 && lng >= -90 && lng <= -79 && Number.isInteger(zoom) && zoom >= 2 && zoom <= 20 &&
+      [width, height].every(v => Number.isInteger(v) && v >= 1 && v <= 640))) {
+      fail(400, "invalid_map", "Invalid map viewport.");
+    }
+    const upstream = new URL("https://maps.googleapis.com/maps/api/staticmap");
+    upstream.search = new URLSearchParams({ center: lat + "," + lng, zoom, size: width + "x" + height, scale: 2, format: "png", key });
+    const image = await fetch(upstream, { signal: AbortSignal.timeout(12000), cache: "no-store" });
+    if (!image.ok || !image.headers.get("content-type")?.startsWith("image/png")) {
+      fail(502, "map_unavailable", "Google Maps is unavailable.");
+    }
+    return new Response(image.body, { headers: { "content-type": "image/png", "cache-control": "private, no-store" } });
+  }
+
   const tileMatch = /^\/api\/map\/(\d{1,2})\/(\d{1,10})\/(\d{1,10})\.png$/.exec(path);
   if (tileMatch && request.method === "GET") {
     ensureSameOrigin(request);
@@ -5247,6 +5295,16 @@ async function handleApiRequest(request, env) {
   if (path === "/api/admin/rates" && request.method === "PATCH") {
     const user = await requireUser(request, env);
     return jsonResponse(await updatePricingRates(request, env, user));
+  }
+
+  if (path === "/api/address/details" && request.method === "GET") {
+    ensureSameOrigin(request);
+    await enforceRateLimit(request, env, "ADDRESS_RATE_LIMITER");
+    const id = validatePlaceId(url.searchParams.get("id"), "address");
+    if (!id.startsWith("gp_")) fail(400, "invalid_place", "Choose a Google Maps suggestion.");
+    const place = await getPlaceDetails(id, null, env);
+    if (!isInsideServiceArea(place)) fail(422, "outside_service_area", "Choose a location in Ohio, Kentucky or Indiana.");
+    return jsonResponse({ latitude: place.latitude, longitude: place.longitude, label: place.label });
   }
 
   if (path === "/api/address" && request.method === "GET") {

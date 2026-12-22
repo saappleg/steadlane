@@ -533,21 +533,22 @@ internal fun RideDetailScreen(
 
                 val navTarget = when (ride.status) {
                     "assigned", "accepted", "driver_en_route" -> {
-                        val stop = ride.stops.firstOrNull()
+                        val stop = ride.routeGeometry?.points?.firstOrNull()
                         NavigationTarget(
-                            label = stop?.label ?: ride.pickupLabel,
+                            label = ride.pickupLabel,
                             latitude = stop?.latitude,
                             longitude = stop?.longitude,
                             isPickup = true,
                         )
                     }
                     "arrived", "in_progress" -> {
-                        val stop = ride.stops.lastOrNull()
+                        val stop = ride.routeGeometry?.points?.lastOrNull()
                         NavigationTarget(
-                            label = stop?.label ?: ride.destinationLabel,
+                            label = ride.destinationLabel,
                             latitude = stop?.latitude,
                             longitude = stop?.longitude,
                             isPickup = false,
+                            waypoints = ride.stops.map { "${it.latitude},${it.longitude}" },
                         )
                     }
                     else -> null
@@ -561,6 +562,9 @@ internal fun RideDetailScreen(
                                 val preferred = NavigationApps.getPreferredPackage(context)
                                 val matchingPreferred = installed.firstOrNull { it.packageName == preferred }
                                 when {
+                                    preferred == NavigationApps.GOOGLE_MAPS_PACKAGE -> {
+                                        if (!NavigationApps.launch(context, navTarget, preferred)) actionError = "Could not open Google Maps."
+                                    }
                                     matchingPreferred != null -> {
                                         if (!NavigationApps.launch(context, navTarget, matchingPreferred.packageName)) {
                                             actionError = "Could not open ${matchingPreferred.label}."

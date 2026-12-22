@@ -284,7 +284,7 @@ internal fun DriverQueueScreen(
             Text(if (refreshInProgress) "Refreshing queue…" else "Refresh queue")
         }
         Text(
-            "Queue refreshes while this screen is open. Straight-line distance stays on this device. With precise location allowed and road estimates open, new offers use one fresh location to calculate the road distance and ETA; Steadlane and Geoapify do not save that point.",
+            "Queue refreshes while this screen is open. Straight-line distance stays on this device. With precise location allowed and road estimates open, new offers use one fresh location to calculate the road distance and ETA; Steadlane does not save that point as ride tracking.",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -653,6 +653,7 @@ private fun DriverReservationPanel(
         AddressLookup(
             label = "Home base",
             onSearch = graph.api::searchAddresses,
+            resolve = graph.api::resolveHomeBase,
             onSelectionChanged = { place ->
                 if (place != null) {
                     if (homeBase?.latitude != place.latitude || homeBase?.longitude != place.longitude) {
@@ -673,7 +674,7 @@ private fun DriverReservationPanel(
             },
         )
         Text(
-            "Address search sends the search text to Steadlane to find a match. The selected home location stays on this phone. For assigned reservations, its coordinates go once to Steadlane and Geoapify to calculate the road route; that route request does not save them.",
+            "Address search sends the search text to Steadlane to find a match. The selected home location stays on this phone. For assigned reservations, its coordinates go once to Steadlane and the routing provider to calculate the road route; that route request does not save them.",
             style = MaterialTheme.typography.labelMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )

@@ -196,16 +196,25 @@ export function createRouteMap(element) {
 
   let route = null;
   let driverLocation = null;
-  let renderGeneration = 0;
   let destroyed = false;
   let resizeObserver = null;
 
+  let viewport = "";
+  let pending;
+  let objectUrl;
+  function resetImage() {
+    pending?.abort();
+    if (objectUrl) URL.revokeObjectURL(objectUrl);
+    objectUrl = null;
+    viewport = "";
+    tileLayer.replaceChildren();
+  }
+
   function render() {
     if (destroyed || !route) return;
-    const generation = ++renderGeneration;
     const bounds = element.getBoundingClientRect();
-    const width = Math.max(1, Math.round(bounds.width || 640));
-    const height = Math.max(1, Math.round(bounds.height || 320));
+    const width = Math.min(640, Math.max(1, Math.round(bounds.width || 640)));
+    const height = Math.min(640, Math.max(1, Math.round(bounds.height || 320)));
     const padding = Math.min(44, Math.max(24, Math.round(Math.min(width, height) * 0.12)));
 
     const boundsPoints = [...route.points, ...route.stops];
@@ -238,33 +247,61 @@ export function createRouteMap(element) {
     const firstTileY = Math.max(0, Math.floor(topWorld / TILE_SIZE));
     const lastTileY = Math.min(2 ** zoom - 1, Math.floor((centerY + height / 2) / TILE_SIZE));
 
-    tileLayer.replaceChildren();
     routeLayer.setAttribute("viewBox", `0 0 ${width} ${height}`);
-
-    for (let tileX = firstTileX; tileX <= lastTileX; tileX += 1) {
-      for (let tileY = firstTileY; tileY <= lastTileY; tileY += 1) {
-        const image = document.createElement("img");
-        image.className = "route-map__tile";
-        image.alt = "";
-        image.setAttribute("aria-hidden", "true");
-        image.loading = "lazy";
-        image.decoding = "async";
-        image.src = tilePath(zoom, tileX, tileY);
-        Object.assign(image.style, {
-          position: "absolute",
-          width: `${TILE_SIZE}px`,
-          height: `${TILE_SIZE}px`,
-          maxWidth: "none",
-          left: `${tileX * TILE_SIZE - leftWorld}px`,
-          top: `${tileY * TILE_SIZE - topWorld}px`,
-        });
-        image.addEventListener("error", () => {
-          if (!destroyed && generation === renderGeneration) {
-            status.textContent = "Some map tiles could not be loaded. The route is still shown.";
+    const lat = Math.atan(Math.sinh(Math.PI * (1 - 2 * centerY / worldScale))) * 180 / Math.PI;
+    const lng = centerX / worldScale * 360 - 180;
+    const url = "/api/map/static?" + new URLSearchParams({ lat, lng, zoom, width, height });
+    if (viewport !== url) {
+      resetImage();
+      viewport = url;
+      pending = new AbortController();
+      const signal = pending.signal;
+      attribution.hidden = true;
+      fetch(url, { signal }).then(async response => {
+        if (signal.aborted) return;
+        if (response.status === 204) {
+          attribution.hidden = false;
+          for (let tileX = firstTileX; tileX <= lastTileX; tileX += 1) {
+            for (let tileY = firstTileY; tileY <= lastTileY; tileY += 1) {
+              const image = document.createElement("img");
+              image.className = "route-map__tile";
+              image.alt = "";
+              image.setAttribute("aria-hidden", "true");
+              image.loading = "lazy";
+              image.decoding = "async";
+              image.src = tilePath(zoom, tileX, tileY);
+              Object.assign(image.style, {
+                position: "absolute",
+                width: `${TILE_SIZE}px`,
+                height: `${TILE_SIZE}px`,
+                maxWidth: "none",
+                left: `${tileX * TILE_SIZE - leftWorld}px`,
+                top: `${tileY * TILE_SIZE - topWorld}px`,
+              });
+              image.addEventListener("error", () => {
+                if (!destroyed && viewport === url) {
+                  status.textContent = "Some map tiles could not be loaded. The route is still shown.";
+                }
+              }, { once: true });
+              tileLayer.append(image);
+            }
           }
-        }, { once: true });
+          return;
+        }
+        if (!response.ok) throw new Error();
+        const blob = await response.blob();
+        if (signal.aborted) return;
+        objectUrl = URL.createObjectURL(blob);
+        const image = document.createElement("img");
+        image.alt = "";
+        image.src = objectUrl;
+        Object.assign(image.style, { width: "100%", height: "100%", objectFit: "contain" });
         tileLayer.append(image);
-      }
+      }).catch(() => {
+        if (signal.aborted) return;
+        viewport = "";
+        status.textContent = "Map unavailable. Route still shown.";
+      });
     }
 
     const screenPoints = route.points.map((point) => ({
@@ -350,10 +387,9 @@ export function createRouteMap(element) {
 
     clearRoute() {
       if (destroyed) return;
-      renderGeneration += 1;
       route = null;
       driverLocation = null;
-      tileLayer.replaceChildren();
+      resetImage();
       for (const shape of [halo, path, startPoint, endPoint]) shape.removeAttribute("d");
       startPoint.removeAttribute("cx");
       startPoint.removeAttribute("cy");
@@ -367,9 +403,9 @@ export function createRouteMap(element) {
     destroy() {
       if (destroyed) return;
       destroyed = true;
-      renderGeneration += 1;
       resizeObserver?.disconnect();
       if (!resizeObserver) window.removeEventListener("resize", render);
+      resetImage();
       canvas.remove();
     },
   });

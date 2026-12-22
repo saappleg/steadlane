@@ -46,6 +46,7 @@ internal enum class AddressEndpoint {
 internal fun AddressLookup(
     label: String,
     onSearch: suspend (String) -> List<PlaceSuggestion>,
+    resolve: suspend (PlaceSuggestion) -> PlaceSuggestion = { it },
     onSelectionChanged: (PlaceSuggestion?) -> Unit,
     modifier: Modifier = Modifier,
     endpoint: AddressEndpoint? = null,
@@ -155,6 +156,7 @@ internal fun AddressLookup(
                 modifier = Modifier.fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(1.dp),
             ) {
+                if (suggestions.first().placeId.startsWith("gp_")) Text("Google Maps")
                 suggestions.take(8).forEach { place ->
                     Surface(
                         modifier = Modifier
@@ -164,12 +166,24 @@ internal fun AddressLookup(
                                 role = Role.Button
                                 contentDescription = "Choose ${place.label}"
                             }
-                            .clickable {
-                                query = place.label
-                                selected = place
-                                suggestions = emptyList()
-                                error = null
-                                onSelectionChanged(place)
+                            .clickable(enabled = !loading) {
+                                val original = query
+                                loading = true
+                                scope.launch {
+                                    try {
+                                        val result = resolve(place)
+                                        if (query != original) return@launch
+                                        query = result.label
+                                        selected = result
+                                        suggestions = emptyList()
+                                        error = null
+                                        onSelectionChanged(result)
+                                    } catch (cause: Exception) {
+                                        error = cause.message ?: "Could not resolve this location."
+                                    } finally {
+                                        loading = false
+                                    }
+                                }
                             },
                         color = MaterialTheme.colorScheme.surfaceVariant,
                     ) {

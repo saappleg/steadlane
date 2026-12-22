@@ -5259,9 +5259,9 @@ test("PWA service worker and app include opt-in driver-status notifications", as
   const sw = await readFile(new URL("../service-worker.js", import.meta.url), "utf8");
   const html = await readFile(new URL("../index.html", import.meta.url), "utf8");
   const app = await readFile(new URL("../src/app.js", import.meta.url), "utf8");
-  assert.match(sw, /steadlane-shell-v23/);
-  assert.match(sw, /\/src\/app\.js\?v=23/);
-  assert.match(html, /src="\.\/src\/app\.js\?v=23"/);
+  assert.match(sw, /steadlane-shell-v24/);
+  assert.match(sw, /\/src\/app\.js\?v=24/);
+  assert.match(html, /src="\.\/src\/app\.js\?v=24"/);
   assert.match(sw, /addEventListener\("push"/);
   assert.match(sw, /addEventListener\("notificationclick"/);
   assert.match(sw, /target\.origin === self\.location\.origin/);
@@ -5331,4 +5331,59 @@ test("driver wait timer endpoint validates action and seconds and calls RPC", as
     p_action: "adjust",
     p_seconds: 180,
   });
+});
+
+const googleEnv = () => makeBookingEnabledTestEnv({ GOOGLE_MAPS_API_KEY: "test_google_maps_server_key", GEOAPIFY_API_KEY: undefined });
+
+test("Google prediction, details and traffic-aware multi-stop quote work without Geoapify", async t => {
+  const env = googleEnv();
+  let sent;
+  installFetchMock(t, async (input, init) => {
+    const url = new URL(input);
+    if (url.pathname === "/rest/v1/ride_quotes") return new Response(null, { status: 201 });
+    assert.equal(new Headers(init.headers).get("X-Goog-Api-Key"), env.GOOGLE_MAPS_API_KEY);
+    if (url.pathname === "/v1/places:autocomplete") {
+      return jsonResponse({ suggestions: [{ placePrediction: { placeId: "pickup123", text: { text: "Cincinnati" } } }] });
+    }
+    if (url.hostname === "places.googleapis.com") {
+      const latitude = { pickup123: 39.1, middle123: 39.15, finish123: 39.2 }[url.pathname.split("/").at(-1)];
+      return jsonResponse({ formattedAddress: "Main Street " + latitude, location: { latitude, longitude: -84.5 },
+        addressComponents: [{ types: ["country"], shortText: "US" }, { types: ["administrative_area_level_1"], shortText: "OH" }] });
+    }
+    assert.equal(url.href, "https://routes.googleapis.com/directions/v2:computeRoutes");
+    sent = JSON.parse(init.body);
+    return jsonResponse({ routes: [{ distanceMeters: 12000, duration: "765.1s",
+      polyline: { geoJsonLinestring: { type: "LineString", coordinates: [[-84.5,39.1],[-84.5,39.15],[-84.5,39.2]] } } }] });
+  });
+  const search = await worker.fetch(apiRequest("/api/address?q=Cinci"), env);
+  const [pickup] = (await search.json()).suggestions;
+  assert.equal(pickup.placeId, "gp_pickup123");
+  const details = await worker.fetch(apiRequest("/api/address/details?id=gp_pickup123"), env);
+  assert.equal((await details.json()).latitude, 39.1);
+  const result = await worker.fetch(apiRequest("/api/route-quote", { method: "POST", body: {
+    pickup, destination: { placeId: "gp_finish123" }, stops: [{ placeId: "gp_middle123" }],
+    pickupAt: new Date(Date.now() + 3600000).toISOString(), passengerCount: 1,
+  } }), env);
+  const data = await result.json();
+  assert.equal(result.status, 200, JSON.stringify(data.error));
+  assert.equal(sent.routingPreference, "TRAFFIC_AWARE");
+  assert.deepEqual(sent.intermediates, [{ location: { latLng: { latitude: 39.15, longitude: -84.5 } } }]);
+  assert.equal(data.quote.route.geometry.coordinates.length, 3);
+});
+
+test("Google map proxy bounds requests, hides credentials and disables caching", async t => {
+  const env = googleEnv();
+  const path = "/api/map/static?lat=39.1&lng=-84.5&zoom=13&width=400&height=240";
+  installFetchMock(t, async input => {
+    const url = new URL(input);
+    assert.equal(url.hostname, "maps.googleapis.com");
+    assert.equal(url.searchParams.get("key"), env.GOOGLE_MAPS_API_KEY);
+    assert.equal(url.searchParams.get("size"), "400x240");
+    return new Response("image", { headers: { "content-type": "image/png" } });
+  });
+  assert.equal((await worker.fetch(apiRequest(path.replace("400", "700")), env)).status, 400);
+  assert.equal((await worker.fetch(apiRequest(path), makeEnv())).status, 204);
+  const result = await worker.fetch(apiRequest(path), env);
+  assert.match(result.headers.get("cache-control"), /no-store/);
+  assert.equal(await result.text(), "image");
 });

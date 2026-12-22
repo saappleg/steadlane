@@ -33,6 +33,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -94,8 +95,35 @@ internal fun RouteMapPanel(
     var loadedCount by remember(plan) { mutableStateOf(0) }
     var mapLoading by remember(plan) { mutableStateOf(false) }
 
-    LaunchedEffect(plan) {
+    val viewport = plan?.let {
+        val scale = (1 shl it.zoom) * TILE_SIZE_DP
+        val lng = (it.leftWorld + it.widthDp / 2) / scale * 360 - 180
+        val lat = Math.toDegrees(kotlin.math.atan(kotlin.math.sinh(Math.PI * (1 - 2 * (it.topWorld + it.heightDp / 2) / scale))))
+        "lat=$lat&lng=$lng&zoom=${it.zoom}&width=${it.widthDp.roundToInt()}&height=${it.heightDp.roundToInt()}"
+    }
+    var backgroundMap by remember(viewport) { mutableStateOf<androidx.compose.ui.graphics.ImageBitmap?>(null) }
+    var legacy by remember(viewport) { mutableStateOf(false) }
+    LaunchedEffect(viewport) {
         val currentPlan = plan ?: return@LaunchedEffect
+        if (viewport == null) return@LaunchedEffect
+        mapLoading = true
+        try {
+            val bytes = graph.api.loadMapImage(viewport)
+            if (bytes != null) {
+                backgroundMap = withContext(Dispatchers.Default) {
+                    requireNotNull(BitmapFactory.decodeByteArray(bytes, 0, bytes.size)).asImageBitmap()
+                }
+                return@LaunchedEffect
+            }
+            legacy = true
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            mapFailed = true
+            return@LaunchedEffect
+        } finally {
+            mapLoading = false
+        }
         val missing = currentPlan.tiles.filter { !tiles.containsKey(Triple(it.zoom, it.x, it.y)) }
         if (missing.isEmpty()) {
             loadedCount = currentPlan.tiles.size
@@ -131,9 +159,9 @@ internal fun RouteMapPanel(
 
     Box(
         modifier = modifier
+            .widthIn(max = 640.dp)
             .fillMaxWidth()
             .height(heightDp.dp)
-            .clip(RoundedCornerShape(22.dp))
             .semantics { contentDescription = "$mapDescription Pickup is marked with a circle; the destination is marked with a square." },
     ) {
         Canvas(
@@ -144,7 +172,8 @@ internal fun RouteMapPanel(
         ) {
             drawRect(colorScheme.surfaceVariant)
             val currentPlan = plan ?: return@Canvas
-            currentPlan.tiles.forEach { tile ->
+            backgroundMap?.let { drawImage(image = it, dstSize = IntSize(this.size.width.roundToInt(), this.size.height.roundToInt())) }
+            if (legacy) currentPlan.tiles.forEach { tile ->
                 val image = tiles[Triple(tile.zoom, tile.x, tile.y)] ?: return@forEach
                 val left = (tile.leftDp * displayDensity.density).roundToInt()
                 val top = (tile.topDp * displayDensity.density).roundToInt()
@@ -228,7 +257,7 @@ internal fun RouteMapPanel(
                 text = when {
                     plan == null -> "Route unavailable"
                     mapLoading -> "Loading route map…"
-                    loadedCount == 0 && mapFailed -> "Map tiles unavailable · route shown"
+                    loadedCount == 0 && mapFailed -> "Map unavailable · route shown"
                     mapFailed -> "Some map tiles unavailable"
                     else -> "Driving route"
                 },
@@ -239,7 +268,7 @@ internal fun RouteMapPanel(
 
         overlay?.invoke(this)
 
-        Surface(
+        if (legacy) Surface(
             modifier = Modifier.align(androidx.compose.ui.Alignment.BottomEnd).padding(8.dp),
             color = colorScheme.surface.copy(alpha = 0.9f),
             shape = RoundedCornerShape(8.dp),

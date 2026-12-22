@@ -519,8 +519,9 @@ class SteadlaneApi internal constructor(
                 val item = element.objectOrNull() ?: return@mapNotNull null
                 val placeId = item.stringOrNull("placeId") ?: return@mapNotNull null
                 val label = item.stringOrNull("label") ?: return@mapNotNull null
-                val latitude = item.doubleOrNull("lat", "latitude") ?: return@mapNotNull null
-                val longitude = item.doubleOrNull("lon", "longitude") ?: return@mapNotNull null
+                // Predictions contain only an ID. Quotes resolve it server-side.
+                val latitude = item.doubleOrNull("lat", "latitude") ?: if (placeId.startsWith("gp_")) Double.NaN else return@mapNotNull null
+                val longitude = item.doubleOrNull("lon", "longitude") ?: if (placeId.startsWith("gp_")) Double.NaN else return@mapNotNull null
                 PlaceSuggestion(placeId, label, latitude, longitude)
             }
     }
@@ -1111,6 +1112,20 @@ class SteadlaneApi internal constructor(
         )
         return supportTicket(payload["ticket"])
             ?: throw IllegalStateException("The service did not confirm the support request.")
+    }
+
+    suspend fun resolveHomeBase(place: PlaceSuggestion): PlaceSuggestion {
+        if (!place.placeId.startsWith("gp_")) return place
+        val details = request("/api/address/details?id=${place.placeId.encodeURLParameter()}", authRequired = false)
+        return PlaceSuggestion(place.placeId, details.stringOrNull("label") ?: place.label,
+            requireNotNull(details.doubleOrNull("latitude")), requireNotNull(details.doubleOrNull("longitude")))
+    }
+
+    suspend fun loadMapImage(viewport: String): ByteArray? {
+        val response = rawRequest("/api/map/static?$viewport", Method.GET, authRequired = false)
+        if (response.status.value == 204) return null
+        check(response.status.isSuccess())
+        return response.body<ByteArray>()
     }
 
     suspend fun loadMapTile(zoom: Int, x: Int, y: Int): ByteArray {

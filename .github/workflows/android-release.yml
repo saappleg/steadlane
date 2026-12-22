@@ -3,7 +3,7 @@ name: Android APK release
 on:
   push:
     branches:
-      - "codex/steadlane-android-alerts-beta8"
+      - "codex/steadlane-google-maps-beta24"
     tags:
       - "v0.1.0-beta.*"
   workflow_dispatch:
@@ -62,8 +62,8 @@ jobs:
               exit 1
             fi
           elif [[ "$GITHUB_REF_TYPE" == "branch" ]]; then
-            if [[ "$GITHUB_REF_NAME" != "codex/steadlane-android-alerts-beta8" || "$version_name" != "0.1.0-beta.8" ]]; then
-              echo "This branch can only release the exact beta.8 version."
+            if [[ "$GITHUB_REF_NAME" != "codex/steadlane-google-maps-beta24" || "$version_name" != "0.1.0-beta.24" ]]; then
+              echo "This branch can only release the exact beta.24 version."
               exit 1
             fi
             tag="v$version_name"
@@ -171,11 +171,11 @@ jobs:
             tag="$RELEASE_TAG"
             tag_args=(--verify-tag)
           elif [[ "$GITHUB_REF_TYPE" == "branch" ]]; then
-            [[ "$GITHUB_REF_NAME" == "codex/steadlane-android-alerts-beta8" ]]
-            tag="v0.1.0-beta.8"
+            [[ "$GITHUB_REF_NAME" == "codex/steadlane-google-maps-beta24" ]]
+            tag="v0.1.0-beta.24"
             # Never overwrite an older release or publish an existing ref at the wrong commit.
             if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" --silent 2>/dev/null; then
-              echo "The beta.8 tag already exists; refusing to publish again."
+              echo "The beta.24 tag already exists; refusing to publish again."
               exit 1
             fi
             tag_args=(--target "$GITHUB_SHA")

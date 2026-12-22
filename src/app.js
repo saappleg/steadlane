@@ -979,6 +979,12 @@ function renderSuggestions(kind, suggestions) {
     list.append(option);
   });
 
+  if (suggestions[0]?.placeId?.startsWith("gp_")) {
+    const credit = document.createElement("li");
+    credit.setAttribute("role", "presentation");
+    credit.textContent = "Google Maps";
+    list.append(credit);
+  }
   list.hidden = suggestions.length === 0;
   input.setAttribute("aria-expanded", String(suggestions.length > 0));
   input.removeAttribute("aria-activedescendant");
@@ -5012,6 +5018,21 @@ function renderDriverBookings(bookings) {
     fragment.querySelector("[data-request-route]").textContent =
       `${Number(booking.distanceMiles).toFixed(1)} mi · ${Math.round(Number(booking.durationMinutes))} min`;
     const routeStatusValue = String(booking.status || "").toLowerCase();
+    if (["accepted", "assigned", "driver_en_route", "arrived", "in_progress"].includes(routeStatusValue)) {
+      const pickup = !["arrived", "in_progress"].includes(routeStatusValue);
+      const destination = pickup ? booking.pickupLabel : booking.destinationLabel;
+      if (destination) {
+        const link = document.createElement("a");
+        const params = new URLSearchParams({ api: "1", destination, travelmode: "driving", dir_action: "navigate" });
+        const stops = !pickup && Array.isArray(booking.stops) ? booking.stops.map(stop => stop.label).filter(Boolean) : [];
+        if (stops.length) params.set("waypoints", stops.join("|"));
+        link.href = "https://www.google.com/maps/dir/?" + params;
+        link.target = "_blank";
+        link.rel = "noopener noreferrer";
+        link.textContent = pickup ? "Navigate to pickup in Google Maps" : "Navigate trip in Google Maps";
+        request.append(link);
+      }
+    }
     const canEstimateRoute = ["pending", "driver_en_route"].includes(routeStatusValue);
     if (!canEstimateRoute) driverRouteEstimates.delete(booking.id);
     const roadDistance = fragment.querySelector("[data-driver-direct-distance]");
@@ -5035,7 +5056,7 @@ function renderDriverBookings(bookings) {
     estimateStatus.textContent = estimate?.error ||
       (estimate?.mapError ? "Road distance and ETA are ready, but the map could not load." :
         driverRouteEstimateRequests.has(booking.id) ? "Finding road distance and ETA…" :
-          estimate?.route ? "Origin sent once through Steadlane to Geoapify. It is not stored as ride tracking." : "");
+          estimate?.route ? "Origin sent once through Steadlane to the routing provider. It is not stored as ride tracking." : "");
     const mapShell = fragment.querySelector("[data-driver-request-map-shell]");
     const mapElement = fragment.querySelector("[data-driver-offer-route-map]");
     mapShell.hidden = !estimate?.route;
@@ -5203,7 +5224,7 @@ function requestDriverDistanceFix() {
     const capturedAt = Date.now();
     driverDistanceFix = { latitude, longitude, capturedAt };
     const time = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" }).format(new Date(capturedAt));
-    status.textContent = "One-time fix captured at " + time + ". It stays in page memory for up to five minutes. Requesting an estimate sends the origin once through Steadlane to Geoapify; it is not stored as ride tracking.";
+    status.textContent = "One-time fix captured at " + time + ". It stays in page memory for up to five minutes. Requesting an estimate sends the origin once through Steadlane to the routing provider; it is not stored as ride tracking.";
     button.textContent = "Refresh one-time location";
     renderDriverBookings(currentDriverBookings);
     driverDistanceExpiryTimer = window.setTimeout(() => {
@@ -5259,7 +5280,7 @@ async function requestDriverRouteEstimate(button) {
   driverRouteEstimateRequests.add(bookingId);
   driverRouteEstimates.set(bookingId, null);
   status.hidden = false;
-  status.textContent = "Sending one-time origin to Steadlane and Geoapify for a road route…";
+  status.textContent = "Sending one-time origin to Steadlane and the routing provider for a road route…";
   renderDriverBookings(currentDriverBookings);
   try {
     const result = await bookingApi.getDriverRouteEstimate({

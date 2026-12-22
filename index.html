@@ -29,7 +29,7 @@
     <link rel="icon" type="image/svg+xml" href="./assets/steadlane-icon.svg">
     <link rel="apple-touch-icon" href="./assets/steadlane-icon.svg">
     <link rel="stylesheet" href="./src/styles.css?v=18">
-    <script type="module" src="./src/app.js?v=23"></script>
+    <script type="module" src="./src/app.js?v=24"></script>
   </head>
   <body>
     <a class="skip-link" href="#main-content">Skip to main content</a>
@@ -531,9 +531,7 @@
                       <p id="map-error" class="map-state map-state--error" role="status" hidden>Map unavailable. Route details are still shown below.</p>
                     </div>
                     <p id="map-attribution" class="map-attribution">
-                      Routing by <a href="https://www.geoapify.com/" target="_blank" rel="noreferrer">Geoapify</a>
-                      · Map data © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">OpenStreetMap contributors</a>
-                      · Tiles © <a href="https://openmaptiles.org/" target="_blank" rel="noreferrer">OpenMapTiles</a>
+                      Driving estimates may change with traffic.
                     </p>
                   </div>
                   <dl class="route-summary" aria-label="Route details">
@@ -1126,7 +1124,7 @@
                 <h2 id="driver-direct-distance-heading">Distance to pickup</h2>
               </div>
             </div>
-            <p>For a route estimate, the browser asks before reading one current location. When this feature is enabled, that point is sent through Steadlane to Geoapify for an eligible pickup’s road distance and ETA. It is not saved as ride tracking. The web app does not keep monitoring your location in the background.</p>
+            <p>For a route estimate, the browser asks before reading one current location. When this feature is enabled, that point is sent through Steadlane to the routing provider for an eligible pickup’s road distance and ETA. It is not saved as ride tracking. The web app does not keep monitoring your location in the background.</p>
             <p class="input-hint">The Android reservation monitor is separate and opt-in. When available, it requires location and notification permission and shows an ongoing notification with a Stop action. This web app never runs that monitor.</p>
             <button id="driver-distance-button" class="button button--quiet" type="button" disabled>Allow one-time location for route estimates</button>
             <p id="driver-distance-status" class="form-status" role="status" aria-live="polite">Pickup route estimates are not available in this preview.</p>
