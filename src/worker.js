@@ -2777,6 +2777,12 @@ async function drivingRoute(env, places, departureTime) {
     delete body.departureTime;
     result = await compute();
   }
+  // Some projects allow standard driving routes but lack traffic-aware access.
+  if (result.status === 403 && !result.payload?.error?.details?.some?.(d => d?.reason)) {
+    delete body.departureTime;
+    delete body.routingPreference;
+    result = await compute();
+  }
   if (result.status !== 200 || !result.payload) {
     const reason = result.payload?.error?.details?.find?.(item => item?.reason)?.reason;
     const messages = new Map([
@@ -2786,9 +2792,20 @@ async function drivingRoute(env, places, departureTime) {
       ["API_KEY_HTTP_REFERRER_BLOCKED", "Google Routes requires a server key."],
       ["API_KEY_IP_ADDRESS_BLOCKED", "Google Routes denied the routing server."],
     ]);
-    const message = messages.get(reason) || ({
+    const detail = String(result.payload?.error?.message || "");
+    const explanation = [
+      [/billing|payment/i, "Google Routes requires an active billing account."],
+      [/not enabled|disabled|not been used/i, "Google Routes is disabled for this project."],
+      [/referer|referrer/i, "Google Routes rejected the key’s website restriction."],
+      [/ip address/i, "Google Routes denied the routing server."],
+      [/blocked|api key|not authorized/i, "Google Routes rejected the key’s API permissions."],
+      [/quota/i, "Google Routes is at its usage limit."],
+      [/region|country/i, "Google Routes is unavailable in this region."],
+    ].find(([pattern]) => pattern.test(detail))?.[1];
+    const message = messages.get(reason) || explanation || ({
+
       400: "Google Routes rejected the trip parameters.",
-      403: "Google Routes denied access for this project.",
+      403: result.payload?.error ? "Google Routes denied access to driving directions." : "The routing service returned an access block before a Google API response.",
       429: "Google Routes is at its usage limit. Please try again later.",
     })[result.status] || "Google Routes is temporarily unavailable. Please try again.";
     fail(502, "maps_unavailable", message);

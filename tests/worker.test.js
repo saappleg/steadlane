@@ -5388,3 +5388,37 @@ test("Google map proxy bounds requests, hides credentials and disables caching",
   assert.match(result.headers.get("cache-control"), /no-store/);
   assert.equal(await result.text(), "image");
 });
+
+test("route quotes recover from a traffic-only denial without resending on a key restriction", async t => {
+  const env = googleEnv();
+  let blocked = false;
+  const requests = [];
+  installFetchMock(t, async (input, init) => {
+    const url = new URL(input);
+    if (url.hostname === "places.googleapis.com") {
+      const latitude = url.pathname.endsWith("pickup123") ? 39.1 : 39.2;
+      return jsonResponse({ formattedAddress: "Main " + latitude, location: { latitude, longitude: -84.5 },
+        addressComponents: [{ types: ["country"], shortText: "US" }, { types: ["administrative_area_level_1"], shortText: "OH" }] });
+    }
+    const body = JSON.parse(init.body);
+    requests.push(body);
+    if (blocked || body.routingPreference) return new Response(JSON.stringify({ error: {
+      message: "private upstream diagnostic", details: blocked ? [{reason:"API_KEY_SERVICE_BLOCKED"}] : []
+    }}), {status:403});
+    return jsonResponse({routes:[{distanceMeters:12000,duration:"900s",polyline:{geoJsonLinestring:{
+      type:"LineString",coordinates:[[-84.5,39.1],[-84.5,39.2]]
+    }}}]});
+  });
+  const quote = () => worker.fetch(apiRequest("/api/route-quote", {method:"POST",body:{
+    pickup:{placeId:"gp_pickup123"},destination:{placeId:"gp_finish123"},
+    pickupAt:new Date(Date.now()+3600000).toISOString(),passengerCount:1,
+  }}),env);
+  assert.equal((await quote()).status,200);
+  assert.equal(requests.length,2);
+  assert.equal(requests[1].departureTime,undefined);
+  assert.deepEqual(requests[1].destination,requests[0].destination);
+  blocked=true;
+  const response=await quote();
+  assert.equal(requests.length,3);
+  assert.equal((await response.json()).error.message,"The Steadlane key does not allow Google Routes.");
+});
