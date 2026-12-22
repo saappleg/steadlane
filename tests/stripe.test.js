@@ -4,7 +4,6 @@ import {
   createStripeConnectAccount,
   createStripeConnectOnboardingLink,
   createStripeRidePaymentIntent,
-  adjustableDeadline, settleAuthorization,
   createStripeTipPaymentIntent,
   createStripeTipTransfer,
   retrieveStripeRidePaymentIntent,
@@ -182,45 +181,3 @@ test("solo card authorization requires explicit mode, matching key and matching 
   await assert.rejects(createStripeRidePaymentIntent(env, input));
   assert.equal(calls, 2);
 });
-
-for (const scenario of ["increase", "decline", "timeout", "partial", "free", "unchanged"]) {
-  test("adjustable hold settlement and replay " + scenario, async t => {
-    const env = { STRIPE_SECRET_KEY: SECRET_KEY };
-    const target = ({ partial: 1000, free: 0, unchanged: 2000 })[scenario] ?? 2300;
-    const plan = { booking: BOOKING_ID, attempt: PAYMENT_ATTEMPT_ID, intent: "pi_hold", base: 2000, target, completed: target >= 2000 };
-    const pi = { id: plan.intent, amount: 2000, amount_capturable: 2000, currency: "usd", livemode: false,
-      client_secret: "pi_hold_secret_card", capture_method: "manual", status: "requires_capture",
-      metadata: { steadlane_adjustable: "v1", steadlane_booking_id: BOOKING_ID, steadlane_payment_attempt_id: PAYMENT_ATTEMPT_ID },
-      latest_charge: { payment_method_details: { card: { capture_before: 2000000000, incremental_authorization: { status: "available" } } } } };
-    const writes = [];
-    installStripeFetch(t, async (url, init) => {
-      const form = new URLSearchParams(init.body);
-      if (url.pathname.endsWith("/payment_intents")) {
-        assert.equal(form.get("payment_method_options[card][request_incremental_authorization]"), "if_available");
-        assert.equal(form.get("amount"), "2000");
-      } else if (init.method === "POST") {
-        const action = url.pathname.split("/").pop();
-        writes.push(action);
-        assert.ok(init.headers.get("idempotency-key").includes(plan.attempt));
-        if (action === "increment_authorization") {
-          assert.equal(form.get("amount"), "2300");
-          if (scenario === "decline") return stripeResponse({ error: { code: "card_declined" } }, 402);
-          pi.amount = pi.amount_capturable = 2300;
-          if (scenario === "timeout") throw Error("lost response");
-        } else if (action === "cancel") pi.status = "canceled";
-        else {
-          pi.status = "succeeded";
-          pi.amount_received = Number(form.get("amount_to_capture"));
-        }
-      }
-      return stripeResponse(pi);
-    });
-    await createStripeRidePaymentIntent(env, { paymentAttemptId: plan.attempt, bookingId: plan.booking, amountCents: 2000, adjustable: true });
-    assert.ok(await adjustableDeadline(env, plan.intent, plan.booking, plan.attempt, 2000));
-    if (scenario === "timeout") await assert.rejects(settleAuthorization(env, plan));
-    await settleAuthorization(env, plan);
-    await settleAuthorization(env, plan);
-    assert.deepEqual(writes, target > 2000 ? ["increment_authorization","capture"] : [target ? "capture" : "cancel"]);
-    assert.equal(pi.amount_received ?? 0, scenario === "decline" ? 2000 : target);
-  });
-}

@@ -2,6 +2,8 @@ name: Deploy to Cloudflare
 
 on:
   workflow_dispatch:
+  push:
+    branches: [main]
 
 permissions:
   contents: read
@@ -12,7 +14,7 @@ concurrency:
 
 jobs:
   deploy:
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || github.event.before == 'ef7c34edaa59ee19851f94fadea3b71c1a78ce40')
     runs-on: ubuntu-latest
     steps:
       - name: Check out source

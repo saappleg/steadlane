@@ -5259,9 +5259,9 @@ test("PWA service worker and app include opt-in driver-status notifications", as
   const sw = await readFile(new URL("../service-worker.js", import.meta.url), "utf8");
   const html = await readFile(new URL("../index.html", import.meta.url), "utf8");
   const app = await readFile(new URL("../src/app.js", import.meta.url), "utf8");
-  assert.match(sw, /steadlane-shell-v28/);
-  assert.match(sw, /\/src\/app\.js\?v=28/);
-  assert.match(html, /src="\.\/src\/app\.js\?v=28"/);
+  assert.match(sw, /steadlane-shell-v29/);
+  assert.match(sw, /\/src\/app\.js\?v=29/);
+  assert.match(html, /src="\.\/src\/app\.js\?v=29"/);
   assert.match(sw, /addEventListener\("push"/);
   assert.match(sw, /addEventListener\("notificationclick"/);
   assert.match(sw, /target\.origin === self\.location\.origin/);
@@ -5495,7 +5495,7 @@ test("live meter gives five free minutes, excludes stops and freezes on completi
 test("separate extra time payment binds server amount, reuses Stripe intent and verifies settlement", async t => {
   const id="22222222-2222-4222-8222-222222222222";
   const env=makeBookingEnabledTestEnv();
-  let bound=null, created=0, recorded=0;
+  let bound=null, created=0, recorded=0, failed=0;
   const intent={id:"pi_extra123",client_secret:"pi_extra123_secret_1234567890123456",currency:"usd",
     amount:300,capture_method:"automatic",status:"requires_payment_method",livemode:false,metadata:{steadlane_extra_time:id}};
   installFetchMock(t,async(input,init)=>{
@@ -5505,6 +5505,12 @@ test("separate extra time payment binds server amount, reuses Stripe intent and 
       const b=JSON.parse(init.body);
       assert.equal(b.p_booking,id);
       assert.equal(new Headers(init.headers).get("apikey"),SUPABASE_SECRET_KEY);
+      if(b.p_action==="failed"){
+        assert.equal(b.p_amount,300);
+        assert.equal(b.p_intent,bound);
+        failed++;
+        return jsonResponse({recorded:true});
+      }
       if(b.p_action==="paid"){
         assert.equal(b.p_amount,300);
         assert.equal(b.p_intent,bound);
@@ -5532,6 +5538,12 @@ test("separate extra time payment binds server amount, reuses Stripe intent and 
   }
   assert.equal(created,1);
   const timestamp=Math.floor(Date.now()/1000);
+  const decline={id:"evt_fail123",livemode:false,type:"payment_intent.payment_failed",created:timestamp,
+    data:{object:{...intent,last_payment_error:{code:"card_declined"}}}};
+  const declineSig=createHmac("sha256",STRIPE_WEBHOOK_SECRET).update(timestamp+"."+JSON.stringify(decline)).digest("hex");
+  const declined=await worker.fetch(apiRequest("/api/stripe/webhook",{method:"POST",headers:{"stripe-signature":"t="+timestamp+",v1="+declineSig},body:decline}),env);
+  assert.equal(declined.status,200);
+  assert.equal(failed,1);
   const event={id:"evt_extra123",livemode:false,type:"payment_intent.succeeded",created:timestamp,
     data:{object:{...intent,amount_received:300,status:"succeeded"}}};
   const signature=createHmac("sha256",STRIPE_WEBHOOK_SECRET).update(timestamp+"."+JSON.stringify(event)).digest("hex");

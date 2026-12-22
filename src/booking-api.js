@@ -304,8 +304,8 @@ function normalizeBooking(row) {
     driverOnOtherRideAt: row.driver_on_other_ride_at ?? row.driverOnOtherRideAt ?? null,
     driverEnRouteAt: row.driver_en_route_at ?? row.driverEnRouteAt ?? null,
     arrivedAt: row.arrived_at ?? row.arrivedAt ?? null,
-    adjustableHold: row.incremental_hold === true,
     extraTime: row.extra_time_v1 === true,
+    extraFailed: row.extra_time_failed === true,
     serverOffset: row.serverTimeMs ? row.serverTimeMs - Date.now() : 0,
     waitStartedAt: row.wait_started_at || null,
     pauseSeconds: Number(row.travel_pause_seconds || 0),
@@ -924,9 +924,9 @@ export function createBookingApi(authClient, { weeklyBookingsEnabled = false, li
       return { profile };
     },
 
-    async createBookingPaymentIntent({ bookingId, adjustable = false }) {
+    async createBookingPaymentIntent({ bookingId }) {
       if (!isUuid(bookingId)) throw new TypeError("The ride request ID is invalid.");
-      const payload = await request(`/api/bookings/${encodeURIComponent(bookingId)}/payment-intent`, { method: "POST", body: adjustable ? { incrementalConsent: true } : {} });
+      const payload = await request(`/api/bookings/${encodeURIComponent(bookingId)}/payment-intent`, { method: "POST", body: {} });
       const payment = normalizePaymentIntent(payload, { live });
       if (!payment) throw new Error("The payment service returned an invalid test payment.");
       return { payment };

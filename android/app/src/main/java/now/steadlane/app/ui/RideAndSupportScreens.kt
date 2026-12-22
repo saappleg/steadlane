@@ -329,6 +329,9 @@ internal fun RideDetailScreen(
             }
             if (ride.extraTime && ride.status in setOf("in_progress", "completed")) {
                 TravelTimeMeter(ride)
+                if (!driverMode && ride.extraFailed && ride.extraPaidAt == null) {
+                    Text("Payment failed. Pay the extra time balance to request new rides.", color = MaterialTheme.colorScheme.error)
+                }
                 if (!driverMode && ride.isOwnRequest == true && ride.status == "completed" &&
                     ride.extraCents >= 50 && ride.extraPaidAt == null && ride.extraRefund == 0 && ride.paymentStatus == "paid") {
                     Button(
@@ -533,15 +536,13 @@ internal fun RideDetailScreen(
                 ride.status in setOf("pending", "requested") &&
                 ride.paymentStatus in setOf("authorization_pending", "authorization_failed", "authorization_expired")
             ) {
-                var adjustable by androidx.compose.runtime.remember(ride.id) { androidx.compose.runtime.mutableStateOf(false) }
-                if (ride.extraTime) AdjustableHoldChoice(adjustable) { adjustable = it }
                 Button(
                     onClick = {
                         paymentWorking = true
                         actionError = null
                         scope.launch {
                             try {
-                                paymentIntent = graph.api.createBookingPaymentIntent(ride.id, adjustable)
+                                paymentIntent = graph.api.createBookingPaymentIntent(ride.id)
                             } catch (cause: Exception) {
                                 actionError = cause.message ?: "Card authorization could not be prepared. Refresh the ride and try again."
                             } finally {
@@ -868,7 +869,7 @@ internal fun RideDetailScreen(
                         }
                     }
                 }
-                val isAcceptedPaid = (ride.paymentStatus == "paid" || (ride.adjustableHold && ride.paymentStatus == "authorized")) && ride.status in setOf("assigned", "driver_en_route", "arrived", "in_progress") && (ride.fareTotalCents ?: 0L) > 0L
+                val isAcceptedPaid = ride.paymentStatus == "paid" && ride.status in setOf("assigned", "driver_en_route", "arrived", "in_progress") && (ride.fareTotalCents ?: 0L) > 0L
                 val canCancelPending = isPassengerOwnRide && ride.status == "pending"
                 val canCancelAccepted = (isPassengerOwnRide || isAssignedDriver) && isAcceptedPaid
                 if (canCancelPending || canCancelAccepted) {
@@ -1108,7 +1109,7 @@ private fun DriverWaitTimerPanel(
             style = MaterialTheme.typography.headlineSmall,
         )
         Text(
-            "Tracks waiting time at a stop. Stop waits are excluded from travel time. recorded wait adjustments are tracked on this ride and are not silently charged off-session.",
+            "Tracks waiting time at a stop. Upfront card capture covers the quoted fare only; recorded wait adjustments are tracked on this ride and are not silently charged off-session.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -1182,7 +1183,7 @@ private fun PassengerWaitSummaryPanel(ride: Booking) {
         )
         Text(
             if (!ride.waitStartedAt.isNullOrBlank()) "Your driver’s stop wait timer is currently running."
-            else "Recorded stop wait time for this ride. Stop waits are excluded from travel time.",
+            else "Recorded stop wait time for this ride. Upfront card capture covers the quoted fare only.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -2545,7 +2546,7 @@ private fun TravelTimeMeter(ride: Booking) {
     fun money(value: Long) = formatMoneyCents(value, ride.currency)
     SolidPanel {
         Text(if (ride.paymentStatus == "paid") "Charged so far " + money(original + paid)
-            else if (ride.adjustableHold && ride.paymentStatus == "authorized") "Card hold " + money(original) else "Quoted fare " + money(original), style = MaterialTheme.typography.titleLarge)
+            else "Quoted fare " + money(original), style = MaterialTheme.typography.titleLarge)
         Text(when {
             done -> "Extra travel " + formatWaitClock(extra) + " · " + money(cents.toLong())
             paused != null -> "Travel timer paused for stop"
@@ -2555,11 +2556,11 @@ private fun TravelTimeMeter(ride: Booking) {
         }, style = MaterialTheme.typography.titleMedium)
         Text(when {
             ride.extraRefund > 0 -> "Refunded " + money(ride.extraRefund.toLong())
-            ride.extraPaidAt != null -> "Extra time paid"
+            ride.extraPaidAt != null -> "Extra time paid separately"
             done && cents == 0 -> if (extra > 0) "Under $0.50 · waived" else "No extra travel charge"
             done -> "Extra balance " + money(cents.toLong()) + " · Fare with extra time " + money(original + cents)
             else -> "Estimated fare with extra time " + money(original + if (cents >= 50) cents else 0) +
-                ". Five minutes free, then $0.30/min. Settled at completion or requested separately. Under $0.50 is waived."
+                ". Five minutes free, then $0.30/min. Pay separately at completion. Under $0.50 is waived."
         }, style = MaterialTheme.typography.bodyMedium)
     }
 }

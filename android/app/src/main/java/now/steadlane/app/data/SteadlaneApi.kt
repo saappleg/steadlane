@@ -649,9 +649,9 @@ class SteadlaneApi internal constructor(
         }
     }
 
-    suspend fun createBookingPaymentIntent(bookingId: String, adjustable: Boolean = false): PaymentIntentDetails {
+    suspend fun createBookingPaymentIntent(bookingId: String): PaymentIntentDetails {
         requireUuid(bookingId)
-        val payload = request("/api/bookings/$bookingId/payment-intent", buildJsonObject { if (adjustable) put("incrementalConsent", true) })
+        val payload = request("/api/bookings/$bookingId/payment-intent", buildJsonObject { })
         return paymentIntent(requiredObject(payload, "payment"), expectedTip = false)
     }
 
@@ -1240,13 +1240,13 @@ class SteadlaneApi internal constructor(
             pickupRatePerMile = item.doubleOrNull("pickup_rate_per_mile", "pickupRatePerMile") ?: 0.25,
             pickupFeeCents = (item.intOrNull("pickup_fee_cents", "pickupFeeCents") ?: 0).coerceIn(0, 100_000),
             pickupFeeApprovedAt = item.stringOrNull("pickup_fee_approved_at", "pickupFeeApprovedAt"),
-            adjustableHold = item.boolean("incremental_hold"),
             extraTime = item.boolean("extra_time_v1"),
             rideStartedAt = item.stringOrNull("in_progress_at"),
             pauseSeconds = item.intOrNull("travel_pause_seconds") ?: 0,
             extraSeconds = item.intOrNull("extra_travel_seconds") ?: 0,
             extraCents = item.intOrNull("extra_time_cents") ?: 0,
             extraPaidAt = item.stringOrNull("extra_time_paid_at"),
+            extraFailed = item.boolean("extra_time_failed"),
             extraRefund = item.intOrNull("extra_time_refunded_cents") ?: 0,
             serverClockOffset = item.longOrNull("serverTimeMs")?.minus(System.currentTimeMillis()) ?: 0L,
         )
