@@ -2591,7 +2591,63 @@ function isInsideServiceArea(place) {
   );
 }
 
-async function getPlaceDetails(placeId, apiKey) {
+function googleMapsApiKey(env) {
+  const key = typeof env?.GOOGLE_MAPS_API_KEY === "string" ? env.GOOGLE_MAPS_API_KEY.trim() : "";
+  return key.length >= 20 ? key : "";
+}
+
+async function getGooglePlaceDetails(prefixedPlaceId, apiKey) {
+  const googlePlaceId = prefixedPlaceId.slice(3);
+  if (!googlePlaceId || !/^[A-Za-z0-9_-]{8,300}$/.test(googlePlaceId)) {
+    fail(400, "invalid_place", "Choose an address returned by the address suggestions.");
+  }
+  const response = await fetch(`https://places.googleapis.com/v1/places/${encodeURIComponent(googlePlaceId)}`, {
+    method: "GET",
+    headers: {
+      "X-Goog-Api-Key": apiKey,
+      "X-Goog-FieldMask": "id,displayName,formattedAddress,location,addressComponents",
+    },
+  });
+  if (!response.ok) {
+    fail(502, "geocoding_unavailable", "The address lookup service is temporarily unavailable.");
+  }
+  const place = await response.json();
+  const latitude = Number(place?.location?.latitude);
+  const longitude = Number(place?.location?.longitude);
+  const displayName = typeof place?.displayName?.text === "string" ? place.displayName.text.trim() : "";
+  const formattedAddress = typeof place?.formattedAddress === "string" ? place.formattedAddress.trim() : "";
+  const label = displayName && formattedAddress && !formattedAddress.toLowerCase().startsWith(displayName.toLowerCase())
+    ? `${displayName}, ${formattedAddress}`
+    : formattedAddress || displayName;
+  const components = Array.isArray(place?.addressComponents) ? place.addressComponents : [];
+  const countryComponent = components.find((c) => Array.isArray(c?.types) && c.types.includes("country"));
+  const stateComponent = components.find((c) => Array.isArray(c?.types) && c.types.includes("administrative_area_level_1"));
+  const countryCode = typeof countryComponent?.shortText === "string" ? countryComponent.shortText.trim().toLowerCase() : "";
+  const stateCode = typeof stateComponent?.shortText === "string" ? stateComponent.shortText.trim().toUpperCase() : "";
+  if (!validCoordinate(latitude, longitude) || !label || label.length > MAX_LABEL_LENGTH) {
+    fail(400, "invalid_place", "Choose an address returned by the address suggestions.");
+  }
+  return {
+    label,
+    latitude,
+    longitude,
+    placeId: prefixedPlaceId,
+    requestedPlaceId: prefixedPlaceId,
+    countryCode,
+    stateCode,
+    sourceName: "google_places",
+    osmType: "",
+    osmId: null,
+    name: displayName.length <= MAX_LABEL_LENGTH ? displayName : "",
+  };
+}
+
+async function getPlaceDetails(placeId, apiKey, env = null) {
+  if (typeof placeId === "string" && placeId.startsWith("gp_")) {
+    const gKey = googleMapsApiKey(env);
+    if (!gKey) fail(503, "geocoding_unavailable", "Google Places search is not configured.");
+    return getGooglePlaceDetails(placeId, gKey);
+  }
   const url = new URL("https://api.geoapify.com/v2/place-details");
   url.searchParams.set("id", placeId);
   url.searchParams.set("apiKey", apiKey);
@@ -2645,7 +2701,7 @@ async function getPlaceDetails(placeId, apiKey) {
 }
 
 async function resolveRouteablePlace(place, apiKey) {
-  if (!place.name) return place;
+  if (!place.name || place.sourceName === "google_places") return place;
   const result = await fetchGeoapifyJson(
     createGeoapifyAddressUrl("search", place.name, apiKey, { type: "amenity", nameSearch: true }),
   );
@@ -2771,7 +2827,7 @@ async function createRouteQuote(request, env) {
   const rates = pricingSchedule.rates;
   const apiKey = requireGeoapifyKey(env);
   const resolvedPlaces = await Promise.all(
-    selectedPlaceIds.map((placeId) => getPlaceDetails(placeId, apiKey)),
+    selectedPlaceIds.map((placeId) => getPlaceDetails(placeId, apiKey, env)),
   );
   if (new Set(resolvedPlaces.map((place) => place.placeId)).size !== resolvedPlaces.length) {
     fail(400, "duplicate_address", "Choose a different pickup, stop, and destination for each route point.");
@@ -2982,6 +3038,57 @@ async function createRouteQuote(request, env) {
   };
 }
 
+async function searchGooglePlacesAutocomplete(query, apiKey) {
+  const response = await fetch("https://places.googleapis.com/v1/places:autocomplete", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "X-Goog-Api-Key": apiKey,
+    },
+    body: JSON.stringify({
+      input: query,
+      languageCode: "en",
+      includedRegionCodes: ["us"],
+      locationRestriction: {
+        rectangle: {
+          low: {
+            latitude: ADDRESS_SEARCH_AREA.southLatitude,
+            longitude: ADDRESS_SEARCH_AREA.westLongitude,
+          },
+          high: {
+            latitude: ADDRESS_SEARCH_AREA.northLatitude,
+            longitude: ADDRESS_SEARCH_AREA.eastLongitude,
+          },
+        },
+      },
+    }),
+  });
+  if (!response.ok) return [];
+  const data = await response.json();
+  const raw = Array.isArray(data?.suggestions) ? data.suggestions : [];
+  const out = [];
+  const seen = new Set();
+  for (const item of raw) {
+    const prediction = item?.placePrediction;
+    const rawId = prediction?.placeId;
+    if (typeof rawId !== "string" || !/^[A-Za-z0-9_-]{8,300}$/.test(rawId)) continue;
+    const placeId = `gp_${rawId}`;
+    if (seen.has(placeId)) continue;
+    const mainText = typeof prediction?.structuredFormat?.mainText?.text === "string"
+      ? prediction.structuredFormat.mainText.text.trim()
+      : "";
+    const secondaryText = typeof prediction?.structuredFormat?.secondaryText?.text === "string"
+      ? prediction.structuredFormat.secondaryText.text.trim()
+      : "";
+    const fullText = typeof prediction?.text?.text === "string" ? prediction.text.text.trim() : "";
+    const label = fullText || [mainText, secondaryText].filter(Boolean).join(", ");
+    if (!label || label.length > MAX_LABEL_LENGTH) continue;
+    seen.add(placeId);
+    out.push({ placeId, label });
+  }
+  return out;
+}
+
 async function searchAddresses(request, env) {
   const requestUrl = new URL(request.url);
   const query = requestUrl.searchParams.get("q")?.trim() || "";
@@ -2991,6 +3098,13 @@ async function searchAddresses(request, env) {
   }
   if (mode !== "autocomplete" && mode !== "full") {
     fail(400, "invalid_query", "Choose a supported location search mode.");
+  }
+  const gKey = googleMapsApiKey(env);
+  if (gKey) {
+    const googleMatches = await searchGooglePlacesAutocomplete(query, gKey).catch(() => []);
+    if (googleMatches.length > 0) {
+      return { suggestions: googleMatches };
+    }
   }
   const apiKey = requireGeoapifyKey(env);
   const endpoint = mode === "full" ? "search" : "autocomplete";
