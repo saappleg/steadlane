@@ -13,6 +13,7 @@ src/worker.js
 !src/booking-api.js
 !src/map.js
 !src/pricing.js
+!src/travel-time.js
 !src/styles.css
 !assets/
 assets/*
