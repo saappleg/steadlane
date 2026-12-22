@@ -47,12 +47,13 @@ function optionalTaxSettings(env) {
   return { taxCode, taxBehavior };
 }
 
-async function stripeRequest(env, path, { method = "GET", body, idempotencyKey } = {}) {
+async function stripeRequest(env, path, { method = "GET", body, idempotencyKey, expandCharge = false } = {}) {
   const secretKey = requireStripeSecret(env);
-  if (liveRides(env) && !/^\/v1\/(payment_intents(?:\/pi_[A-Za-z0-9]+(?:\/(capture|cancel))?)?|refunds)$/.test(path)) {
+  if (liveRides(env) && !/^\/v1\/(payment_intents(?:\/pi_[A-Za-z0-9]+(?:\/(capture|cancel|increment_authorization))?)?|refunds)$/.test(path)) {
     throw new Error("Only ride payments are enabled for solo service.");
   }
   const url = new URL(path, STRIPE_API_ORIGIN);
+  if (expandCharge) url.searchParams.set("expand[]", "latest_charge");
   const headers = new Headers({
     authorization: `Bearer ${secretKey}`,
     accept: "application/json",
@@ -92,6 +93,8 @@ async function stripeRequest(env, path, { method = "GET", body, idempotencyKey }
       rawMsg,
     ].filter(Boolean);
     const error = new Error("Stripe could not complete the payment request.");
+    error.stripeCode = err?.code;
+    error.optionRejected = response.status === 400 && err?.type === "invalid_request_error" && String(err?.param).includes("request_incremental_authorization");
     error.stripeDetail = parts.join(" ");
     throw error;
   }
@@ -128,7 +131,7 @@ function validateStripeTestPublishableKey(value) {
 }
 
 /** Create a card-only manual authorization for an in-app ride payment sheet. */
-export async function createStripeRidePaymentIntent(env, { paymentAttemptId, bookingId, amountCents, receiptEmail = null }) {
+export async function createStripeRidePaymentIntent(env, { paymentAttemptId, bookingId, amountCents, receiptEmail = null, adjustable = false }) {
   if (!uuid(paymentAttemptId) || !uuid(bookingId) || !Number.isSafeInteger(amountCents) || amountCents < 1 || amountCents > 500_000) {
     throw new Error("Ride payment details are invalid.");
   }
@@ -143,15 +146,30 @@ export async function createStripeRidePaymentIntent(env, { paymentAttemptId, boo
     "metadata[payment_attempt_id]": paymentAttemptId,
     "metadata[booking_id]": bookingId,
   });
+  if (adjustable) {
+    body.delete("automatic_payment_methods[enabled]");
+    body.delete("automatic_payment_methods[allow_redirects]");
+    body.set("payment_method_types[]", "card");
+    body.set("payment_method_options[card][request_incremental_authorization]", "if_available");
+    body.set("metadata[steadlane_adjustable]", "v1");
+  }
   const safeEmail = typeof receiptEmail === "string" ? receiptEmail.trim() : "";
   if (safeEmail && safeEmail.length <= 254 && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(safeEmail)) {
     body.set("receipt_email", safeEmail);
   }
-  const paymentIntent = validatePaymentIntent(await stripeRequest(env, "/v1/payment_intents", {
-    method: "POST",
-    body,
-    idempotencyKey: `steadlane-ride-${paymentAttemptId}`,
-  }), { amountCents, live: liveRides(env), captureMethod: "manual" });
+  const create = suffix => stripeRequest(env, "/v1/payment_intents", {
+    method: "POST", body, idempotencyKey: `steadlane-ride-${paymentAttemptId}${suffix}`,
+  });
+  let result;
+  try {
+    result = await create("");
+  } catch (error) {
+    if (!adjustable || !error.optionRejected) throw error;
+    body.delete("payment_method_options[card][request_incremental_authorization]");
+    body.delete("metadata[steadlane_adjustable]");
+    result = await create("-standard");
+  }
+  const paymentIntent = validatePaymentIntent(result, { amountCents, live: liveRides(env), captureMethod: "manual" });
   return {
     paymentIntentId: paymentIntent.id,
     clientSecret: paymentIntent.client_secret,
@@ -176,6 +194,7 @@ export async function retrieveStripeRidePaymentIntent(env, paymentIntentId, amou
   }
   return {
     paymentIntentId: validated.id,
+    ...(validated.metadata?.steadlane_adjustable === "v1" ? { adjustable: true } : {}),
     clientSecret: validated.client_secret,
     amountCents,
     currency: "usd",
@@ -489,12 +508,12 @@ function validateManualPaymentIntent(paymentIntent, expectedId, amountCents, liv
 }
 
 /** Retrieve and validate the manual authorization before capture or release. */
-export async function retrieveStripePaymentIntent(env, paymentIntentId) {
+export async function retrieveStripePaymentIntent(env, paymentIntentId, expandCharge = false) {
   if (typeof paymentIntentId !== "string" || !/^pi_[A-Za-z0-9]+$/.test(paymentIntentId)) {
     throw new Error("Payment intent ID is invalid.");
   }
   return validateManualPaymentIntent(
-    await stripeRequest(env, `/v1/payment_intents/${encodeURIComponent(paymentIntentId)}`),
+    await stripeRequest(env, `/v1/payment_intents/${encodeURIComponent(paymentIntentId)}`, { expandCharge }),
     paymentIntentId, null, liveRides(env),
   );
 }
@@ -678,4 +697,54 @@ export async function extraTimeIntent(env, bookingId, amountCents, existingId) {
   });
   if (intent.metadata?.steadlane_extra_time !== bookingId) throw new Error("Incorrect ride.");
   return intent;
+}
+
+export async function adjustableDeadline(env, id, booking, attempt, amount) {
+  const pi = await retrieveStripePaymentIntent(env, id, true);
+  const card = pi.latest_charge?.payment_method_details?.card;
+  if (pi.metadata?.steadlane_adjustable !== "v1" || pi.metadata.steadlane_booking_id !== booking ||
+      pi.metadata.steadlane_payment_attempt_id !== attempt || pi.status !== "requires_capture" ||
+      pi.amount !== amount || pi.amount_capturable !== amount ||
+      card?.incremental_authorization?.status !== "available" || !Number.isSafeInteger(card.capture_before)) return null;
+  return new Date(card.capture_before * 1000).toISOString();
+}
+
+// The settled amount comes exclusively from the locked terminal booking.
+// A timeout is ambiguous. Re-read Stripe on retry before making another write.
+export async function settleAuthorization(env, { booking, attempt, intent, base, target, completed }) {
+  if (!uuid(booking) || !uuid(attempt) || !Number.isSafeInteger(base) || base < 1 || base > 500000 ||
+      !Number.isSafeInteger(target) || target < 0 || (completed ? target < base : target > base)) {
+    throw new Error("Invalid settlement amounts");
+  }
+  const verify = pi => {
+    validateManualPaymentIntent(pi, intent, null, liveRides(env));
+    if (pi.metadata?.steadlane_adjustable !== "v1" || pi.metadata.steadlane_booking_id !== booking ||
+        pi.metadata.steadlane_payment_attempt_id !== attempt || ![base, target].includes(pi.amount)) {
+      throw new Error("Authorization mismatch");
+    }
+    return pi;
+  };
+  let pi = verify(await retrieveStripePaymentIntent(env, intent));
+  const send = async (action, params) => verify(await stripeRequest(env, "/v1/payment_intents/" + intent + "/" + action, {
+    method: "POST", body: new URLSearchParams(params), idempotencyKey: "steadlane-final-" + action + "-" + attempt,
+  }));
+  if (pi.status === "requires_capture") {
+    if (pi.amount_capturable !== pi.amount) throw new Error("Unexpected partial authorization");
+    if (!target) pi = await send("cancel", {});
+    else {
+      if (target > base && target <= 500000 && pi.amount === base) {
+        try {
+          pi = await send("increment_authorization", { amount: String(target) });
+          if (pi.status !== "requires_capture" || pi.amount !== target || pi.amount_capturable !== target) {
+            throw new Error("Increase not confirmed");
+          }
+        } catch (error) {
+          if (error.stripeCode !== "card_declined") throw error;
+        }
+      }
+      pi = await send("capture", { amount_to_capture: String(Math.min(target, pi.amount)) });
+    }
+  }
+  if (!["succeeded", "canceled"].includes(pi.status)) throw new Error("Settlement pending");
+  return pi;
 }

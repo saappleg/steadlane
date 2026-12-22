@@ -5259,9 +5259,9 @@ test("PWA service worker and app include opt-in driver-status notifications", as
   const sw = await readFile(new URL("../service-worker.js", import.meta.url), "utf8");
   const html = await readFile(new URL("../index.html", import.meta.url), "utf8");
   const app = await readFile(new URL("../src/app.js", import.meta.url), "utf8");
-  assert.match(sw, /steadlane-shell-v27/);
-  assert.match(sw, /\/src\/app\.js\?v=27/);
-  assert.match(html, /src="\.\/src\/app\.js\?v=27"/);
+  assert.match(sw, /steadlane-shell-v28/);
+  assert.match(sw, /\/src\/app\.js\?v=28/);
+  assert.match(html, /src="\.\/src\/app\.js\?v=28"/);
   assert.match(sw, /addEventListener\("push"/);
   assert.match(sw, /addEventListener\("notificationclick"/);
   assert.match(sw, /target\.origin === self\.location\.origin/);

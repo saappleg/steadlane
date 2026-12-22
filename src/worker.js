@@ -1,7 +1,7 @@
 import { calculateFareBreakdown, DEFAULT_RATES } from "./pricing.js";
 import { validateWeeklySchedule } from "./scheduling.js";
 import {
-  extraTimeIntent,
+  extraTimeIntent, adjustableDeadline, settleAuthorization,
   cancelStripePaymentIntent,
   refundCancelledRide,
   captureStripePaymentIntent,
@@ -113,7 +113,7 @@ const BOOKING_COLUMNS = [
   "created_at",
   "route_geometry",
   "stops",
-  "extra_time_v1",
+  "extra_time_v1", "incremental_hold",
   "travel_pause_seconds",
   "extra_travel_seconds",
   "extra_time_cents",
@@ -771,7 +771,7 @@ async function supabaseRequest(env, path, { method = "GET", accessToken, secretK
   const config = currentConfig(env);
   if (!config) fail(503, "supabase_not_configured", "The booking service is not configured yet.");
   const serverOnlyPostPaths = new Set([
-    "/rest/v1/rpc/extra_time_payment",
+    "/rest/v1/rpc/extra_time_payment", "/rest/v1/rpc/ride_hold",
     "/rest/v1/rpc/solo_payment_ready",
     "/rest/v1/rpc/claim_ride_refund",
     "/rest/v1/rpc/note_ride_refund",
@@ -1872,7 +1872,31 @@ async function requireSoloReadiness(env) {
   if (ready !== true) fail(503, "solo_service_closed", "Ride requests are closed.");
 }
 
-async function createBookingPaymentIntent(env, user, bookingId) {
+async function holdRpc(env, action, booking = null, intent = null, amount = null, until = null) {
+  return supabaseRequest(env, "/rest/v1/rpc/ride_hold", {
+    method: "POST", secretKey: requireSupabaseSecretKey(env),
+    body: { p_action: action, p_booking: booking, p_intent: intent, p_amount: amount, p_until: until },
+  });
+}
+
+async function settleRide(env, booking) {
+  try {
+    const plan = await holdRpc(env, "prepare", booking);
+    if (!plan?.intent || plan.booking !== booking) return;
+    const pi = await settleAuthorization(env, plan);
+    await holdRpc(env, pi.status === "succeeded" ? "paid" : "released", booking, pi.id, pi.amount_received);
+  } catch {
+    // The terminal ride remains in the retry queue until Stripe confirms the result.
+    console.error("ride_hold_settlement_pending", booking);
+  }
+}
+
+async function settlePendingRides(env) {
+  const ids = await holdRpc(env, "list");
+  for (const id of ids) await settleRide(env, id);
+}
+
+async function createBookingPaymentIntent(env, user, bookingId, adjustable) {
   requireBookingRequestsEnabled(env);
   await requireSoloReadiness(env);
   requireStripeKey(env);
@@ -1890,6 +1914,7 @@ async function createBookingPaymentIntent(env, user, bookingId) {
     payment = prepared.payment_intent_id
       ? await retrieveStripeRidePaymentIntent(env, prepared.payment_intent_id, prepared.amount_cents)
       : await createStripeRidePaymentIntent(env, {
+        adjustable,
         paymentAttemptId: prepared.payment_attempt_id,
         bookingId,
         amountCents: prepared.amount_cents,
@@ -1906,6 +1931,7 @@ async function createBookingPaymentIntent(env, user, bookingId) {
     console.error("prepare_payment_intent_failed", cause?.message || String(cause), detail);
     fail(502, "stripe_unavailable", `Card authorization could not be prepared.${detail}`);
   }
+  if (payment.adjustable && !adjustable) fail(409, "authorization_consent", "This request was started with an adjustable hold. Confirm that choice or cancel this request.");
   if (!prepared.payment_intent_id) {
     try {
       const recorded = await supabaseRequest(env, "/rest/v1/rpc/record_booking_payment_intent", {
@@ -3746,6 +3772,7 @@ async function cancelBooking(request, env, user, bookingId) {
       body: { p_booking_id: bookingId, p_expected_status: body.expectedStatus, p_fee_cents: body.feeCents },
     });
     if (booking?.id !== bookingId || booking.status !== "cancelled") fail(502, "booking_invalid_response", "Refresh your rides to verify the cancellation.");
+    if (booking.incremental_hold) await settleRide(env, bookingId);
     try { await drainRideRefunds(env); } catch { /* The durable refund queue retries on schedule. */ }
     await sendBookingPush(env, bookingId, "cancelled", { byDriver: false });
     return { booking };
@@ -3798,6 +3825,7 @@ async function updateBookingLifecycle(request, env, user, bookingId) {
   if (!isPlainObject(result) || result.id !== bookingId || !BOOKING_STATUSES.has(result.status)) {
     fail(502, "booking_invalid_response", "The lifecycle service returned an invalid ride status.");
   }
+  if (result.incremental_hold && result.status === "completed") await settleRide(env, bookingId);
   await sendBookingPush(env, bookingId, result.status);
   return { booking: result };
 }
@@ -5103,6 +5131,21 @@ async function handleStripeWebhook(request, env) {
     fields.p_capture_method = typeof object.capture_method === "string" ? object.capture_method : null;
   }
 
+  if (object.metadata?.steadlane_adjustable === "v1" && event.type.startsWith("payment_intent.") &&
+      object.currency === "usd" && object.capture_method === "manual") {
+    const id = fields.p_booking_id;
+    let action = "check";
+    let until = null;
+    if (event.type === "payment_intent.amount_capturable_updated") {
+      until = await adjustableDeadline(env, object.id, id, fields.p_payment_attempt_id, object.amount);
+      action = "register";
+    } else if (event.type === "payment_intent.succeeded" && object.status === "succeeded") action = "paid";
+    else if (event.type === "payment_intent.canceled" && object.status === "canceled") action = "released";
+    if (await holdRpc(env, action, id, object.id, action === "paid" ? object.amount_received : object.amount, until)) {
+      return { received: true };
+    }
+  }
+
   const result = await supabaseRequest(env, "/rest/v1/rpc/process_stripe_webhook_event", {
     method: "POST",
     secretKey: requireSupabaseSecretKey(env),
@@ -5573,10 +5616,10 @@ async function handleApiRequest(request, env) {
       fail(400, "invalid_booking_id", "The ride request ID is invalid.");
     }
     const body = await readJson(request);
-    if (Object.keys(body).length !== 0) {
+    if (Object.keys(body).some(k => k !== "incrementalConsent" || body[k] !== true)) {
       fail(400, "invalid_payment_intent_request", "A ride payment intent does not accept client supplied fare details.");
     }
-    return jsonResponse(await createBookingPaymentIntent(env, user, bookingId), 201);
+    return jsonResponse(await createBookingPaymentIntent(env, user, bookingId, body.incrementalConsent === true), 201);
   }
 
   if (path === "/api/support" && request.method === "GET") {
@@ -5784,7 +5827,7 @@ async function handleApiRequest(request, env) {
 
 export default {
   async scheduled(_event, env, ctx) {
-    const job = Promise.all([drainPendingRideTipTransfers(env), drainRideRefunds(env), liveRides(env) && processPendingCardReleases(env)]);
+    const job = Promise.all([liveRides(env) && settlePendingRides(env), drainPendingRideTipTransfers(env), drainRideRefunds(env), liveRides(env) && processPendingCardReleases(env)]);
     if (ctx?.waitUntil) ctx.waitUntil(job);
     else await job;
   },

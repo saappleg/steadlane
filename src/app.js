@@ -1,6 +1,6 @@
 import { travelTime, elapsedLabel } from "./travel-time.js";
 import { createAuthClient } from "./auth.js";
-import { createBookingApi } from "./booking-api.js?v=17";
+import { createBookingApi } from "./booking-api.js?v=18";
 import { createRouteMap } from "./map.js";
 
 const $ = (selector) => document.querySelector(selector);
@@ -1688,7 +1688,7 @@ function updatePaymentMethodCopy() {
     text("#payment-method-note", "Authorize each ride separately in your ride history. Each hold is charged only after a driver accepts.");
     text("#request-ride-note", "Saving a schedule places no holds. Drivers only see rides you authorize.");
   } else {
-    text("#payment-method-note", "Card authorization uses Stripe’s secure in-app form. The card is held at request time and charged only after a driver accepts.");
+    text("#payment-method-note", "Card authorization uses Stripe’s secure in-app form. We hold the quote. Standard payment charges it on acceptance. Eligible adjustable holds settle at drop-off.");
     text("#request-ride-note", "Review the trip and confirm a card authorization in the next step. The driver sees the request after the hold is in place.");
   }
   return method;
@@ -1726,6 +1726,7 @@ function paymentStatusCopy(status, method = "card", bookingStatus = "") {
 }
 
 function canStartCheckout(booking) {
+  if (booking?.adjustableHold) return false;
   const paymentStatus = String(booking?.paymentStatus || "").toLowerCase();
   const bookingStatus = bookingStatusCopy(booking?.status);
   return stripePaymentsOpen() &&
@@ -1782,7 +1783,7 @@ function displayTravelTime(element, ride, passenger = true) {
   const render = () => {
     const t = travelTime(ride);
     heading.textContent = ride.paymentStatus === "paid"
-      ? "Charged so far " + money(original + t.paid) : "Quoted fare " + money(original);
+      ? "Charged so far " + money(original + t.paid) : (ride.adjustableHold && ride.paymentStatus === "authorized" ? "Card hold " : "Quoted fare ") + money(original);
     const timer = t.remaining > 300 ? "Estimated time left " + elapsedLabel(t.remaining - 300)
       : t.remaining > 0 ? "Free time left " + elapsedLabel(t.remaining)
       : "Extra time " + elapsedLabel(t.extra);
@@ -1790,15 +1791,15 @@ function displayTravelTime(element, ride, passenger = true) {
       : (t.paused ? "Paused for stop · " : "") + timer;
     if (t.done) {
       detail.textContent = ride.extraRefund ? "Extra payment refunded " + money(ride.extraRefund)
-        : ride.extraPaidAt ? "Extra time paid separately"
+        : ride.extraPaidAt ? "Extra time paid"
         : t.due ? "Balance due " + money(t.due) + " · Fare with extra time " + money(original + t.fee)
-        : t.fee ? "Extra time payment unavailable · check original payment"
+        : ride.adjustableHold && ride.paymentStatus === "authorized" ? "Finalizing fare " + money(original + t.fee) : t.fee ? "Extra time payment unavailable · check original payment"
         : t.accrued ? "Under $0.50 · waived" : "No extra travel charge";
     } else {
       detail.textContent = "Additional " + money(t.accrued) + " · " +
         (t.accrued > 0 && t.accrued < 50 ? "Waived if under $0.50 at finish" :
         "Estimated fare with extra time " + money(original + t.fee)) +
-        " · Five minutes free, then $0.30/min. Separate payment after the ride.";
+        " · Five minutes free, then $0.30/min. Settled at drop-off or requested separately.";
     }
   };
   render();
@@ -1971,7 +1972,7 @@ async function mountEmbeddedPayment({ payment, bookingId, purpose, button, feedb
   text("#payment-submit", stripeTestMode ? "Confirm test payment" : `Authorize ${amount}`);
   text("#stripe-mode-label", stripeTestMode ? "Stripe test payment" : "Stripe card authorization");
   text("#payment-heading", purpose === "tip" ? "Send an optional tip" : "Authorize your card");
-  text("#payment-amount", purpose === "tip" ? `${amount} · separate optional tip · test mode` : `${amount} · card hold${stripeTestMode ? " · test mode" : " · charged when accepted"}`);
+  text("#payment-amount", purpose === "tip" ? `${amount} · separate optional tip · test mode` : `${amount} · card hold${stripeTestMode ? " · test mode" : " · quote held now"}`);
   text("#payment-description", purpose === "tip"
     ? "This optional tip is separate from the ride fare. The full tip amount goes to your driver; the tip is processed only in Stripe test mode."
     : "Your card details go directly to Stripe. This creates a temporary authorization, not a charge. Steadlane does not receive your full card number.");
@@ -2146,7 +2147,10 @@ async function startCheckout({ bookingId, button, feedback }) {
   bookingStatusMessage.textContent = "Opening the secure Stripe card form…";
 
   try {
-    const result = await bookingApi.createBookingPaymentIntent({ bookingId });
+    const adjustable = booking.extraTime && !booking.recurringSeriesId && window.confirm(
+      "Allow Steadlane to save this card for this ride and adjust the hold at drop-off? Only the quote is held now. Extra travel after five free minutes costs $0.30/min. Stop waits are excluded. Balances under $0.50 are waived.\n\nOK allows one final charge on eligible cards. Pending holds may appear separately. If an increase fails, we request the balance separately.\n\nCancel chooses standard payment. Standard and ineligible cards are charged the quote on acceptance, with a separate request for extra time."
+    );
+    const result = await bookingApi.createBookingPaymentIntent({ bookingId, adjustable });
     const expectedAmountCents = Math.round(Number(booking.fareTotal) * 100);
     await mountEmbeddedPayment({
       payment: result?.payment,
@@ -2593,7 +2597,7 @@ async function requestRecurringRides() {
 }
 
 function cancellationTerms(booking, driver = false) {
-  if (booking?.paymentStatus !== "paid") return null;
+  if (booking?.paymentStatus !== "paid" && !(booking?.adjustableHold && booking.paymentStatus === "authorized")) return null;
   const status = booking.status === "accepted" ? "assigned" : booking.status;
   if (!["assigned", "driver_en_route", "arrived", "in_progress"].includes(status)) return null;
   if (!Number.isFinite(booking.fareTotal) || booking.fareTotal <= 0) return null;
@@ -2602,7 +2606,7 @@ function cancellationTerms(booking, driver = false) {
   const refundCents = cents - feeCents;
   const fee = formatCurrency(feeCents / 100, "USD");
   const refund = formatCurrency(refundCents / 100, "USD");
-  const message = driver ? `Cancel this ride and refund the passenger ${refund}?`
+  const message = booking.adjustableHold ? `Cancel for ${fee}? The remaining hold of ${refund} will be released.` : driver ? `Cancel this ride and refund the passenger ${refund}?`
     : feeCents === 0
       ? booking.driverOnOtherRideAt
         ? `Your driver is currently finishing another ride. Cancel for free? Your refund will be ${refund}.`
@@ -2627,7 +2631,7 @@ async function cancelAcceptedRide(booking, driver, button) {
       if (currentBooking?.id === booking.id) renderBookingStatus(result.booking);
       await loadHistory({ quiet: true });
     }
-    output.textContent = terms.refundCents > 0
+    output.textContent = booking.adjustableHold ? "Ride cancelled. Your bank may take time to release any unused hold." : terms.refundCents > 0
       ? "Ride cancelled. Refund requested. Your bank may take time to post it."
       : "Ride cancelled. Full fare charged because the driver had already arrived.";
   } catch (error) {
@@ -5078,7 +5082,7 @@ function driverPaymentCopy(booking) {
   const status = booking?.paymentStatus;
   if (status === "reconciliation_required") return "A Stripe payment needs review. Do not collect another payment; contact Steadlane.";
   if (method === "card") {
-    if (status === "authorized") return "Card hold confirmed. Accepting this ride starts the charge.";
+    if (status === "authorized") return "Card hold confirmed. Adjustable holds settle at drop-off.";
     if (status === "authorization_pending") return "Complete card authorization so the accepted ride can be charged.";
     if (["authorization_failed", "authorization_expired"].includes(status)) return "The accepted ride needs a fresh card authorization from the passenger.";
     if (status === "capture_pending") return "Card charge is processing after acceptance.";
@@ -7523,7 +7527,7 @@ window.setInterval(() => {
 
 window.setInterval(() => {
   if (document.hidden || !navigator.onLine || passengerView.hidden || !isCustomerMode()) return;
-  if ([...historyBookings.values(), currentBooking].some(b => b?.extraTime && ["accepted","assigned","driver_en_route","arrived","in_progress"].includes(b.status))) void loadHistory({ quiet: true });
+  if ([...historyBookings.values(), currentBooking].some(b => b?.extraTime && (["accepted","assigned","driver_en_route","arrived","in_progress"].includes(b.status) || (b.adjustableHold && b.status === "completed" && b.paymentStatus === "authorized")))) void loadHistory({ quiet: true });
 }, 10000);
 
 window.setInterval(() => {
