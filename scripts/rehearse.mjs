@@ -194,6 +194,34 @@ try {
     event,type,live,attempt,id,null,intent,2000,received,held,null,'usd',null,status,'manual',new Date());
   await assert.rejects(rpc('process_stripe_webhook_event','evt_mismatch','payment_intent.amount_capturable_updated',!live,
     attempt,id,null,intent,2000,0,2000,null,'usd',null,'requires_capture','manual',new Date()),/Stripe event is invalid/);
+  for (const outcome of ['paid','fallback','free','half']) {
+    await db.exec('begin');
+    await rpc('ride_hold','register',id,intent,2000,new Date(Date.now()+6*86400000));
+    await webhook('evt_adjustable','payment_intent.amount_capturable_updated',0,2000,'requires_capture');
+    await asUser(driver);
+    await rpc('respond_to_booking',id,'accept');
+    await db.exec('reset role;set role service_role');
+    assert.equal((await rpc('prepare_booking_capture',id)).should_capture,false);
+    await asUser(driver);
+    if (outcome!=='free') await rpc('update_booking_lifecycle',id,'driver_en_route');
+    if (['free','half'].includes(outcome)) {
+      await asUser(rider);
+      await rpc('cancel_accepted_ride',id,outcome==='free'?'assigned':'driver_en_route',outcome==='free'?0:1000);
+    } else {
+      for (const status of ['arrived','in_progress','completed']) await rpc('update_booking_lifecycle',id,status);
+      await db.exec(`reset role;update public.bookings set extra_time_cents=300 where id='${id}'`);
+    }
+    await db.exec('reset role;set role service_role');
+    const expected = outcome==='free'?0:outcome==='half'?1000:2300;
+    assert.equal((await rpc('ride_hold','prepare',id)).target,expected);
+    for(let n=0;n<2;n++) await rpc('ride_hold',expected?'paid':'released',id,intent,outcome==='fallback'?2000:expected);
+    assert.deepEqual(await rpc('ride_hold','list'),[]);
+    await db.exec('reset role');
+    const final=(await rows(`select * from bookings where id='${id}'`))[0];
+    assert.equal(final.payment_status,expected?'paid':'cancelled');
+    assert.equal(Boolean(final.extra_time_paid_at),outcome==='paid');
+    await db.exec('rollback');
+  }
   await webhook('evt_hold','payment_intent.amount_capturable_updated',0,2000,'requires_capture');
   await asUser(driver);
   await rpc('respond_to_booking',id,'accept');

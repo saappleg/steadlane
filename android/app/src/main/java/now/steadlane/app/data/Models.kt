@@ -105,6 +105,7 @@ data class Booking(
     val pickupRatePerMile: Double = 0.25,
     val pickupFeeCents: Int = 0,
     val pickupFeeApprovedAt: String? = null,
+    val adjustableHold: Boolean = false,
     val extraTime: Boolean = false,
     val rideStartedAt: String? = null,
     val pauseSeconds: Int = 0,
