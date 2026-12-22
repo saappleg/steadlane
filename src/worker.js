@@ -2826,11 +2826,44 @@ async function createRouteQuote(request, env) {
 
   const distanceMiles = distanceMeters / 1609.344;
   const durationMinutes = Math.ceil(durationSeconds / 60);
+  const airportGeofences = [
+    { lat: 39.0488, lon: -84.6678, radiusMiles: 2.5 }, // CVG
+    { lat: 39.9024, lon: -84.2194, radiusMiles: 2.0 }, // DAY
+    { lat: 38.1741, lon: -85.7365, radiusMiles: 2.5 }, // SDF
+    { lat: 39.7173, lon: -86.2944, radiusMiles: 2.5 }, // IND
+    { lat: 39.9980, lon: -82.8919, radiusMiles: 2.0 }, // CMH
+    { lat: 38.0365, lon: -84.6059, radiusMiles: 1.8 }, // LEX
+    { lat: 39.1033, lon: -84.4186, radiusMiles: 1.5 }, // LUK
+    { lat: 39.4279, lon: -83.7921, radiusMiles: 2.0 }, // ILN
+  ];
+  const airportLabelPattern = /\b(international airport|regional airport|municipal airport|air park|cvg|sdf|dayton intl|john glenn|blue grass airport)\b/i;
+  const airportTrip = [pickup, destination].some((point) => {
+    if (!point) return false;
+    if (typeof point.label === "string" && airportLabelPattern.test(point.label)) return true;
+    const lat = Number(point.latitude);
+    const lon = Number(point.longitude);
+    if (!Number.isFinite(lat) || !Number.isFinite(lon)) return false;
+    return airportGeofences.some((a) => {
+      const toRad = (deg) => (deg * Math.PI) / 180;
+      const dLat = toRad(lat - a.lat);
+      const dLon = toRad(lon - a.lon);
+      const h = Math.sin(dLat / 2) ** 2 + Math.cos(toRad(a.lat)) * Math.cos(toRad(lat)) * Math.sin(dLon / 2) ** 2;
+      const meters = 2 * 6_371_000 * Math.asin(Math.min(1, Math.sqrt(h)));
+      return meters <= a.radiusMiles * 1609.344;
+    });
+  });
+  const appliedRates = airportTrip
+    ? {
+        ...rates,
+        perMile: Math.max(Number(rates.perMile) || 0, 1.25),
+        perMinute: Math.max(Number(rates.perMinute) || 0, 0.15),
+      }
+    : rates;
   let fare;
   try {
     fare = calculateFareBreakdown(
       { distanceMiles, durationMinutes, stopCount: stops.length },
-      rates,
+      appliedRates,
     );
   } catch {
     fail(422, "fare_unavailable", "A fare estimate could not be calculated for this route.");
