@@ -1772,7 +1772,7 @@ function displayTravelTime(element, ride, passenger = true) {
   const state = travelTime(ride);
   element.hidden = !state;
   element.replaceChildren();
-  if (!state) return;
+  if (!state) { element.updateClock = null; return; }
   element.setAttribute("aria-live", "off");
   const heading = document.createElement("strong");
   const line = document.createElement("p");
@@ -1905,6 +1905,10 @@ function clearEmbeddedPayment({ force = false } = {}) {
       payment.feedback.textContent = "The card form closed. Check tip status before trying again.";
     }
   }
+  if (payment?.button && payment.purpose === "travel" && !payment.confirmed) {
+    payment.button.disabled = false;
+    payment.feedback.textContent = "Payment form closed. You can review the extra balance here.";
+  }
   if (payment?.button && payment.purpose === "tip") {
     payment.button.disabled = !navigator.onLine;
   }
@@ -2024,6 +2028,7 @@ async function submitEmbeddedPayment(event) {
   if (!payment || payment.submitting || !navigator.onLine) return;
   if (
     !stripePaymentsOpen() ||
+    (payment.purpose === "travel" && !isCustomerMode()) ||
     (payment.purpose === "ride" && (!bookingRequestsEnabled || !isCustomerMode())) ||
     (payment.purpose === "tip" && (!driverTipsEnabled || !isCustomerMode()))
   ) {
@@ -2096,6 +2101,13 @@ async function submitEmbeddedPayment(event) {
     hidden("#payment-status", false);
     text("#payment-status", confirmationCopy);
     await loadHistory({ quiet: true });
+    if (payment.purpose === "travel") {
+      // Allow the signed webhook to arrive after Stripe's browser callback.
+      for (const delay of [2000, 5000, 12000]) window.setTimeout(() => {
+        const ride = historyBookings.get(payment.bookingId);
+        if (ride && !ride.extraPaidAt && isCustomerMode()) void loadHistory({ quiet: true });
+      }, delay);
+    }
     if (payment.purpose === "tip") await refreshRideTip(payment.bookingId, { quiet: true });
     if (activeStripePayment === payment && $("#payment-dialog").open) $("#payment-dialog").close();
   } catch (error) {
@@ -4340,6 +4352,7 @@ async function copyRideReceipt(booking, statusEl) {
     `Original fare: ${formatCurrency(booking.fareTotal, booking.currency)}`,
     ...(booking.extraTime && booking.status === "completed" ? [
       `Extra travel after grace: ${elapsedLabel(booking.extraSeconds)} at $0.30/min · ${formatCurrency(booking.extraCents / 100, booking.currency)}`,
+      `Fare with extra time: ${formatCurrency(booking.fareTotal + booking.extraCents / 100, booking.currency)}`,
       `Extra payment: ${booking.extraRefund ? "Refunded " + formatCurrency(booking.extraRefund / 100, booking.currency) : booking.extraPaidAt ? "Paid" : booking.extraCents ? "Outstanding" : "None"}`,
     ] : []),
     `Payment: ${historyPaymentCopy(booking)}`,
