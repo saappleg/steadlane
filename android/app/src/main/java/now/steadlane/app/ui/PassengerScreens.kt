@@ -329,7 +329,7 @@ private fun EstimateResult(
     val backdropBlurEnabled = rememberBackdropBlurEnabled()
     val fareLabel = moneyFromDollars(quote.fare.total ?: quote.fare.knownSubtotal, quote.fare.currency)
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Text("Five extra minutes are free. Additional travel is $0.30/min, one cent per two seconds. Stop waits are excluded. Payment is finalized after the ride. Balances under $0.50 are waived.", style = MaterialTheme.typography.bodyMedium)
+        Text("Five extra minutes are free. Additional travel is $0.30/min, one cent per two seconds. Stop waits are excluded. Pay separately after the ride. A failed extra payment pauses new bookings until paid. Balances under $0.50 are waived.", style = MaterialTheme.typography.bodyMedium)
         RouteMapPanel(
             graph = graph,
             geometry = quote.geometry,
@@ -673,10 +673,8 @@ private fun CustomerDispatchRequestSection(
         } else {
             Divider(color = MaterialTheme.colorScheme.outlineVariant)
             Text("Pay in Steadlane", style = MaterialTheme.typography.titleLarge)
-            var adjustable by androidx.compose.runtime.remember(quote.id) { androidx.compose.runtime.mutableStateOf(false) }
-            AdjustableHoldChoice(adjustable) { adjustable = it }
             Text(
-                "Your card is authorized before your driver receives the request. Standard payment charges the quote on acceptance and requests extra time separately.",
+                "Your card is authorized before your driver receives the request. You are charged when your driver accepts.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -706,7 +704,7 @@ private fun CustomerDispatchRequestSection(
                             idempotencyKey = UUID.randomUUID().toString()
                             paymentBookingId = booking.id
                             try {
-                                paymentIntent = graph.api.createBookingPaymentIntent(booking.id, adjustable)
+                                paymentIntent = graph.api.createBookingPaymentIntent(booking.id)
                                 requestError = null
                             } catch (cause: Exception) {
                                 requestError = "Your ride request was created, but card authorization could not be started. Open its details and retry there; do not send another request."
@@ -966,13 +964,5 @@ private fun BookingRow(booking: Booking, onOpen: () -> Unit, onBookAgain: (() ->
                 TextButton(onClick = onBookAgain, modifier = Modifier.height(48.dp)) { Text("Book again") }
             }
         }
-    }
-}
-
-@androidx.compose.runtime.Composable
-internal fun AdjustableHoldChoice(checked: Boolean, change: (Boolean) -> Unit) {
-    androidx.compose.foundation.layout.Row {
-        androidx.compose.material3.Checkbox(checked = checked, onCheckedChange = change)
-        Text("Allow Steadlane to save my card for this ride and increase the quoted hold at drop-off for extra travel after five free minutes (\$0.30/min). Eligible cards get one final charge. Pending holds may appear separately. Otherwise the quote is charged on acceptance and any balance is requested separately.")
     }
 }
