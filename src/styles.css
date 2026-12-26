@@ -1608,13 +1608,13 @@ a:focus-visible {
   .site-nav {
     order: 3;
     width: 100%;
+    flex-wrap: wrap;
     padding-bottom: 2px;
-    overflow-x: auto;
-    overscroll-behavior-inline: contain;
   }
 
   .site-nav .nav-button {
-    flex: 0 0 auto;
+    flex: 0 1 auto;
+    max-width: 100%;
   }
 
   .account-label {

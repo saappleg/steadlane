@@ -28,8 +28,8 @@
     <link rel="manifest" href="./manifest.webmanifest">
     <link rel="icon" type="image/svg+xml" href="./assets/steadlane-icon.svg">
     <link rel="apple-touch-icon" href="./assets/steadlane-icon.svg">
-    <link rel="stylesheet" href="./src/styles.css?v=19">
-    <script type="module" src="./src/app.js?v=29"></script>
+    <link rel="stylesheet" href="./src/styles.css?v=20">
+    <script type="module" src="./src/app.js?v=31"></script>
   </head>
   <body>
     <a class="skip-link" href="#main-content">Skip to main content</a>
@@ -727,7 +727,7 @@
               <div class="section-heading">
                 <div>
                   <p class="step-label">Current ride</p>
-                  <h3 id="ride-tracking-heading">Ride status</h3>
+                  <h3 id="ride-tracking-heading" tabindex="-1">Ride status</h3>
                 </div>
               </div>
               <p id="ride-tracking-selected-route" class="ride-tracking-selected-route" hidden></p>
@@ -930,7 +930,7 @@
                 <label class="form-field" for="support-assistant-message">Message</label>
                 <textarea id="support-assistant-message" name="message" rows="3" maxlength="2000" required aria-describedby="support-assistant-disclosure"></textarea>
                 <p id="support-assistant-disclosure" class="input-hint">An automated assistant may help. If it cannot, your message can be sent to the Steadlane owner. Do not include passwords or card details.</p>
-                <p id="support-assistant-status" class="form-status" role="status" aria-live="polite" hidden></p>
+                <p id="support-assistant-submit-status" class="form-status" role="status" aria-live="polite" hidden></p>
                 <p id="support-assistant-submit-error" class="form-error" role="alert" hidden></p>
                 <button id="support-assistant-send" class="button button--primary" type="submit">Send message</button>
               </form>

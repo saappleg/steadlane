@@ -835,6 +835,27 @@ export function createBookingApi(authClient, { weeklyBookingsEnabled = false, li
       return payload?.quote ?? null;
     },
 
+    async createRebookQuote(bookingId, input, { isCurrent = () => true, onRetry = () => {} } = {}) {
+      if (typeof bookingId !== "string" || !bookingId.trim()) {
+        throw new TypeError("Choose a valid ride to book again.");
+      }
+      const fetchQuote = () => request(`/api/bookings/${encodeURIComponent(bookingId)}/rebook-quote`, {
+        method: "POST",
+        body: input,
+      });
+      let payload;
+      try {
+        payload = await fetchQuote();
+      } catch (error) {
+        if (error.code !== "route_retryable" || !isCurrent()) throw error;
+        onRetry();
+        await new Promise(resolve => setTimeout(resolve, 1500));
+        if (!isCurrent()) return null;
+        payload = await fetchQuote();
+      }
+      return payload?.quote ?? null;
+    },
+
     async createBooking({ quoteId, idempotencyKey, paymentMethod, requestedDriverId = null }) {
       if (paymentMethod !== "card") {
         throw new TypeError("Ride requests require in-app card checkout.");
