@@ -820,3 +820,43 @@ test("booking API enforces card-only single ride requests before network access"
   }), /in-app card checkout/);
   assert.equal(fetchCalls, 0);
 });
+
+test("booking API requests a rebook quote for a saved ride and retries once when retryable", async (t) => {
+  installBrowserWindow(t);
+  const requests = [];
+  let calls = 0;
+  installFetchMock(t, async (input, init = {}) => {
+    calls += 1;
+    const url = new URL(input);
+    const headers = new Headers(init.headers);
+    requests.push({ url, method: init.method || "GET", headers, body: init.body ? JSON.parse(init.body) : null });
+    assert.equal(url.origin, ORIGIN);
+    assert.equal(url.pathname, `/api/bookings/${BOOKING_ID}/rebook-quote`);
+    assert.equal(init.method, "POST");
+    assert.equal(headers.get("authorization"), "Bearer android-test-token");
+    if (calls === 1) {
+      return jsonResponse({ error: { code: "route_retryable", message: "Temporary denial" } }, 502);
+    }
+    return jsonResponse({ quote: {
+      id: "99999999-9999-4999-8999-999999999999",
+      expiresAt: "2026-12-07T12:30:00.000Z",
+      bookingEligible: true,
+      stops: [],
+      route: { distanceMiles: 12.4, durationMinutes: 18, geometry: { type: "LineString", coordinates: [[-84.6, 39.0], [-84.5, 39.1]] } },
+      fare: {
+        total: 25.5, knownSubtotal: 25.5, baseFare: 3, distanceCharge: 10, durationCharge: 6,
+        minimumAdjustment: 0, bookingFee: 1.5, stopCharge: 0, stopCount: 0, bookable: true,
+      },
+    } });
+  });
+  const api = createBookingApi({ getAccessToken: async () => "android-test-token" });
+  const input = { extraTimePolicy: "v1", pickupAt: "2026-12-07T11:00:00.000Z", passengerCount: 2 };
+  let retried = false;
+  const quote = await api.createRebookQuote(BOOKING_ID, input, { onRetry: () => { retried = true; } });
+  assert.equal(retried, true);
+  assert.equal(calls, 2);
+  assert.deepEqual(requests[0].body, input);
+  assert.equal(quote.id, "99999999-9999-4999-8999-999999999999");
+  assert.equal(quote.fare.total, 25.5);
+  await assert.rejects(api.createRebookQuote("", input), /valid ride/);
+});

@@ -82,6 +82,26 @@ const SERVICE_STATE_NAMES = new Map([
   ["KENTUCKY", "KY"],
   ["INDIANA", "IN"],
 ]);
+const US_STATE_CODES = new Set([
+  "AL", "AK", "AZ", "AR", "CA", "CO", "CT", "DE", "DC", "FL", "GA", "HI", "ID", "IL", "IN",
+  "IA", "KS", "KY", "LA", "ME", "MD", "MA", "MI", "MN", "MS", "MO", "MT", "NE", "NV", "NH",
+  "NJ", "NM", "NY", "NC", "ND", "OH", "OK", "OR", "PA", "RI", "SC", "SD", "TN", "TX", "UT",
+  "VT", "VA", "WA", "WV", "WI", "WY",
+]);
+const US_STATE_NAMES_BY_CODE = new Map([
+  ["AL", "alabama"], ["AK", "alaska"], ["AZ", "arizona"], ["AR", "arkansas"], ["CA", "california"],
+  ["CO", "colorado"], ["CT", "connecticut"], ["DE", "delaware"], ["DC", "district of columbia"],
+  ["FL", "florida"], ["GA", "georgia"], ["HI", "hawaii"], ["ID", "idaho"], ["IL", "illinois"],
+  ["IN", "indiana"], ["IA", "iowa"], ["KS", "kansas"], ["KY", "kentucky"], ["LA", "louisiana"],
+  ["ME", "maine"], ["MD", "maryland"], ["MA", "massachusetts"], ["MI", "michigan"], ["MN", "minnesota"],
+  ["MS", "mississippi"], ["MO", "missouri"], ["MT", "montana"], ["NE", "nebraska"], ["NV", "nevada"],
+  ["NH", "new hampshire"], ["NJ", "new jersey"], ["NM", "new mexico"], ["NY", "new york"],
+  ["NC", "north carolina"], ["ND", "north dakota"], ["OH", "ohio"], ["OK", "oklahoma"], ["OR", "oregon"],
+  ["PA", "pennsylvania"], ["RI", "rhode island"], ["SC", "south carolina"], ["SD", "south dakota"],
+  ["TN", "tennessee"], ["TX", "texas"], ["UT", "utah"], ["VT", "vermont"], ["VA", "virginia"],
+  ["WA", "washington"], ["WV", "west virginia"], ["WI", "wisconsin"], ["WY", "wyoming"],
+]);
+const US_STATE_CODES_BY_NAME = new Map([...US_STATE_NAMES_BY_CODE].map(([code, name]) => [name, code]));
 const BOOKING_COLUMNS = [
   "id",
   "pickup_label",
@@ -1905,7 +1925,7 @@ async function createBookingPaymentIntent(env, user, bookingId) {
     }
     const detail = typeof cause?.stripeDetail === "string" && cause.stripeDetail ? ` (${cause.stripeDetail})` : "";
     console.error("prepare_payment_intent_failed", cause?.message || String(cause), detail);
-    fail(502, "stripe_unavailable", `Card authorization could not be prepared.${detail}`);
+    fail(502, "stripe_unavailable", "Card authorization could not be prepared. Try again shortly.");
   }
   if (!prepared.payment_intent_id) {
     try {
@@ -2657,7 +2677,10 @@ async function getGooglePlaceDetails(prefixedPlaceId, apiKey) {
   if (!response.ok) {
     fail(502, "geocoding_unavailable", "The address lookup service is temporarily unavailable.");
   }
-  const place = await response.json();
+  const place = await response.json().catch(() => null);
+  if (!place || typeof place !== "object") {
+    fail(502, "geocoding_unavailable", "The address lookup service is temporarily unavailable.");
+  }
   const latitude = Number(place?.location?.latitude);
   const longitude = Number(place?.location?.longitude);
   const displayName = typeof place?.displayName?.text === "string" ? place.displayName.text.trim() : "";
@@ -2968,7 +2991,6 @@ async function createRouteQuote(request, env) {
   }
 
   const pricingSchedule = await getPricingSchedule(env);
-  const rates = pricingSchedule.rates;
   const apiKey = selectedPlaceIds.every(id => id.startsWith("gp_")) ? null : requireGeoapifyKey(env);
   const resolvedPlaces = await Promise.all(
     selectedPlaceIds.map((placeId) => getPlaceDetails(placeId, apiKey, env)),
@@ -3003,6 +3025,31 @@ async function createRouteQuote(request, env) {
     latitude: place.latitude,
     longitude: place.longitude,
   }));
+  return finalizeRouteQuote(env, {
+    user,
+    pickup,
+    destination,
+    stops,
+    routePayload,
+    pickupAt,
+    passengerCount,
+    extraTimePolicy: body.extraTimePolicy,
+    pricingSchedule,
+  });
+}
+
+async function finalizeRouteQuote(env, {
+  user,
+  pickup,
+  destination,
+  stops,
+  routePayload,
+  pickupAt,
+  passengerCount,
+  extraTimePolicy,
+  pricingSchedule,
+}) {
+  const rates = pricingSchedule.rates;
   const routeFeature = Array.isArray(routePayload?.features) ? routePayload.features[0] : null;
   const distanceMeters = Number(routeFeature?.properties?.distance);
   const durationSeconds = Math.ceil(Number(routeFeature?.properties?.time));
@@ -3102,7 +3149,7 @@ async function createRouteQuote(request, env) {
       fail(503, "quote_storage_not_configured", "Fare requests are not configured for booking yet.");
     }
     const quoteRow = {
-      ...(body.extraTimePolicy === "v1" ? { extra_time_v1: true } : {}),
+      ...(extraTimePolicy === "v1" ? { extra_time_v1: true } : {}),
       id: quoteId,
       passenger_id: user.id,
       pickup_label: pickup.label,
@@ -3179,6 +3226,111 @@ async function createRouteQuote(request, env) {
   };
 }
 
+function savedBookingCoordinate(value) {
+  if (typeof value === "number") return value;
+  if (typeof value === "string" && value.trim() !== "") return Number(value);
+  return NaN;
+}
+
+function savedBookingPoint(entry) {
+  if (!isPlainObject(entry)) return null;
+  const label = typeof entry.label === "string" ? entry.label.trim() : "";
+  const latitude = savedBookingCoordinate(entry.latitude);
+  const longitude = savedBookingCoordinate(entry.longitude);
+  if (!label || label.length > MAX_LABEL_LENGTH || !validCoordinate(latitude, longitude)) return null;
+  return {
+    label,
+    latitude,
+    longitude,
+    placeId: typeof entry.place_id === "string" && entry.place_id ? entry.place_id : null,
+  };
+}
+
+function savedBookingRoutePlaces(booking) {
+  const pickup = savedBookingPoint({
+    label: booking.pickup_label,
+    latitude: booking.pickup_latitude,
+    longitude: booking.pickup_longitude,
+  });
+  const destination = savedBookingPoint({
+    label: booking.destination_label,
+    latitude: booking.destination_latitude,
+    longitude: booking.destination_longitude,
+  });
+  const rawStops = booking.stops === undefined || booking.stops === null ? [] : booking.stops;
+  if (!pickup || !destination || !Array.isArray(rawStops) || rawStops.length > 3) return null;
+  const stops = [];
+  for (const stop of rawStops) {
+    const point = savedBookingPoint(stop);
+    if (!point) return null;
+    stops.push(point);
+  }
+  return [pickup, ...stops, destination].map((point) => {
+    const googlePlaceId = /^gp_[A-Za-z0-9_-]{8,300}$/.test(point.placeId || "") ? point.placeId : null;
+    return {
+      placeId: point.placeId,
+      sourceName: googlePlaceId ? "google_places" : "saved_booking",
+      latitude: point.latitude,
+      longitude: point.longitude,
+      label: point.label,
+    };
+  });
+}
+
+async function createRebookQuote(request, env, user, bookingId) {
+  const body = await readJson(request);
+  if (
+    !isPlainObject(body) ||
+    Object.keys(body).some((key) => !["pickupAt", "passengerCount", "extraTimePolicy"].includes(key)) ||
+    (body.extraTimePolicy !== undefined && body.extraTimePolicy !== "v1")
+  ) {
+    fail(400, "invalid_rebook_request", "Check the ride details and try again.");
+  }
+  const pickupAt = validatePickupAt(body.pickupAt);
+  const passengerCount = Number(body.passengerCount);
+  if (!Number.isInteger(passengerCount) || passengerCount < 1 || passengerCount > 6) {
+    fail(400, "invalid_passenger_count", "Choose between one and six passengers.");
+  }
+  const query = new URLSearchParams({
+    select: "id,passenger_id,pickup_label,pickup_latitude,pickup_longitude,destination_label,destination_latitude,destination_longitude,stops",
+    id: `eq.${bookingId}`,
+    limit: "1",
+  });
+  const rows = await supabaseRequest(env, `/rest/v1/bookings?${query}`, { accessToken: user.token });
+  const booking = Array.isArray(rows) ? rows[0] : null;
+  if (!isPlainObject(booking) || booking.passenger_id !== user.id) {
+    fail(404, "booking_not_found", "That ride could not be found.");
+  }
+  const routePlaces = savedBookingRoutePlaces(booking);
+  if (!routePlaces) {
+    fail(422, "saved_ride_unavailable", "This ride's saved route is incomplete. Choose the addresses again.");
+  }
+  const pricingSchedule = await getPricingSchedule(env);
+  const routePayload = await drivingRoute(env, routePlaces, pickupAt);
+  if (routePayload === null) {
+    fail(422, "route_unavailable", "A valid driving route could not be calculated for those addresses.");
+  }
+  const pickup = routePlaces[0];
+  const destination = routePlaces.at(-1);
+  const stops = routePlaces.slice(1, -1).map((place) => ({
+    place_id: place.placeId,
+    label: place.label,
+    latitude: place.latitude,
+    longitude: place.longitude,
+  }));
+  return finalizeRouteQuote(env, {
+    user,
+    pickup,
+    destination,
+    stops,
+    routePayload,
+    pickupAt,
+    passengerCount,
+    extraTimePolicy: body.extraTimePolicy,
+    pricingSchedule,
+  });
+}
+
 async function searchGooglePlacesAutocomplete(query, apiKey) {
   const response = await fetch("https://places.googleapis.com/v1/places:autocomplete", {
     signal: AbortSignal.timeout(10000),
@@ -3225,10 +3377,103 @@ async function searchGooglePlacesAutocomplete(query, apiKey) {
     const fullText = typeof prediction?.text?.text === "string" ? prediction.text.text.trim() : "";
     const label = fullText || [mainText, secondaryText].filter(Boolean).join(", ");
     if (!label || label.length > MAX_LABEL_LENGTH) continue;
+    const stateCode = detectUsStateInAddressLabel(fullText) ||
+      detectUsStateInAddressLabel(secondaryText) ||
+      detectUsStateInAddressLabel(mainText);
+    if (stateCode && !SERVICE_STATE_CODES.has(stateCode)) continue;
     seen.add(placeId);
     out.push({ placeId, label });
   }
   return out;
+}
+
+// Reads the state from the trailing address component only, so street or place
+// names such as "Illinois Ave" in Cincinnati do not reject an in-area suggestion.
+function detectUsStateInAddressLabel(value) {
+  if (typeof value !== "string") return null;
+  const parts = value.split(",").map((part) => part.trim()).filter(Boolean);
+  while (parts.length) {
+    const tail = parts.pop();
+    const tokens = tail.split(/\s+/).filter(Boolean);
+    while (tokens.length && (/^(?:usa|u\.s\.a\.?|united states(?: of america)?)$/i.test(tokens.at(-1)) || /^\d{5}(?:-\d{4})?$/.test(tokens.at(-1)))) {
+      tokens.pop();
+    }
+    if (!tokens.length) continue;
+    const last = tokens.at(-1);
+    const lastClean = last.toLowerCase().replace(/\./g, "");
+    if (/^[A-Z]{2}$/.test(last) && US_STATE_CODES.has(last)) return last;
+    if (US_STATE_CODES_BY_NAME.has(lastClean)) return US_STATE_CODES_BY_NAME.get(lastClean);
+    const joined = tokens.join(" ");
+    if (/^[A-Z]{2}$/.test(joined)) return US_STATE_CODES.has(joined) ? joined : null;
+    return US_STATE_CODES_BY_NAME.get(joined.toLowerCase().replace(/\./g, "")) || null;
+  }
+  return null;
+}
+
+function googlePlaceLabel(place) {
+  const displayName = typeof place?.displayName?.text === "string" ? place.displayName.text.trim() : "";
+  const formattedAddress = typeof place?.formattedAddress === "string" ? place.formattedAddress.trim() : "";
+  return displayName && formattedAddress && !formattedAddress.toLowerCase().startsWith(displayName.toLowerCase())
+    ? `${displayName}, ${formattedAddress}`
+    : formattedAddress || displayName;
+}
+
+async function searchGooglePlacesText(query, apiKey) {
+  const response = await fetch("https://places.googleapis.com/v1/places:searchText", {
+    signal: AbortSignal.timeout(10000),
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "X-Goog-Api-Key": apiKey,
+      "X-Goog-FieldMask": "places.id,places.displayName,places.formattedAddress,places.location,places.addressComponents",
+    },
+    body: JSON.stringify({
+      textQuery: query,
+      languageCode: "en",
+      includedRegionCodes: ["us"],
+      locationRestriction: {
+        rectangle: {
+          low: {
+            latitude: ADDRESS_SEARCH_AREA.southLatitude,
+            longitude: ADDRESS_SEARCH_AREA.westLongitude,
+          },
+          high: {
+            latitude: ADDRESS_SEARCH_AREA.northLatitude,
+            longitude: ADDRESS_SEARCH_AREA.eastLongitude,
+          },
+        },
+      },
+      pageSize: 10,
+    }),
+  });
+  if (!response.ok) throw new Error("Places unavailable");
+  const data = await response.json().catch(() => null);
+  const raw = Array.isArray(data?.places) ? data.places : [];
+  const out = [];
+  const seen = new Set();
+  for (const place of raw) {
+    const rawId = place?.id;
+    if (typeof rawId !== "string" || !/^[A-Za-z0-9_-]{8,300}$/.test(rawId)) continue;
+    const placeId = `gp_${rawId}`;
+    if (seen.has(placeId)) continue;
+    const latitude = Number(place?.location?.latitude);
+    const longitude = Number(place?.location?.longitude);
+    const label = googlePlaceLabel(place);
+    if (!validCoordinate(latitude, longitude) || !label || label.length > MAX_LABEL_LENGTH) continue;
+    const components = Array.isArray(place?.addressComponents) ? place.addressComponents : [];
+    const countryComponent = components.find((c) => Array.isArray(c?.types) && c.types.includes("country"));
+    const stateComponent = components.find((c) => Array.isArray(c?.types) && c.types.includes("administrative_area_level_1"));
+    const countryCode = typeof countryComponent?.shortText === "string" ? countryComponent.shortText.trim().toLowerCase() : "";
+    const stateCode = normalizeServiceStateCode({
+      country_code: countryCode,
+      state_code: typeof stateComponent?.shortText === "string" ? stateComponent.shortText : "",
+      state: typeof stateComponent?.longText === "string" ? stateComponent.longText : "",
+    });
+    if (!isInsideServiceArea({ latitude, longitude, countryCode, stateCode })) continue;
+    seen.add(placeId);
+    out.push({ placeId, label, lat: latitude, lon: longitude });
+  }
+  return out.slice(0, 8);
 }
 
 async function searchAddresses(request, env) {
@@ -3244,7 +3489,11 @@ async function searchAddresses(request, env) {
   const gKey = googleMapsApiKey(env);
   if (gKey) {
     try {
-      return { suggestions: await searchGooglePlacesAutocomplete(query, gKey) };
+      return {
+        suggestions: mode === "full"
+          ? await searchGooglePlacesText(query, gKey)
+          : await searchGooglePlacesAutocomplete(query, gKey),
+      };
     } catch {
       fail(502, "maps_unavailable", "Google address search is unavailable. Please try again.");
     }
@@ -3999,19 +4248,58 @@ async function sendBookingPush(env, bookingId, kind, extra = {}) {
   }
 }
 
+const WEB_PUSH_ENDPOINT_HOSTS = [
+  "fcm.googleapis.com",
+  "updates.push.services.mozilla.com",
+  "web.push.apple.com",
+];
+
+function validWebPushEndpoint(endpoint) {
+  if (typeof endpoint !== "string" || endpoint.length < 20 || endpoint.length > 2048) return false;
+  let url;
+  try {
+    url = new URL(endpoint);
+  } catch {
+    return false;
+  }
+  if (url.protocol !== "https:" || url.username || url.password || url.hash) return false;
+  const host = url.hostname.toLowerCase();
+  return WEB_PUSH_ENDPOINT_HOSTS.includes(host) || /^[a-z0-9-]+(?:\.[a-z0-9-]+)*\.notify\.windows\.com$/.test(host);
+}
+
+function base64UrlByteLength(value) {
+  if (typeof value !== "string" || value.length < 16 || value.length > 128) return -1;
+  if (!/^[A-Za-z0-9_-]+={0,2}$/.test(value)) return -1;
+  const unpadded = value.replace(/=+$/, "");
+  if (unpadded.length % 4 === 1) return -1;
+  return Math.floor((unpadded.length * 3) / 4);
+}
+
+function validFcmDeviceToken(token) {
+  return typeof token === "string" && token.length >= 20 && token.length <= 4096 && /^[A-Za-z0-9_:-]+$/.test(token);
+}
+
 async function savePushSubscriptionHandler(request, env, user) {
   const body = await readJson(request);
   const endpoint = typeof body?.endpoint === "string" ? body.endpoint.trim() : "";
   const p256dh = typeof body?.p256dh === "string" ? body.p256dh.trim() : "";
   const auth = typeof body?.auth === "string" ? body.auth.trim() : "";
   const platform = body?.platform === "android_fcm" ? "android_fcm" : "web_push";
-  if (!endpoint || (platform === "web_push" && (!p256dh || !auth))) {
+  const valid = platform === "android_fcm"
+    ? validFcmDeviceToken(endpoint)
+    : validWebPushEndpoint(endpoint) && base64UrlByteLength(p256dh) === 65 && base64UrlByteLength(auth) === 16;
+  if (!valid) {
     fail(400, "invalid_push_subscription", "Push subscription details are invalid.");
   }
   await supabaseRequest(env, "/rest/v1/rpc/upsert_push_subscription", {
     method: "POST",
     accessToken: user.token,
-    body: { p_endpoint: endpoint, p_p256dh: p256dh, p_auth: auth, p_platform: platform },
+    body: {
+      p_endpoint: endpoint,
+      p_p256dh: platform === "android_fcm" ? "" : p256dh,
+      p_auth: platform === "android_fcm" ? "" : auth,
+      p_platform: platform,
+    },
   });
   return { ok: true };
 }
@@ -4019,7 +4307,9 @@ async function savePushSubscriptionHandler(request, env, user) {
 async function deletePushSubscriptionHandler(request, env, user) {
   const body = await readJson(request);
   const endpoint = typeof body?.endpoint === "string" ? body.endpoint.trim() : "";
-  if (!endpoint) fail(400, "invalid_push_subscription", "Push subscription endpoint is required.");
+  if (!endpoint || endpoint.length > 2048 || /[\u0000-\u001f]/.test(endpoint)) {
+    fail(400, "invalid_push_subscription", "Push subscription endpoint is required.");
+  }
   await supabaseRequest(env, "/rest/v1/rpc/delete_push_subscription", {
     method: "POST",
     accessToken: user.token,
@@ -5206,11 +5496,13 @@ async function handleApiRequest(request, env) {
   }
 
   if (path === "/api/push/subscribe" && request.method === "POST") {
+    ensureSameOrigin(request);
     const user = await requireUser(request, env);
     return jsonResponse(await savePushSubscriptionHandler(request, env, user));
   }
 
   if (path === "/api/push/subscribe" && request.method === "DELETE") {
+    ensureSameOrigin(request);
     const user = await requireUser(request, env);
     return jsonResponse(await deletePushSubscriptionHandler(request, env, user));
   }
@@ -5474,6 +5766,21 @@ async function handleApiRequest(request, env) {
   if (path === "/api/bookings" && request.method === "GET") {
     const user = await requireUser(request, env);
     return jsonResponse(await listBookings(request, env, user));
+  }
+
+  const rebookQuoteMatch = /^\/api\/bookings\/([^/]+)\/rebook-quote$/.exec(path);
+  if (rebookQuoteMatch && request.method === "POST") {
+    await enforceRateLimit(request, env, "ROUTE_RATE_LIMITER");
+    requireBookingRequestsEnabled(env);
+    const user = await requireUser(request, env);
+    await requireCustomer(user, env);
+    let bookingId;
+    try { bookingId = decodeURIComponent(rebookQuoteMatch[1]); } catch {
+      fail(400, "invalid_booking_id", "The ride request ID is invalid.");
+    }
+    if (!validUuid(bookingId)) fail(400, "invalid_booking_id", "The ride request ID is invalid.");
+    const result = await createRebookQuote(request, env, user, bookingId);
+    return jsonResponse(result, result.quote.id ? 201 : 200);
   }
 
   if (path === "/api/bookings" && request.method === "POST") {

@@ -41,7 +41,12 @@ export function fcmConfigured(env) {
   return Boolean(parseServiceAccount(env));
 }
 
+const accessTokenCache = new Map();
+
 async function getAccessToken(account) {
+  const cacheKey = `${account.client_email}|${account.project_id}`;
+  const cached = accessTokenCache.get(cacheKey);
+  if (cached && cached.expiresAt > Date.now() + 60_000) return cached.token;
   const now = Math.floor(Date.now() / 1000);
   const header = base64UrlEncode(textEncoder.encode(JSON.stringify({ alg: "RS256", typ: "JWT" })));
   const claim = base64UrlEncode(
@@ -77,8 +82,13 @@ async function getAccessToken(account) {
     }),
   });
   if (!response.ok) return null;
-  const data = await response.json();
-  return typeof data?.access_token === "string" ? data.access_token : null;
+  const data = await response.json().catch(() => null);
+  const token = typeof data?.access_token === "string" && data.access_token ? data.access_token : null;
+  if (!token) return null;
+  const expiresIn = Number(data?.expires_in);
+  const lifetimeSeconds = Number.isFinite(expiresIn) && expiresIn > 60 ? expiresIn : 3600;
+  accessTokenCache.set(cacheKey, { token, expiresAt: Date.now() + (lifetimeSeconds - 300) * 1000 });
+  return token;
 }
 
 export async function sendFcmMessage(env, token, payload) {

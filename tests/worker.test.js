@@ -2691,6 +2691,42 @@ test("booking PaymentIntent is in test mode by default, card-only, and persisted
   assert.equal(calls.some(({ url }) => url.pathname === "/rest/v1/rpc/create_booking_with_dispatch"), false);
 });
 
+test("card authorization failures do not expose Stripe error details to clients", async (t) => {
+  const bookingId = "22222222-2222-4222-8222-222222222222";
+  const attemptId = "77777777-7777-4777-8777-777777777777";
+  let failedMarked = 0;
+  installFetchMock(t, async (input) => {
+    const url = new URL(input);
+    if (url.href === `${SUPABASE_URL}/auth/v1/user`) return jsonResponse({ id: USER_ID, email: "passenger@example.test" });
+    if (url.origin === SUPABASE_URL && url.pathname === "/rest/v1/rpc/prepare_booking_payment_intent") {
+      return jsonResponse({
+        payment_attempt_id: attemptId, payment_status: "pending", amount_cents: 2_800, currency: "usd",
+        booking_status: "pending", payment_intent_id: null, stale_payments: [],
+      });
+    }
+    if (url.origin === "https://api.stripe.com" && url.pathname === "/v1/payment_intents") {
+      return jsonResponse({
+        error: { type: "invalid_request_error", code: "parameter_unknown", param: "amount", message: "private upstream diagnostic" },
+      }, 400);
+    }
+    if (url.origin === SUPABASE_URL && url.pathname === "/rest/v1/rpc/fail_booking_payment_intent_creation") {
+      failedMarked += 1;
+      return jsonResponse({ ok: true });
+    }
+    assert.fail(`Unexpected request: ${url.href}`);
+  });
+  const response = await worker.fetch(apiRequest(`/api/bookings/${bookingId}/payment-intent`, {
+    method: "POST", headers: { authorization: `Bearer ${USER_TOKEN}` }, body: {},
+  }), makeBookingEnabledTestEnv());
+  const payload = await response.json();
+  assert.equal(response.status, 502);
+  assert.equal(payload.error.code, "stripe_unavailable");
+  assert.equal(payload.error.message, "Card authorization could not be prepared. Try again shortly.");
+  assert.equal(JSON.stringify(payload).includes("parameter_unknown"), false);
+  assert.equal(JSON.stringify(payload).includes("private upstream diagnostic"), false);
+  assert.equal(failedMarked, 1);
+});
+
 test("live Stripe credentials in test mode and client-supplied payment amounts fail closed", async (t) => {
   let databaseRpcCalls = 0;
   let stripeCalls = 0;
@@ -5259,14 +5295,15 @@ test("PWA service worker and app include opt-in driver-status notifications", as
   const sw = await readFile(new URL("../service-worker.js", import.meta.url), "utf8");
   const html = await readFile(new URL("../index.html", import.meta.url), "utf8");
   const app = await readFile(new URL("../src/app.js", import.meta.url), "utf8");
-  assert.match(sw, /steadlane-shell-v29/);
-  assert.match(sw, /\/src\/app\.js\?v=29/);
-  assert.match(html, /src="\.\/src\/app\.js\?v=29"/);
+  assert.match(sw, /steadlane-shell-v31/);
+  assert.match(sw, /\/src\/app\.js\?v=31/);
+  assert.match(html, /src="\.\/src\/app\.js\?v=31"/);
   assert.match(sw, /addEventListener\("push"/);
   assert.match(sw, /addEventListener\("notificationclick"/);
   assert.match(sw, /target\.origin === self\.location\.origin/);
   assert.match(html, /id="ride-tracking-alerts"/);
   assert.match(app, /maybeNotifyRideStatus/);
+  assert.match(app, /webPushSavedSignature/);
   assert.match(app, /if \(\$\("#passenger-history-panel"\)\.hidden && !areRideAlertsEnabled\(\)\) return;/);
   assert.match(app, /Your driver is on the way/);
   assert.match(app, /Your driver has arrived/);
@@ -5557,4 +5594,350 @@ test("the passenger fare clock ships with the offline app and Cloudflare assets"
   const sw = await readFile(new URL("../service-worker.js",import.meta.url),"utf8");
   assert.ok(assets.split("\n").includes("!src/travel-time.js"));
   assert.ok(sw.includes('"/src/travel-time.js"'));
+});
+
+test("Google full address search uses Places Text Search and keeps the service-area filter", async t => {
+  const env = googleEnv();
+  const requests = [];
+  installFetchMock(t, async (input, init) => {
+    const url = new URL(input);
+    requests.push({ url, headers: new Headers(init.headers), body: JSON.parse(init.body) });
+    assert.equal(url.href, "https://places.googleapis.com/v1/places:searchText");
+    return jsonResponse({
+      places: [
+        {
+          id: "goodwin123",
+          displayName: { text: "Goodwin Schoolhouse" },
+          formattedAddress: "3214 Goodwin Schoolhouse Rd, Cincinnati, OH 45241, USA",
+          location: { latitude: 39.25, longitude: -84.4 },
+          addressComponents: [
+            { types: ["country"], shortText: "US" },
+            { types: ["administrative_area_level_1"], shortText: "OH", longText: "Ohio" },
+          ],
+        },
+        {
+          id: "penn12345",
+          displayName: { text: "Goodwin Schoolhouse" },
+          formattedAddress: "3214 Goodwin Schoolhouse Rd, Pittsburgh, PA, USA",
+          location: { latitude: 40.44, longitude: -79.99 },
+          addressComponents: [
+            { types: ["country"], shortText: "US" },
+            { types: ["administrative_area_level_1"], shortText: "PA", longText: "Pennsylvania" },
+          ],
+        },
+        {
+          id: "bad id",
+          displayName: { text: "Ignored" },
+          formattedAddress: "Ignored",
+          location: { latitude: 39, longitude: -84 },
+          addressComponents: [],
+        },
+        {
+          id: "goodwin123",
+          displayName: { text: "Duplicate" },
+          formattedAddress: "Duplicate",
+          location: { latitude: 39, longitude: -84 },
+          addressComponents: [
+            { types: ["country"], shortText: "US" },
+            { types: ["administrative_area_level_1"], shortText: "OH" },
+          ],
+        },
+      ],
+    });
+  });
+  const response = await worker.fetch(
+    apiRequest("/api/address?q=3214%20Goodwin%20Schoolhouse&mode=full"),
+    env,
+  );
+  const payload = await response.json();
+  assert.equal(response.status, 200);
+  assert.deepEqual(payload.suggestions, [{
+    placeId: "gp_goodwin123",
+    label: "Goodwin Schoolhouse, 3214 Goodwin Schoolhouse Rd, Cincinnati, OH 45241, USA",
+    lat: 39.25,
+    lon: -84.4,
+  }]);
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].headers.get("X-Goog-Api-Key"), env.GOOGLE_MAPS_API_KEY);
+  assert.equal(requests[0].headers.get("X-Goog-FieldMask"), "places.id,places.displayName,places.formattedAddress,places.location,places.addressComponents");
+  assert.equal(requests[0].body.textQuery, "3214 Goodwin Schoolhouse");
+  assert.deepEqual(requests[0].body.includedRegionCodes, ["us"]);
+  assert.equal(requests[0].body.locationRestriction.rectangle.low.latitude, 36);
+  assert.equal(requests[0].body.locationRestriction.rectangle.high.longitude, -80);
+});
+
+test("Google place details with a non-JSON body return a 502 instead of an internal error", async t => {
+  installFetchMock(t, async input => {
+    const url = new URL(input);
+    assert.equal(url.hostname, "places.googleapis.com");
+    return new Response("<html>blocked</html>", { status: 200, headers: { "content-type": "text/html" } });
+  });
+  const response = await worker.fetch(apiRequest("/api/address/details?id=gp_pickup123"), googleEnv());
+  assert.equal(response.status, 502);
+  assert.equal((await response.json()).error.code, "geocoding_unavailable");
+});
+
+test("push subscription registration validates endpoints, keys and request origin", async t => {
+  const upserts = [];
+  installFetchMock(t, async (input, init = {}) => {
+    const url = new URL(input);
+    if (url.href === `${SUPABASE_URL}/auth/v1/user`) return jsonResponse({ id: USER_ID, email: "passenger@example.test" });
+    if (url.origin === SUPABASE_URL && url.pathname === "/rest/v1/rpc/upsert_push_subscription") {
+      upserts.push(JSON.parse(init.body));
+      return jsonResponse({ ok: true });
+    }
+    assert.fail(`Unexpected request: ${url.href}`);
+  });
+  const send = (body, headers = {}) => worker.fetch(apiRequest("/api/push/subscribe", {
+    method: "POST",
+    headers: { authorization: `Bearer ${USER_TOKEN}`, ...headers },
+    body,
+  }), makeEnv());
+  const p256dh = "A".repeat(87);
+  const auth = "B".repeat(22);
+  const valid = { endpoint: "https://fcm.googleapis.com/fcm/send/abcdef1234567890", p256dh, auth };
+  const rejected = [
+    { ...valid, endpoint: "http://169.254.169.254/latest/meta-data/" },
+    { ...valid, endpoint: "https://169.254.169.254/latest/meta-data/" },
+    { ...valid, endpoint: "https://evil.example/fcm/send/abcdef1234567890" },
+    { ...valid, p256dh: "A".repeat(20) },
+    { ...valid, auth: "B".repeat(12) },
+    { endpoint: "short", platform: "android_fcm" },
+  ];
+  for (const body of rejected) {
+    assert.equal((await send(body)).status, 400, JSON.stringify(body));
+  }
+  assert.equal((await send(valid, { origin: "https://evil.example" })).status, 403);
+  assert.equal(upserts.length, 0);
+  assert.equal((await send(valid)).status, 200);
+  assert.equal((await send({ endpoint: "fcm-token:APA91b" + "x".repeat(60), platform: "android_fcm" })).status, 200);
+  assert.equal(upserts.length, 2);
+  assert.deepEqual(upserts[0], {
+    p_endpoint: valid.endpoint,
+    p_p256dh: p256dh,
+    p_auth: auth,
+    p_platform: "web_push",
+  });
+  assert.deepEqual(upserts[1], {
+    p_endpoint: "fcm-token:APA91b" + "x".repeat(60),
+    p_p256dh: "",
+    p_auth: "",
+    p_platform: "android_fcm",
+  });
+});
+
+function savedRideBookingRow(overrides = {}) {
+  return {
+    id: "22222222-2222-4222-8222-222222222222",
+    passenger_id: USER_ID,
+    pickup_label: "Cincinnati/Northern Kentucky International Airport, Hebron, KY",
+    pickup_latitude: 39.0488,
+    pickup_longitude: -84.6678,
+    destination_label: "Cincinnati Union Terminal, Cincinnati, OH",
+    destination_latitude: 39.1099,
+    destination_longitude: -84.5182,
+    stops: [{
+      place_id: "gp_stop12345",
+      label: "Findlay Market, Cincinnati, OH",
+      latitude: 39.1156,
+      longitude: -84.5192,
+    }],
+    ...overrides,
+  };
+}
+
+test("rebook quote rebuilds a fresh stored quote from the booking's saved route", async t => {
+  const env = googleEnv();
+  const bookingId = "22222222-2222-4222-8222-222222222222";
+  const pickupAt = new Date(Date.now() + 2 * 60 * 60 * 1000).toISOString();
+  let storedQuote = null;
+  let routeRequest = null;
+  let bookingQuery = null;
+  installFetchMock(t, async (input, init = {}) => {
+    const url = new URL(input);
+    const method = (init.method || "GET").toUpperCase();
+    const headers = new Headers(init.headers);
+    if (url.href === `${SUPABASE_URL}/auth/v1/user`) return jsonResponse({ id: USER_ID, email: "passenger@example.test" });
+    if (url.origin === SUPABASE_URL && url.pathname === "/rest/v1/profiles") return jsonResponse([{ id: USER_ID, role: "passenger" }]);
+    if (url.origin === SUPABASE_URL && url.pathname === "/rest/v1/bookings") {
+      bookingQuery = url;
+      assert.equal(method, "GET");
+      assert.equal(headers.get("authorization"), `Bearer ${USER_TOKEN}`);
+      return jsonResponse([savedRideBookingRow()]);
+    }
+    if (url.href === "https://routes.googleapis.com/directions/v2:computeRoutes") {
+      routeRequest = { headers, body: JSON.parse(init.body) };
+      return jsonResponse({ routes: [{
+        distanceMeters: 24140,
+        duration: "1500s",
+        polyline: { geoJsonLinestring: {
+          type: "LineString",
+          coordinates: [[-84.6678, 39.0488], [-84.5192, 39.1156], [-84.5182, 39.1099]],
+        } },
+      }] });
+    }
+    if (url.origin === SUPABASE_URL && url.pathname === "/rest/v1/ride_quotes" && method === "POST") {
+      assert.equal(headers.get("apikey"), SUPABASE_SECRET_KEY);
+      assert.equal(headers.has("authorization"), false);
+      storedQuote = JSON.parse(init.body);
+      return new Response(null, { status: 201 });
+    }
+    assert.fail(`Unexpected mocked request: ${method} ${url.href}`);
+  });
+
+  const response = await worker.fetch(apiRequest(`/api/bookings/${bookingId}/rebook-quote`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${USER_TOKEN}` },
+    body: { pickupAt, passengerCount: 3, extraTimePolicy: "v1" },
+  }), env);
+  const payload = await response.json();
+
+  assert.equal(response.status, 201, JSON.stringify(payload.error));
+  assert.equal(bookingQuery.searchParams.get("id"), `eq.${bookingId}`);
+  assert.equal(bookingQuery.searchParams.get("limit"), "1");
+  assert.match(bookingQuery.searchParams.get("select"), /pickup_latitude/);
+  assert.match(bookingQuery.searchParams.get("select"), /stops/);
+  assert.equal(routeRequest.headers.get("X-Goog-Api-Key"), env.GOOGLE_MAPS_API_KEY);
+  assert.deepEqual(routeRequest.body.origin, { location: { latLng: { latitude: 39.0488, longitude: -84.6678 } } });
+  assert.deepEqual(routeRequest.body.intermediates, [{ placeId: "stop12345" }]);
+  assert.deepEqual(routeRequest.body.destination, { location: { latLng: { latitude: 39.1099, longitude: -84.5182 } } });
+  assert.equal(payload.quote.bookingEligible, true);
+  assert.match(payload.quote.id, /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
+  assert.equal(payload.quote.fare.stopCount, 1);
+  assert.equal(payload.quote.fare.bookable, true);
+  assert.equal(payload.quote.route.distanceMeters, 24140);
+  assert.ok(Math.abs(payload.quote.route.distanceMiles - 24140 / 1609.344) < 1e-9);
+  assert.equal(payload.quote.route.durationMinutes, 25);
+  assert.deepEqual(payload.quote.stops, [{
+    placeId: "gp_stop12345",
+    label: "Findlay Market, Cincinnati, OH",
+    latitude: 39.1156,
+    longitude: -84.5192,
+  }]);
+  assert.equal(storedQuote.id, payload.quote.id);
+  assert.equal(storedQuote.passenger_id, USER_ID);
+  assert.equal(storedQuote.pickup_label, "Cincinnati/Northern Kentucky International Airport, Hebron, KY");
+  assert.equal(storedQuote.pickup_latitude, 39.0488);
+  assert.equal(storedQuote.pickup_longitude, -84.6678);
+  assert.equal(storedQuote.destination_label, "Cincinnati Union Terminal, Cincinnati, OH");
+  assert.equal(storedQuote.destination_latitude, 39.1099);
+  assert.equal(storedQuote.destination_longitude, -84.5182);
+  assert.equal(storedQuote.passenger_count, 3);
+  assert.equal(storedQuote.pickup_at, pickupAt);
+  assert.equal(storedQuote.extra_time_v1, true);
+  assert.equal(storedQuote.stop_count, 1);
+  assert.equal(storedQuote.pricing_version, "sample-v1");
+  assert.deepEqual(storedQuote.stops, [{
+    place_id: "gp_stop12345",
+    label: "Findlay Market, Cincinnati, OH",
+    latitude: 39.1156,
+    longitude: -84.5192,
+  }]);
+});
+
+test("rebook quote rejects missing bookings, bad saved routes and invalid input", async t => {
+  const env = googleEnv();
+  const bookingId = "22222222-2222-4222-8222-222222222222";
+  const pickupAt = new Date(Date.now() + 2 * 60 * 60 * 1000).toISOString();
+  let bookingRow = savedRideBookingRow();
+  let role = "passenger";
+  let routeCalls = 0;
+  let quoteWrites = 0;
+  installFetchMock(t, async (input) => {
+    const url = new URL(input);
+    if (url.href === `${SUPABASE_URL}/auth/v1/user`) return jsonResponse({ id: USER_ID, email: "passenger@example.test" });
+    if (url.origin === SUPABASE_URL && url.pathname === "/rest/v1/profiles") return jsonResponse([{ id: USER_ID, role }]);
+    if (url.origin === SUPABASE_URL && url.pathname === "/rest/v1/bookings") return jsonResponse(bookingRow ? [bookingRow] : []);
+    if (url.href === "https://routes.googleapis.com/directions/v2:computeRoutes") {
+      routeCalls += 1;
+      return jsonResponse({ routes: [{
+        distanceMeters: 12000,
+        duration: "900s",
+        polyline: { geoJsonLinestring: { type: "LineString", coordinates: [[-84.5, 39.1], [-84.5, 39.2]] } },
+      }] });
+    }
+    if (url.origin === SUPABASE_URL && url.pathname === "/rest/v1/ride_quotes") {
+      quoteWrites += 1;
+      return new Response(null, { status: 201 });
+    }
+    assert.fail(`Unexpected mocked request: ${url.href}`);
+  });
+  const send = (body, { booking = bookingId, headers = { authorization: `Bearer ${USER_TOKEN}` } } = {}) => worker.fetch(
+    apiRequest(`/api/bookings/${booking}/rebook-quote`, { method: "POST", headers, body }),
+    env,
+  );
+  const expectError = async (response, status, code) => {
+    const payload = await response.json();
+    assert.equal(response.status, status, JSON.stringify(payload));
+    assert.equal(payload.error.code, code);
+  };
+
+  await expectError(await send({ pickupAt, passengerCount: 7 }), 400, "invalid_passenger_count");
+  await expectError(await send({ pickupAt, passengerCount: 1, distanceMiles: 1 }), 400, "invalid_rebook_request");
+  await expectError(await send({ pickupAt, passengerCount: 1, extraTimePolicy: "v2" }), 400, "invalid_rebook_request");
+  await expectError(await send({ pickupAt: "soon", passengerCount: 1 }), 400, "invalid_pickup_time");
+  await expectError(await send({ pickupAt, passengerCount: 1 }, { booking: "not-a-uuid" }), 400, "invalid_booking_id");
+  await expectError(await worker.fetch(apiRequest(`/api/bookings/${bookingId}/rebook-quote`, {
+    method: "POST", body: { pickupAt, passengerCount: 1 },
+  }), env), 401, "sign_in_required");
+
+  bookingRow = null;
+  await expectError(await send({ pickupAt, passengerCount: 1 }), 404, "booking_not_found");
+  bookingRow = savedRideBookingRow({ passenger_id: "99999999-9999-4999-8999-999999999999" });
+  await expectError(await send({ pickupAt, passengerCount: 1 }), 404, "booking_not_found");
+  bookingRow = savedRideBookingRow({ pickup_latitude: null });
+  await expectError(await send({ pickupAt, passengerCount: 1 }), 422, "saved_ride_unavailable");
+  bookingRow = savedRideBookingRow({ stops: [{ label: "Broken stop", latitude: 91, longitude: -84.5 }] });
+  await expectError(await send({ pickupAt, passengerCount: 1 }), 422, "saved_ride_unavailable");
+
+  bookingRow = savedRideBookingRow();
+  role = "owner";
+  await expectError(await send({ pickupAt, passengerCount: 1 }), 403, "customer_access_required");
+  role = "passenger";
+  assert.equal(routeCalls, 0);
+  assert.equal(quoteWrites, 0);
+
+  const disabled = await worker.fetch(apiRequest(`/api/bookings/${bookingId}/rebook-quote`, {
+    method: "POST", headers: { authorization: `Bearer ${USER_TOKEN}` }, body: { pickupAt, passengerCount: 1 },
+  }), makeBookingEnabledTestEnv({ GOOGLE_MAPS_API_KEY: "test_google_maps_server_key", GEOAPIFY_API_KEY: undefined, BOOKING_ENABLED: "false" }));
+  await expectError(disabled, 503, "booking_not_enabled");
+});
+
+test("Google autocomplete drops suggestions that clearly name an out-of-area state", async t => {
+  const env = googleEnv();
+  installFetchMock(t, async (input, init = {}) => {
+    const url = new URL(input);
+    assert.equal(url.href, "https://places.googleapis.com/v1/places:autocomplete");
+    assert.equal(JSON.parse(init.body).input, "Union");
+    return jsonResponse({
+      suggestions: [
+        { placePrediction: { placeId: "chicago123", text: { text: "Chicago, IL, USA" }, structuredFormat: { mainText: { text: "Chicago" }, secondaryText: { text: "IL, USA" } } } },
+        { placePrediction: { placeId: "chicago2usa", text: { text: "Chicago, IL 60601 USA" } } },
+        { placePrediction: { placeId: "chicagonocomma", text: { text: "Chicago IL 60601" } } },
+        { placePrediction: { placeId: "clarks12345", text: { text: "Clarksville, TN" }, structuredFormat: { mainText: { text: "Clarksville" }, secondaryText: { text: "TN" } } } },
+        { placePrediction: { placeId: "louisville1", text: { text: "Louisville, Kentucky, USA" }, structuredFormat: { mainText: { text: "Louisville" }, secondaryText: { text: "Kentucky, USA" } } } },
+        { placePrediction: { placeId: "cinci12345", text: { text: "Cincinnati, OH 45202, USA" } } },
+        { placePrediction: { placeId: "cinci2usa", text: { text: "Cincinnati, OH 45202 USA" } } },
+        { placePrediction: { placeId: "florence123", text: { text: "Florence, KY, USA" } } },
+        { placePrediction: { placeId: "indy123456", text: { text: "Indianapolis, IN, USA" } } },
+        { placePrediction: { placeId: "illinoiscafe1", text: { text: "Illinois Street Cafe, Cincinnati, OH 45241, USA" } } },
+        { placePrediction: { placeId: "illinoisave1", text: { text: "123 N Illinois Ave, Cincinnati, OH 45241, USA" } } },
+        { placePrediction: { placeId: "nostate12345", text: { text: "Union" } } },
+      ],
+    });
+  });
+
+  const response = await worker.fetch(apiRequest("/api/address?q=Union"), env);
+  const payload = await response.json();
+  assert.equal(response.status, 200);
+  assert.deepEqual(payload.suggestions, [
+    { placeId: "gp_louisville1", label: "Louisville, Kentucky, USA" },
+    { placeId: "gp_cinci12345", label: "Cincinnati, OH 45202, USA" },
+    { placeId: "gp_cinci2usa", label: "Cincinnati, OH 45202 USA" },
+    { placeId: "gp_florence123", label: "Florence, KY, USA" },
+    { placeId: "gp_indy123456", label: "Indianapolis, IN, USA" },
+    { placeId: "gp_illinoiscafe1", label: "Illinois Street Cafe, Cincinnati, OH 45241, USA" },
+    { placeId: "gp_illinoisave1", label: "123 N Illinois Ave, Cincinnati, OH 45241, USA" },
+    { placeId: "gp_nostate12345", label: "Union" },
+  ]);
 });

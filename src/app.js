@@ -1,6 +1,6 @@
 import { travelTime, elapsedLabel } from "./travel-time.js";
 import { createAuthClient } from "./auth.js";
-import { createBookingApi } from "./booking-api.js?v=19";
+import { createBookingApi } from "./booking-api.js?v=20";
 import { createRouteMap } from "./map.js";
 
 const $ = (selector) => document.querySelector(selector);
@@ -117,6 +117,7 @@ let bookingApi = null;
 let routeMap = null;
 let trackingRouteMap = null;
 let currentQuote = null;
+let rebookSource = null;
 let currentTrip = null;
 let currentBooking = null;
 let bookingIdempotencyKey = null;
@@ -153,6 +154,8 @@ let driverFeedbackEnabled = false;
 let driverTipsEnabled = false;
 let supportAssistantEnabled = false;
 let webPushPublicKey = null;
+let webPushSyncPromise = null;
+let webPushSavedSignature = null;
 let weeklyBookingsEnabled = false;
 let currentRecurringSeries = null;
 let activeCheckoutBookingId = null;
@@ -421,6 +424,7 @@ function showAuthView(message = "") {
   signedInRole = null;
   activePortalMode = null;
   updatePortalModeControls();
+  syncRequiredNotificationsGate();
   authView.hidden = false;
   passengerView.hidden = true;
   driverView.hidden = true;
@@ -569,7 +573,9 @@ function showPublicPlanner(message = "") {
   $(".local-nav").hidden = true;
   $("#passenger-booking-panel").hidden = false;
   $("#passenger-history-panel").hidden = true;
+  $("#passenger-support-panel").hidden = true;
   $("#passenger-driver-access-panel").hidden = true;
+  syncRequiredNotificationsGate();
   if (!currentQuote) {
     routeEmpty.hidden = false;
     quoteEmpty.hidden = false;
@@ -582,6 +588,8 @@ function clearPassengerSessionState() {
   clearAssignedDriverProfile();
   clearSupportAssistantState({ clearStored: true });
   clearOwnerSupportState();
+  clearRebookSource();
+  clearSavedRebookPlaces();
   currentBooking = null;
   historyBookings.clear();
   checkoutConfirmationPending.clear();
@@ -820,12 +828,51 @@ function showRoleView(profile, email) {
 
   if (role === "driver") {
     text("#driver-account-label", profile.fullName || email || "Driver account");
+  }
+  if (role === "driver") {
     if (activePortalMode === "customer") showCustomerView();
     else showDriverView();
+  } else {
+    showCustomerView();
+  }
+  syncRequiredNotificationsGate();
+  applyNotificationDeepLink();
+}
+
+function notificationDeepLinkTarget() {
+  const hash = window.location.hash;
+  if (hash === "#driver-panel") return "driver";
+  if (hash === "#ride-tracking-section" || hash === "#passenger-history-panel") return "history";
+  return null;
+}
+
+function revealDeepLinkSection(sectionSelector, headingSelector) {
+  const section = $(sectionSelector);
+  const heading = $(headingSelector);
+  section?.scrollIntoView({ block: "start" });
+  if (!heading) return;
+  if (!heading.hasAttribute("tabindex")) heading.setAttribute("tabindex", "-1");
+  heading.focus({ preventScroll: true });
+}
+
+function applyNotificationDeepLink() {
+  if (!signedInRole) return;
+  const deepLink = notificationDeepLinkTarget();
+  if (!deepLink) return;
+  if (deepLink === "driver") {
+    if (signedInRole !== "driver") return;
+    showDriverView();
+    revealDeepLinkSection("#driver-queue-heading", "#driver-queue-heading");
     return;
   }
-
-  showCustomerView();
+  if (activePortalMode === "driver") {
+    activePassengerPanel = "history";
+    showCustomerView();
+  } else {
+    if (!isCustomerMode()) return;
+    showPassengerPanel("history");
+  }
+  revealDeepLinkSection("#ride-tracking-section", "#ride-tracking-heading");
 }
 
 function setAuthFormBusy(form, isBusy) {
@@ -1004,6 +1051,7 @@ function selectSuggestion(kind, index) {
   if (!suggestion) return;
 
   selectedPlaces[kind] = suggestion;
+  clearRebookSource();
   input.value = suggestion.label;
   input.setCustomValidity("");
   input.removeAttribute("aria-invalid");
@@ -1021,6 +1069,7 @@ function queueAddressSearch(kind) {
   state.controller?.abort();
   state.controller = null;
   selectedPlaces[kind] = null;
+  clearRebookSource();
   input.setCustomValidity("");
   input.removeAttribute("aria-invalid");
   clearAutocomplete(kind);
@@ -1139,6 +1188,9 @@ function setupAutocomplete(kind) {
       event.preventDefault();
       closeAutocomplete(kind);
     }
+  });
+  input.addEventListener("blur", () => {
+    if (!list.hidden) closeAutocomplete(kind);
   });
   list.addEventListener("pointerdown", (event) => {
     if (event.target.closest("[role='option']")) event.preventDefault();
@@ -1465,6 +1517,9 @@ function selectedAddress(kind) {
     input.setAttribute("aria-invalid", "true");
     return null;
   }
+  if (place.savedRebook === true && rebookSource) {
+    return { placeId: `saved:${kind}` };
+  }
   if (typeof place.placeId !== "string" || !place.placeId.trim()) {
     input.setCustomValidity("Choose a valid address from the suggestions.");
     input.setAttribute("aria-invalid", "true");
@@ -1526,6 +1581,10 @@ function validateTrip() {
   }
 
   const recurring = $("#repeat-weekly-toggle").checked;
+  if (recurring && rebookSource) {
+    setFormError(rideFormError, "Weekly rides need addresses chosen from the suggestions. Turn off weekly repeat to book this ride again.");
+    return null;
+  }
   let pickupAt;
   let recurrence = null;
   if (recurring) {
@@ -1604,17 +1663,24 @@ async function requestRouteAndFare(event) {
   resetCustomerDriverPreferences();
 
   try {
-    const result = await bookingApi.createRouteQuote({
-      extraTimePolicy: "v1",
-      pickup: trip.pickup,
-      stops: trip.stops,
-      destination: trip.destination,
-      pickupAt: trip.pickupAt,
-      passengerCount: trip.passengerCount,
-    }, {
+    const quoteOptions = {
       isCurrent: () => sequence === quoteRequestSequence,
       onRetry: () => { routeStatus.textContent = "Checking the route again…"; },
-    });
+    };
+    const result = rebookSource
+      ? await bookingApi.createRebookQuote(rebookSource.bookingId, {
+          extraTimePolicy: "v1",
+          pickupAt: trip.pickupAt,
+          passengerCount: trip.passengerCount,
+        }, quoteOptions)
+      : await bookingApi.createRouteQuote({
+          extraTimePolicy: "v1",
+          pickup: trip.pickup,
+          stops: trip.stops,
+          destination: trip.destination,
+          pickupAt: trip.pickupAt,
+          passengerCount: trip.passengerCount,
+        }, quoteOptions);
     if (sequence !== quoteRequestSequence) return;
     const quote = result?.quote ?? result;
     if (!isValidQuote(quote)) throw new Error("The routing service returned an incomplete estimate. Please try again.");
@@ -1653,9 +1719,14 @@ async function requestRouteAndFare(event) {
     const message = $("#repeat-weekly-toggle").checked && /ambiguous|nonexistent|daylight.?saving|dst/i.test(errorText)
       ? "A selected weekly pickup time falls in an Eastern daylight-saving clock change and cannot be repeated. Choose another time."
       : errorText;
-    routeError.textContent = message;
-    quoteError.textContent = message;
-    routeStatus.textContent = message;
+    const rebookRecovery = rebookSource && /could not be found/i.test(errorText)
+      ? " Search for the pickup and destination again."
+      : "";
+    if (rebookRecovery) clearRebookSource();
+    const displayMessage = `${message}${rebookRecovery}`;
+    routeError.textContent = displayMessage;
+    quoteError.textContent = displayMessage;
+    routeStatus.textContent = displayMessage;
   } finally {
     if (sequence === quoteRequestSequence) setRouteBusy(false);
   }
@@ -3093,29 +3164,38 @@ async function ensureWebPushSubscription() {
   if (!webPushPublicKey || !bookingApi || !signedInRole) return false;
   if (!("serviceWorker" in navigator) || !("PushManager" in window)) return false;
   if (!rideAlertsSupported() || Notification.permission !== "granted") return false;
-  try {
-    const registration = await navigator.serviceWorker.ready;
-    let subscription = await registration.pushManager.getSubscription();
-    if (!subscription) {
-      subscription = await registration.pushManager.subscribe({
-        userVisibleOnly: true,
-        applicationServerKey: urlBase64ToUint8Array(webPushPublicKey),
-      });
+  if (webPushSyncPromise) return webPushSyncPromise;
+  webPushSyncPromise = (async () => {
+    try {
+      const registration = await navigator.serviceWorker.ready;
+      let subscription = await registration.pushManager.getSubscription();
+      if (!subscription) {
+        subscription = await registration.pushManager.subscribe({
+          userVisibleOnly: true,
+          applicationServerKey: urlBase64ToUint8Array(webPushPublicKey),
+        });
+      }
+      const json = subscription.toJSON();
+      if (json?.endpoint && json?.keys?.p256dh && json?.keys?.auth) {
+        const signature = `${sessionUserId || ""}|${json.endpoint}|${json.keys.p256dh}|${json.keys.auth}`;
+        if (signature === webPushSavedSignature) return true;
+        await bookingApi.savePushSubscription({
+          endpoint: json.endpoint,
+          p256dh: json.keys.p256dh,
+          auth: json.keys.auth,
+          platform: "web_push",
+        });
+        webPushSavedSignature = signature;
+        return true;
+      }
+    } catch {
+      // Ignore push registration errors on unsupported devices.
     }
-    const json = subscription.toJSON();
-    if (json?.endpoint && json?.keys?.p256dh && json?.keys?.auth) {
-      await bookingApi.savePushSubscription({
-        endpoint: json.endpoint,
-        p256dh: json.keys.p256dh,
-        auth: json.keys.auth,
-        platform: "web_push",
-      });
-      return true;
-    }
-  } catch {
-    // Ignore push registration errors on unsupported devices.
-  }
-  return false;
+    return false;
+  })().finally(() => {
+    webPushSyncPromise = null;
+  });
+  return webPushSyncPromise;
 }
 
 function syncRequiredNotificationsGate() {
@@ -3123,6 +3203,16 @@ function syncRequiredNotificationsGate() {
   const button = $("#notifications-required-button");
   const statusEl = $("#notifications-required-status");
   if (!banner || !button || !statusEl) return;
+  if (!signedInRole) {
+    // Guests cannot receive ride updates, so do not ask them for notification access.
+    banner.hidden = true;
+    button.hidden = false;
+    button.disabled = false;
+    button.textContent = "Enable notifications";
+    statusEl.hidden = true;
+    statusEl.textContent = "";
+    return;
+  }
   if (isIosNonStandalone()) {
     banner.hidden = false;
     button.hidden = true;
@@ -3135,7 +3225,6 @@ function syncRequiredNotificationsGate() {
     banner.hidden = true;
     statusEl.hidden = true;
     if (rideAlertsSupported() && Notification.permission === "granted") {
-      setRideAlertsPreference(true);
       void ensureWebPushSubscription();
     }
     return;
@@ -4265,7 +4354,9 @@ async function loadHistory({ quiet = false } = {}) {
       const bookAgainButton = fragment.querySelector("[data-history-book-again]");
       if (bookAgainButton) {
         const canBookAgain = ["completed", "cancelled", "declined"].includes(normalizedStatus) &&
-          Array.isArray(booking.stops) && booking.stops.length >= 2;
+          typeof booking.id === "string" && booking.id.length > 0 &&
+          typeof booking.pickupLabel === "string" && booking.pickupLabel.trim().length > 0 &&
+          typeof booking.destinationLabel === "string" && booking.destinationLabel.trim().length > 0;
         bookAgainButton.hidden = !canBookAgain;
         bookAgainButton.onclick = canBookAgain ? () => bookAgainFromHistory(booking) : null;
         bookAgainButton.setAttribute("aria-label", `Book again from ${booking.pickupLabel || "pickup"} to ${booking.destinationLabel || "destination"}`);
@@ -4389,9 +4480,39 @@ function applySavedPlaceToField(kind, stop) {
     : null;
 }
 
+function clearRebookSource() {
+  rebookSource = null;
+}
+
+function clearSavedRebookPlaces() {
+  for (const kind of addressKinds) {
+    if (selectedPlaces[kind]?.savedRebook === true) selectedPlaces[kind] = null;
+  }
+}
+
+function applyRebookPlace(kind, label) {
+  const input = addressInput(kind);
+  const cleanLabel = typeof label === "string" ? label.trim() : "";
+  if (!input || !cleanLabel) return false;
+  input.value = cleanLabel;
+  input.setCustomValidity("");
+  input.removeAttribute("aria-invalid");
+  clearAutocomplete(kind);
+  selectedPlaces[kind] = { placeId: null, label: cleanLabel, latitude: null, longitude: null, savedRebook: true };
+  return true;
+}
+
 function bookAgainFromHistory(booking) {
-  const stops = Array.isArray(booking?.stops) ? booking.stops : [];
-  if (stops.length < 2) return;
+  if (!booking?.id) return;
+  const pickupLabel = typeof booking.pickupLabel === "string" ? booking.pickupLabel.trim() : "";
+  const destinationLabel = typeof booking.destinationLabel === "string" ? booking.destinationLabel.trim() : "";
+  if (!pickupLabel || !destinationLabel) {
+    showPassengerPanel("booking");
+    routeStatus.textContent = "This ride has no saved pickup or destination. Enter the addresses above.";
+    pickupInput.focus();
+    return;
+  }
+  const stops = Array.isArray(booking.stops) ? booking.stops.slice(0, stopIndexes.length) : [];
   for (const index of stopIndexes) {
     const field = $(`#stop-field-${index}`);
     if (field) field.hidden = true;
@@ -4400,26 +4521,28 @@ function bookAgainFromHistory(booking) {
     if (input) input.value = "";
     clearAutocomplete(`stop-${index}`);
   }
-  applySavedPlaceToField("pickup", stops[0]);
-  applySavedPlaceToField("destination", stops[stops.length - 1]);
-  const intermediate = stops.slice(1, -1).slice(0, stopIndexes.length);
-  intermediate.forEach((stop, i) => {
+  applyRebookPlace("pickup", pickupLabel);
+  applyRebookPlace("destination", destinationLabel);
+  let loadedStops = 0;
+  stops.forEach((stop, i) => {
     const idx = stopIndexes[i];
+    const label = typeof stop?.label === "string" ? stop.label.trim() : "";
+    const lat = Number(stop?.latitude);
+    const lon = Number(stop?.longitude);
+    if (!label || !Number.isFinite(lat) || !Number.isFinite(lon)) return;
     const field = $(`#stop-field-${idx}`);
     if (field) field.hidden = false;
     applySavedPlaceToField(`stop-${idx}`, stop);
+    loadedStops += 1;
   });
   $("#add-stop-button").hidden = stopIndexes.every((index) => !$(`#stop-field-${index}`).hidden);
-  const passengersInput = $("#passenger-count");
-  if (passengersInput && Number.isInteger(booking.passengerCount)) {
+  rebookSource = { bookingId: booking.id, pickupLabel, destinationLabel, stopCount: loadedStops };
+  if (Number.isInteger(booking.passengerCount)) {
     passengersInput.value = String(Math.max(1, Math.min(6, booking.passengerCount)));
   }
   invalidateRouteAndQuote("Route pre-filled from a past ride. Choose a pickup time and get a fresh fare estimate.");
   showPassengerPanel("booking");
-  const pickupTimeInput = $("#pickup-time");
-  if (pickupTimeInput) {
-    pickupTimeInput.focus();
-  }
+  pickupTimeInput.focus();
   routeStatus.textContent = "Past ride loaded. Choose a pickup time and check the updated fare estimate.";
 }
 
@@ -7013,6 +7136,7 @@ $("#add-stop-button").addEventListener("click", () => {
   if (!next) return;
   $(`#stop-field-${next}`).hidden = false;
   $("#add-stop-button").hidden = stopIndexes.every((index) => !$(`#stop-field-${index}`).hidden);
+  clearRebookSource();
   addressInput(`stop-${next}`).focus();
 });
 
@@ -7021,6 +7145,7 @@ for (const index of stopIndexes) {
     const kind = `stop-${index}`;
     addressInput(kind).value = "";
     selectedPlaces[kind] = null;
+    clearRebookSource();
     clearAutocomplete(kind);
     $(`#stop-field-${index}`).hidden = true;
     $("#add-stop-button").hidden = false;
@@ -7208,6 +7333,7 @@ rideForm.addEventListener("change", (event) => {
 });
 rideForm.addEventListener("reset", () => {
   window.setTimeout(() => {
+    clearRebookSource();
     selectedPlaces.pickup = null;
     selectedPlaces.destination = null;
     for (const kind of addressKinds) {
@@ -7479,7 +7605,10 @@ for (const checkbox of $$(".availability-day input[name='availability-day']")) {
   });
 }
 
+window.addEventListener("hashchange", applyNotificationDeepLink);
+
 window.addEventListener("focus", () => {
+  syncRequiredNotificationsGate();
   if (!document.hidden && !passengerView.hidden && (
     !$("#passenger-history-panel").hidden || currentBooking || (isCustomerMode() && hasPendingHistoryRide())
   )) {
@@ -7496,6 +7625,7 @@ document.addEventListener("visibilitychange", () => {
     }
     return;
   }
+  syncRequiredNotificationsGate();
   if (!passengerView.hidden && (
     !$("#passenger-history-panel").hidden || currentBooking || (isCustomerMode() && hasPendingHistoryRide())
   )) {
