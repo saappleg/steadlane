@@ -77,6 +77,8 @@ import io.github.jan.supabase.auth.auth
 import io.github.jan.supabase.auth.status.SessionStatus
 import kotlinx.coroutines.launch
 import now.steadlane.app.AppGraph
+import now.steadlane.app.NotificationDestination
+import now.steadlane.app.NotificationTarget
 import now.steadlane.app.location.DriverLocationService
 import now.steadlane.app.location.DriverReservationMonitorService
 import now.steadlane.app.data.Profile
@@ -193,9 +195,15 @@ object SteadlaneApp {
     }
 
     @Composable
-    fun Root(graph: AppGraph, modifier: Modifier = Modifier) {
+    fun Root(
+        graph: AppGraph,
+        modifier: Modifier = Modifier,
+        notificationDestination: NotificationDestination? = null,
+        onNotificationConsumed: () -> Unit = {},
+    ) {
         val sessionStatus by graph.supabase.auth.sessionStatus.collectAsState()
         var showSignIn by rememberSaveable { mutableStateOf(false) }
+        var guestPlannerDraft by remember { mutableStateOf<PlannerDraft?>(null) }
         LaunchedEffect(sessionStatus) {
             if (sessionStatus is SessionStatus.Authenticated) showSignIn = false
         }
@@ -213,6 +221,8 @@ object SteadlaneApp {
                         onOpenRide = {},
                         guestMode = true,
                         onSignIn = { showSignIn = true },
+                        initialDraft = guestPlannerDraft,
+                        onDraftChanged = { guestPlannerDraft = it },
                         modifier = Modifier.fillMaxSize().padding(innerPadding),
                     )
                 }
@@ -330,6 +340,10 @@ object SteadlaneApp {
                 profile = profile!!,
                 onRefresh = ::refreshProfile,
                 refreshing = refreshing,
+                initialPlannerDraft = guestPlannerDraft,
+                onPlannerDraftConsumed = { guestPlannerDraft = null },
+                notificationDestination = notificationDestination,
+                onNotificationConsumed = onNotificationConsumed,
             )
         }
     }
@@ -372,6 +386,10 @@ private fun SignedInShell(
     profile: Profile,
     onRefresh: () -> Unit,
     refreshing: Boolean,
+    initialPlannerDraft: PlannerDraft? = null,
+    onPlannerDraftConsumed: () -> Unit = {},
+    notificationDestination: NotificationDestination? = null,
+    onNotificationConsumed: () -> Unit = {},
 ) {
     val backdropBlurEnabled = rememberBackdropBlurEnabled()
     val chromeSurface = MaterialTheme.colorScheme.surface.copy(
@@ -395,8 +413,37 @@ private fun SignedInShell(
     var selectedTabName by rememberSaveable(profile.id, mode.name) { mutableStateOf(tabs.first().name) }
     var openBookingId by rememberSaveable(profile.id) { mutableStateOf<String?>(null) }
     var rebookDraft by remember(profile.id) { mutableStateOf<now.steadlane.app.data.Booking?>(null) }
+    var pendingPlannerDraft by remember(profile.id) { mutableStateOf(initialPlannerDraft) }
+    var pendingNotification by remember(profile.id) { mutableStateOf<NotificationDestination?>(null) }
     var showDriverSettings by rememberSaveable(profile.id, mode.name) { mutableStateOf(false) }
     val selected = tabs.firstOrNull { it.name == selectedTabName } ?: tabs.first()
+
+    LaunchedEffect(profile.id, notificationDestination) {
+        val destination = notificationDestination ?: return@LaunchedEffect
+        pendingNotification = destination
+        onNotificationConsumed()
+    }
+    LaunchedEffect(profile.id, mode.name, pendingNotification) {
+        val destination = pendingNotification ?: return@LaunchedEffect
+        if (destination.target == NotificationTarget.DRIVER_PANEL) {
+            if (!isDriverAccount) {
+                pendingNotification = null
+            } else if (mode != PortalMode.DRIVER) {
+                selectedModeName = PortalMode.DRIVER.name
+            } else {
+                selectedTabName = AppTab.QUEUE.name
+                openBookingId = null
+                pendingNotification = null
+            }
+        } else if (mode != PortalMode.CUSTOMER) {
+            selectedModeName = PortalMode.CUSTOMER.name
+        } else {
+            selectedTabName = AppTab.RIDES.name
+            openBookingId = if (destination.target == NotificationTarget.RIDE_TRACKING) destination.bookingId else null
+            pendingNotification = null
+        }
+    }
+
     val screenMotionKey = "${mode.name}:${openBookingId ?: selected.name}"
     val animationsEnabled = navigationMotionAllowed(
         systemAllows = ValueAnimator.areAnimatorsEnabled(),
@@ -617,6 +664,13 @@ private fun SignedInShell(
                                 AppTab.PLAN -> PassengerPlanScreen(
                                     graph = graph,
                                     onOpenRide = { bookingId -> openBookingId = bookingId },
+                                    initialDraft = pendingPlannerDraft,
+                                    onInitialDraftConsumed = {
+                                        if (pendingPlannerDraft != null) {
+                                            pendingPlannerDraft = null
+                                            onPlannerDraftConsumed()
+                                        }
+                                    },
                                     rebookBooking = rebookDraft,
                                     onRebookConsumed = { rebookDraft = null },
                                 )

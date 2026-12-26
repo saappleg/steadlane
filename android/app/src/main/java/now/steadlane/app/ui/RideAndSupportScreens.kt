@@ -1033,7 +1033,8 @@ internal fun RideDetailScreen(
                 TextButton(onClick = { showSupport = true }, modifier = Modifier.height(48.dp)) { Text("Contact ride support") }
             }
             if (!driverMode && ride.isOwnRequest == true && onBookAgain != null &&
-                ride.status in setOf("completed", "cancelled", "declined") && ride.stops.size >= 2
+                ride.status in setOf("completed", "cancelled", "declined") &&
+                ride.pickupLabel.isNotBlank() && ride.destinationLabel.isNotBlank() && ride.stops.isEmpty()
             ) {
                 Button(
                     onClick = { onBookAgain(ride) },

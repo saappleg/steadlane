@@ -10,7 +10,11 @@ import androidx.core.app.NotificationCompat
 import com.google.firebase.messaging.FirebaseMessaging
 import com.google.firebase.messaging.FirebaseMessagingService
 import com.google.firebase.messaging.RemoteMessage
+import kotlin.coroutines.resume
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.suspendCancellableCoroutine
 import now.steadlane.app.MainActivity
+import now.steadlane.app.NotificationLinks
 import now.steadlane.app.R
 import now.steadlane.app.data.SteadlaneApi
 
@@ -37,6 +41,8 @@ class SteadlaneMessagingService : FirebaseMessagingService() {
         }
         val intent = Intent(this, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            message.data["url"]?.takeIf { it.isNotBlank() }?.let { putExtra(NotificationLinks.EXTRA_URL, it) }
+            putExtra(NotificationLinks.EXTRA_TAG, tag)
         }
         val pendingIntent = PendingIntent.getActivity(
             this,
@@ -68,17 +74,30 @@ class SteadlaneMessagingService : FirebaseMessagingService() {
         }
 
         suspend fun syncTokenIfAvailable(context: Context, api: SteadlaneApi) {
-            runCatching {
-                FirebaseMessaging.getInstance().token.addOnSuccessListener { token ->
-                    if (!token.isNullOrBlank()) savePendingFcmToken(context, token)
-                }
+            val fresh = try {
+                awaitFcmToken()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                null
             }
-            val saved = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                ?.trim()
+                ?.takeIf { it.length >= 12 }
+            if (fresh != null) savePendingFcmToken(context, fresh)
+            val token = fresh ?: context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
                 .getString(KEY_TOKEN, null)
                 ?.trim()
                 ?.takeIf { it.length >= 12 }
                 ?: return
-            runCatching { api.registerPushToken(saved) }
+            runCatching { api.registerPushToken(token) }
+        }
+
+        private suspend fun awaitFcmToken(): String? = suspendCancellableCoroutine { continuation ->
+            FirebaseMessaging.getInstance().token.addOnCompleteListener { task ->
+                if (continuation.isActive) {
+                    continuation.resume(if (task.isSuccessful) task.result else null)
+                }
+            }
         }
     }
 }

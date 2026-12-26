@@ -70,6 +70,13 @@ import now.steadlane.app.ui.components.SolidPanel
 internal const val NO_DRIVER_CANCELLATION_MESSAGE =
     "All eligible drivers declined or were unavailable, so this request was cancelled. Steadlane is releasing or reconciling the card authorization; check the payment status below. Please check another rideshare app for this trip."
 
+internal data class PlannerDraft(
+    val pickup: PlaceSuggestion?,
+    val destination: PlaceSuggestion?,
+    val pickupAt: Instant,
+    val passengerCount: Int,
+)
+
 @Composable
 internal fun PassengerPlanScreen(
     graph: AppGraph,
@@ -78,47 +85,67 @@ internal fun PassengerPlanScreen(
     onSignIn: () -> Unit = {},
     rebookBooking: Booking? = null,
     onRebookConsumed: () -> Unit = {},
+    initialDraft: PlannerDraft? = null,
+    onInitialDraftConsumed: () -> Unit = {},
+    onDraftChanged: ((PlannerDraft) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
-    var pickup by remember { mutableStateOf<PlaceSuggestion?>(null) }
-    var destination by remember { mutableStateOf<PlaceSuggestion?>(null) }
-    var prefillPickup by remember { mutableStateOf<PlaceSuggestion?>(null) }
-    var prefillDestination by remember { mutableStateOf<PlaceSuggestion?>(null) }
-    var pickupCount by remember { mutableStateOf(1) }
-    var pickupAt by remember { mutableStateOf(Instant.now().plusSeconds(3_600)) }
+    var pickup by remember { mutableStateOf(initialDraft?.pickup) }
+    var destination by remember { mutableStateOf(initialDraft?.destination) }
+    var prefillPickup by remember { mutableStateOf(initialDraft?.pickup) }
+    var prefillDestination by remember { mutableStateOf(initialDraft?.destination) }
+    var pickupCount by remember { mutableStateOf(initialDraft?.passengerCount?.coerceIn(1, 6) ?: 1) }
+    var pickupAt by remember { mutableStateOf(initialDraft?.pickupAt ?: Instant.now().plusSeconds(3_600)) }
     var quote by remember { mutableStateOf<RouteQuote?>(null) }
     var editingTrip by rememberSaveable { mutableStateOf(true) }
+    var rebookSourceId by remember { mutableStateOf<String?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     var loading by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
 
+    LaunchedEffect(Unit) {
+        if (initialDraft != null) onInitialDraftConsumed()
+    }
+
+    LaunchedEffect(guestMode, pickup, destination, pickupAt, pickupCount) {
+        if (guestMode) onDraftChanged?.invoke(PlannerDraft(pickup, destination, pickupAt, pickupCount))
+    }
+
     LaunchedEffect(rebookBooking?.id) {
         val source = rebookBooking ?: return@LaunchedEffect
-        val first = source.stops.firstOrNull()
-        val last = source.stops.lastOrNull()
-        if (first != null && last != null && source.stops.size >= 2) {
+        val savedPickupLabel = source.pickupLabel.trim()
+        val savedDestinationLabel = source.destinationLabel.trim()
+        if (source.stops.isNotEmpty()) {
+            error = "Book again is not available for rides with stops here. Search for the addresses again."
+        } else if (savedPickupLabel.isNotEmpty() && savedDestinationLabel.isNotEmpty()) {
+            // Pickup and destination place IDs are not saved on a booking. The
+            // rebook-quote endpoint resolves them on the server from the saved
+            // ride, so these labels only fill the form until the user edits them.
             val savedPickup = PlaceSuggestion(
-                placeId = first.placeId.orEmpty(),
-                label = first.label.ifBlank { source.pickupLabel },
-                latitude = first.latitude,
-                longitude = first.longitude,
+                placeId = "",
+                label = savedPickupLabel,
+                latitude = Double.NaN,
+                longitude = Double.NaN,
             )
-            val savedDest = PlaceSuggestion(
-                placeId = last.placeId.orEmpty(),
-                label = last.label.ifBlank { source.destinationLabel },
-                latitude = last.latitude,
-                longitude = last.longitude,
+            val savedDestination = PlaceSuggestion(
+                placeId = "",
+                label = savedDestinationLabel,
+                latitude = Double.NaN,
+                longitude = Double.NaN,
             )
             pickup = savedPickup
-            destination = savedDest
+            destination = savedDestination
             prefillPickup = savedPickup
-            prefillDestination = savedDest
+            prefillDestination = savedDestination
             pickupCount = source.passengerCount.coerceIn(1, 6)
             pickupAt = Instant.now().plusSeconds(3_600)
             quote = null
             editingTrip = true
             error = null
+            rebookSourceId = source.id
+        } else {
+            error = "This ride’s pickup or destination is unavailable. Search for the addresses again."
         }
         onRebookConsumed()
     }
@@ -201,14 +228,14 @@ internal fun PassengerPlanScreen(
                 AddressLookup(
                     label = "Pickup",
                     onSearch = graph.api::searchAddresses,
-                    onSelectionChanged = { selected -> pickup = selected; quote = null; editingTrip = true },
+                    onSelectionChanged = { selected -> pickup = selected; rebookSourceId = null; quote = null; editingTrip = true },
                     endpoint = AddressEndpoint.PICKUP,
                     initialSelection = prefillPickup,
                 )
                 AddressLookup(
                     label = "Destination",
                     onSearch = graph.api::searchAddresses,
-                    onSelectionChanged = { selected -> destination = selected; quote = null; editingTrip = true },
+                    onSelectionChanged = { selected -> destination = selected; rebookSourceId = null; quote = null; editingTrip = true },
                     endpoint = AddressEndpoint.DESTINATION,
                     initialSelection = prefillDestination,
                 )
@@ -259,9 +286,12 @@ internal fun PassengerPlanScreen(
                     onClick = {
                         val chosenPickup = pickup
                         val chosenDestination = destination
+                        val rebookId = rebookSourceId
                         if (chosenPickup == null || chosenDestination == null) {
                             error = "Choose a pickup and destination from the search results."
-                        } else if (chosenPickup.placeId == chosenDestination.placeId) {
+                        } else if (rebookId == null && (chosenPickup.placeId.isBlank() || chosenDestination.placeId.isBlank())) {
+                            error = "Choose a pickup and destination from the search results."
+                        } else if (rebookId == null && chosenPickup.placeId == chosenDestination.placeId) {
                             error = "Choose a different pickup and destination."
                         } else if (pickupAt.isBefore(Instant.now().plusSeconds(300))) {
                             error = "Choose a pickup time at least five minutes from now."
@@ -271,12 +301,20 @@ internal fun PassengerPlanScreen(
                             quote = null
                             scope.launch {
                                 try {
-                                    quote = graph.api.createRouteQuote(
-                                        pickup = chosenPickup,
-                                        destination = chosenDestination,
-                                        pickupAt = pickupAt.toString(),
-                                        passengerCount = pickupCount,
-                                    )
+                                    quote = if (rebookId != null) {
+                                        graph.api.createRebookQuote(
+                                            bookingId = rebookId,
+                                            pickupAt = pickupAt.toString(),
+                                            passengerCount = pickupCount,
+                                        )
+                                    } else {
+                                        graph.api.createRouteQuote(
+                                            pickup = chosenPickup,
+                                            destination = chosenDestination,
+                                            pickupAt = pickupAt.toString(),
+                                            passengerCount = pickupCount,
+                                        )
+                                    }
                                     editingTrip = false
                                 } catch (cause: Exception) {
                                     error = cause.message ?: "The route estimate could not be calculated."
@@ -919,7 +957,7 @@ internal fun PassengerRidesScreen(
                 onOpen = { onOpenRide(booking.id) },
                 onBookAgain = if (onBookAgain != null &&
                     booking.status in setOf("completed", "cancelled", "declined") &&
-                    booking.stops.size >= 2
+                    booking.pickupLabel.isNotBlank() && booking.destinationLabel.isNotBlank() && booking.stops.isEmpty()
                 ) {
                     { onBookAgain(booking) }
                 } else null,

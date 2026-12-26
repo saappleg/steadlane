@@ -541,6 +541,21 @@ class SteadlaneApi internal constructor(
             put("passengerCount", passengerCount)
         }
         val quote = requiredObject(request("/api/route-quote", body, authRequired = false), "quote")
+        return parseRouteQuote(quote)
+    }
+
+    suspend fun createRebookQuote(bookingId: String, pickupAt: String, passengerCount: Int): RouteQuote {
+        requireUuid(bookingId)
+        val body = buildJsonObject {
+            put("extraTimePolicy", "v1")
+            put("pickupAt", pickupAt)
+            put("passengerCount", passengerCount)
+        }
+        val quote = requiredObject(request("/api/bookings/$bookingId/rebook-quote", body), "quote")
+        return parseRouteQuote(quote)
+    }
+
+    private fun parseRouteQuote(quote: JsonObject): RouteQuote {
         val route = requiredObject(quote, "route")
         val fare = requiredObject(quote, "fare")
         return RouteQuote(

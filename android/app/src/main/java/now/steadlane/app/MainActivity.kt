@@ -1,6 +1,7 @@
 package now.steadlane.app
 
 import android.content.Context
+import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -26,8 +27,11 @@ import now.steadlane.app.ui.theme.LocalAppearanceSettings
 import now.steadlane.app.ui.theme.SteadlaneTheme
 
 class MainActivity : ComponentActivity() {
+    private var notificationDestination by mutableStateOf<NotificationDestination?>(null)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (savedInstanceState == null) handleNotificationIntent(intent)
         val preferences = getSharedPreferences("steadlane_appearance", Context.MODE_PRIVATE)
         setContent {
             var theme by remember {
@@ -68,11 +72,32 @@ class MainActivity : ComponentActivity() {
                             is StartupState.Ready -> SteadlaneApp.Root(
                                 graph = state.graph,
                                 modifier = Modifier.fillMaxSize(),
+                                notificationDestination = notificationDestination,
+                                onNotificationConsumed = { notificationDestination = null },
                             )
                         }
                     }
                 }
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleNotificationIntent(intent)
+    }
+
+    private fun handleNotificationIntent(intent: Intent?) {
+        if (intent == null) return
+        val destination = NotificationLinks.parseDestination(
+            url = intent.getStringExtra(NotificationLinks.EXTRA_URL),
+            bookingId = intent.getStringExtra(NotificationLinks.EXTRA_BOOKING_ID),
+            tag = intent.getStringExtra(NotificationLinks.EXTRA_TAG),
+        ) ?: return
+        intent.removeExtra(NotificationLinks.EXTRA_URL)
+        intent.removeExtra(NotificationLinks.EXTRA_BOOKING_ID)
+        intent.removeExtra(NotificationLinks.EXTRA_TAG)
+        notificationDestination = destination
     }
 }

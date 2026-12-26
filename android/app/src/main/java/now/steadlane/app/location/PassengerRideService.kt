@@ -9,6 +9,7 @@ import androidx.core.content.ContextCompat
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import now.steadlane.app.MainActivity
+import now.steadlane.app.NotificationLinks
 import now.steadlane.app.R
 import now.steadlane.app.SteadlaneApplication
 
@@ -16,6 +17,7 @@ import now.steadlane.app.SteadlaneApplication
 class PassengerRideService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var watching: Job? = null
+    private var completionAlertShown = false
     private val manager by lazy { getSystemService(NotificationManager::class.java) }
     override fun onBind(intent: Intent?) = null
 
@@ -26,7 +28,8 @@ class PassengerRideService : Service() {
             return START_NOT_STICKY
         }
         ensureChannels(this)
-        startForeground(WATCH, notification("Checking your ride", "Open Steadlane for the live map"))
+        completionAlertShown = false
+        startForeground(WATCH, notification("Checking your ride", "Open Steadlane for the live map", rideId = ride))
         watching?.cancel()
         manager.cancel(ALERT)
         active.value = ride
@@ -72,12 +75,13 @@ class PassengerRideService : Service() {
                         else -> 15
                     }
                     if (info.status == "completed") {
-                        manager.notify(ALERT, notification(title, detail, alert = true, shortText = criticalText, progress = progress))
+                        completionAlertShown = true
+                        manager.notify(ALERT, notification(title, detail, alert = true, shortText = criticalText, progress = progress, rideId = ride))
                         break
                     }
-                    manager.notify(WATCH, notification(title, detail, shortText = criticalText, progress = progress))
+                    manager.notify(WATCH, notification(title, detail, shortText = criticalText, progress = progress, rideId = ride))
                     if (info.status != previous && info.status in setOf("driver_en_route", "arrived", "in_progress")) {
-                        manager.notify(ALERT, notification(title, detail, alert = true, shortText = criticalText, progress = progress))
+                        manager.notify(ALERT, notification(title, detail, alert = true, shortText = criticalText, progress = progress, rideId = ride))
                     }
                     previous = info.status
                     failures = 0
@@ -85,7 +89,7 @@ class PassengerRideService : Service() {
                     throw cancelled
                 } catch (_: Exception) {
                     if (++failures >= 4 || !manager.areNotificationsEnabled()) break
-                    manager.notify(WATCH, notification("Reconnecting", "Open Steadlane to refresh your ride."))
+                    manager.notify(WATCH, notification("Reconnecting", "Open Steadlane to refresh your ride.", rideId = ride))
                 }
                 delay(if (previous in setOf("driver_en_route", "in_progress")) 5_000 else 10_000)
             }
@@ -100,9 +104,18 @@ class PassengerRideService : Service() {
         alert: Boolean = false,
         shortText: String? = null,
         progress: Int? = null,
+        rideId: String? = null,
     ): Notification {
-        val open = PendingIntent.getActivity(this, WATCH, Intent(this, MainActivity::class.java)
-            .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP), PendingIntent.FLAG_IMMUTABLE)
+        val openIntent = Intent(this, MainActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            .putExtra(NotificationLinks.EXTRA_URL, NotificationLinks.RIDE_TRACKING)
+        if (!rideId.isNullOrBlank()) openIntent.putExtra(NotificationLinks.EXTRA_BOOKING_ID, rideId)
+        val open = PendingIntent.getActivity(
+            this,
+            WATCH,
+            openIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
         val stop = PendingIntent.getService(this, WATCH, Intent(this, PassengerRideService::class.java), PendingIntent.FLAG_IMMUTABLE)
         return NotificationCompat.Builder(this, if (alert) "pickup_alerts" else "pickup_watch")
             .setSmallIcon(R.drawable.ic_steadlane).setContentTitle(title).setContentText(detail)
@@ -137,7 +150,7 @@ class PassengerRideService : Service() {
     override fun onDestroy() {
         scope.cancel()
         active.value = null
-        manager.cancel(ALERT)
+        if (!completionAlertShown) manager.cancel(ALERT)
         stopForeground(STOP_FOREGROUND_REMOVE)
         super.onDestroy()
     }
