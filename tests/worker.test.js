@@ -5661,7 +5661,11 @@ test("Google full address search uses Places Text Search and keeps the service-a
   assert.equal(requests[0].headers.get("X-Goog-Api-Key"), env.GOOGLE_MAPS_API_KEY);
   assert.equal(requests[0].headers.get("X-Goog-FieldMask"), "places.id,places.displayName,places.formattedAddress,places.location,places.addressComponents");
   assert.equal(requests[0].body.textQuery, "3214 Goodwin Schoolhouse");
-  assert.deepEqual(requests[0].body.includedRegionCodes, ["us"]);
+  assert.equal(requests[0].body.regionCode, "US");
+  assert.deepEqual(
+    Object.keys(requests[0].body).sort(),
+    ["languageCode", "locationRestriction", "pageSize", "regionCode", "textQuery"],
+  );
   assert.equal(requests[0].body.locationRestriction.rectangle.low.latitude, 36);
   assert.equal(requests[0].body.locationRestriction.rectangle.high.longitude, -80);
 });

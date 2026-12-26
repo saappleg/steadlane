@@ -3430,7 +3430,7 @@ async function searchGooglePlacesText(query, apiKey) {
     body: JSON.stringify({
       textQuery: query,
       languageCode: "en",
-      includedRegionCodes: ["us"],
+      regionCode: "US",
       locationRestriction: {
         rectangle: {
           low: {
