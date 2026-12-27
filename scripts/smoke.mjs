@@ -128,6 +128,24 @@ await check("GET / sends security headers", async () => {
   return "CSP, nosniff, referrer, frame headers present";
 });
 
+await check("app shell assets load", async () => {
+  const swResponse = await request("/service-worker.js");
+  assert(swResponse.status === 200, `service worker status ${swResponse.status}`);
+  const swSource = await swResponse.text();
+  const shellBlock = swSource.match(/const APP_SHELL = \[([\s\S]*?)\];/);
+  assert(shellBlock, "APP_SHELL list missing from service worker");
+  const paths = [...shellBlock[1].matchAll(/"(\/[^"]*)"/g)].map((match) => match[1]);
+  assert(paths.length >= 10, "APP_SHELL list is too small");
+  const failures = [];
+  for (const path of paths) {
+    const response = await request(path);
+    await response.body?.cancel?.();
+    if (response.status !== 200) failures.push(`${path}=${response.status}`);
+  }
+  assert(failures.length === 0, failures.join(", "));
+  return `${paths.length} entries`;
+});
+
 await check("GET /api/bookings/{id}/safety rejects anonymous callers", async () => {
   const response = await request("/api/bookings/00000000-0000-0000-0000-000000000000/safety");
   await response.body?.cancel?.();

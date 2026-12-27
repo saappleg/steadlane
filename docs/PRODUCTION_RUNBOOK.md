@@ -20,7 +20,7 @@ Last updated: December 27, 2026. This runbook describes the live Worker at `http
 | `supportTicketsEnabled` | `false` |
 | `supportAssistantEnabled` | `false` |
 | `weeklyBookingsEnabled` | `false` |
-| `rideMessagesEnabled` (current branch; not in the live December 27 config) | `false` (pending migration) |
+| `rideMessagesEnabled` (live after the December 27 deploy) | `false` (pending migration; messages endpoint returns 503) |
 
 Other facts to check:
 
@@ -28,7 +28,7 @@ Other facts to check:
 - Top-level `vars` in `wrangler.jsonc` hold live settings, including `STRIPE_MODE: "live"`. The `previews` block uses test mode and keeps gates off. Never set a secret in either block.
 - `GET /api/rates` returned `provisional: true`: base $3, $1.20 per mile, $0.12 per minute, $5 minimum, $1 booking fee, $2 per stop, and $0.30 per minute of stop wait.
 - The local `supabase/migrations/` folder has 26 files through `20261227000100_booking_quick_messages.sql`. The hosted migration ledger was not re-read on December 27, 2026. Check it before any database change. The quick-message migration is pending and was not applied to production.
-- New endpoints and UI on the current branch are not live until the branch is merged to `main`. Verify them in Preview before a production merge.
+- The language selector is live on `main`. Quick messages are deployed but stay hidden while `rideMessagesEnabled` is false; verify and apply the pending migration before turning them on.
 
 The checked-in state and Cloudflare runtime state can differ. Check `/api/config`, the Cloudflare dashboard, and Supabase before every release.
 

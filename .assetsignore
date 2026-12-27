@@ -14,6 +14,9 @@ src/worker.js
 !src/map.js
 !src/pricing.js
 !src/travel-time.js
+!src/i18n.js
+!src/translations.js
+!src/i18n-page.js
 !src/styles.css
 !assets/
 assets/*

@@ -288,6 +288,31 @@ test("web asset versions and service worker precache match the release", async (
   assert.match(await pageSource("404.html"), /href="\/src\/styles\.css\?v=25"/);
 });
 
+test("every browser module loaded by the app shell is public in .assetsignore", async () => {
+  const [sw, assets] = await Promise.all([pageSource("service-worker.js"), pageSource(".assetsignore")]);
+  const allowed = new Set(assets.split(/\r?\n/).map((line) => line.trim()));
+  const shellBlock = sw.match(/const APP_SHELL = \[([\s\S]*?)\];/);
+  assert.ok(shellBlock, "service worker has an APP_SHELL list");
+  const pending = new Set(
+    [...shellBlock[1].matchAll(/"\/src\/([a-z0-9-]+\.js)(?:\?v=\d+)?"/g)].map((match) => match[1]),
+  );
+  const seen = new Set();
+  while (pending.size) {
+    const file = pending.values().next().value;
+    pending.delete(file);
+    if (seen.has(file)) continue;
+    seen.add(file);
+    const source = await pageSource(`src/${file}`);
+    for (const match of source.matchAll(/(?:from\s+|import\s*)"\.\/([a-z0-9-]+\.js)(?:\?v=\d+)?"/g)) {
+      if (!seen.has(match[1])) pending.add(match[1]);
+    }
+  }
+  assert.ok(seen.size >= 8, "app shell module set is found");
+  for (const file of seen) {
+    assert.ok(allowed.has(`!src/${file}`), `.assetsignore publishes src/${file}`);
+  }
+});
+
 test("all eight ride quick-message templates have English and Spanish copy", () => {
   assert.deepEqual(Object.keys(quickMessageTranslations).sort(), [
     "at_door", "at_pickup", "coming_out", "on_my_way", "rideshare_zone", "running_late", "two_minutes", "waiting",
