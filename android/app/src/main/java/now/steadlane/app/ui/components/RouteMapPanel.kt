@@ -45,6 +45,8 @@ import now.steadlane.app.data.MapLocation
 import now.steadlane.app.data.RouteGeometry
 import now.steadlane.app.data.RoutePoint
 import now.steadlane.app.data.RouteStop
+import now.steadlane.app.ui.i18n.LocalAppLanguage
+import now.steadlane.app.ui.i18n.translate
 import kotlin.math.asinh
 import kotlin.math.floor
 import kotlin.math.ln
@@ -82,6 +84,7 @@ internal fun RouteMapPanel(
     heightDp: Int = 236,
     overlay: (@Composable BoxScope.() -> Unit)? = null,
 ) {
+    val language = LocalAppLanguage.current
     var size by remember { mutableStateOf(IntSize.Zero) }
     val displayDensity = LocalDensity.current
     val colorScheme = MaterialTheme.colorScheme
@@ -162,7 +165,9 @@ internal fun RouteMapPanel(
             .widthIn(max = 640.dp)
             .fillMaxWidth()
             .height(heightDp.dp)
-            .semantics { contentDescription = "$mapDescription Pickup is marked with a circle; the destination is marked with a square." },
+            .semantics {
+                contentDescription = "$mapDescription " + translate(language, "Pickup is marked with a circle; the destination is marked with a square.", "La recogida está marcada con un círculo; el destino está marcado con un cuadrado.")
+            },
     ) {
         Canvas(
             modifier = Modifier
@@ -255,11 +260,11 @@ internal fun RouteMapPanel(
         ) {
             Text(
                 text = when {
-                    plan == null -> "Route unavailable"
-                    mapLoading -> "Loading route map…"
-                    loadedCount == 0 && mapFailed -> "Map unavailable · route shown"
-                    mapFailed -> "Some map tiles unavailable"
-                    else -> "Driving route"
+                    plan == null -> translate(language, "Route unavailable", "Ruta no disponible")
+                    mapLoading -> translate(language, "Loading route map…", "Cargando mapa de ruta…")
+                    loadedCount == 0 && mapFailed -> translate(language, "Map unavailable · route shown", "Mapa no disponible · ruta mostrada")
+                    mapFailed -> translate(language, "Some map tiles unavailable", "Algunos mosaicos del mapa no están disponibles")
+                    else -> translate(language, "Driving route", "Ruta en auto")
                 },
                 modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp),
                 style = MaterialTheme.typography.labelMedium,
@@ -291,6 +296,7 @@ internal fun RoutePreview(
     modifier: Modifier = Modifier,
     heightDp: Int = 112,
 ) {
+    val language = LocalAppLanguage.current
     val colorScheme = MaterialTheme.colorScheme
     val route = remember(geometry) { makePreviewRoute(geometry) }
     Box(
@@ -366,7 +372,7 @@ internal fun RoutePreview(
                 color = colorScheme.surface.copy(alpha = 0.92f),
                 shape = RoundedCornerShape(10.dp),
             ) {
-                Text("Route preview unavailable", modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp), style = MaterialTheme.typography.labelMedium)
+                Text(translate(language, "Route preview unavailable", "Vista previa de ruta no disponible"), modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp), style = MaterialTheme.typography.labelMedium)
             }
         }
     }

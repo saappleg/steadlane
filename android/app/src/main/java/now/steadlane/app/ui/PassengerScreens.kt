@@ -3,6 +3,7 @@ package now.steadlane.app.ui
 import android.app.DatePickerDialog
 import android.app.TimePickerDialog
 import android.text.format.DateFormat
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -21,6 +22,7 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -51,6 +53,7 @@ import java.time.LocalDateTime
 import java.time.LocalTime
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
+import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.UUID
@@ -81,6 +84,18 @@ import now.steadlane.app.ui.components.responsiveMapHeightDp
 import now.steadlane.app.ui.components.ScreenContent
 import now.steadlane.app.ui.components.ScreenHeading
 import now.steadlane.app.ui.components.SolidPanel
+import now.steadlane.app.ui.i18n.AppLanguage
+import now.steadlane.app.ui.i18n.LocalAppLanguage
+import now.steadlane.app.ui.i18n.trNow
+
+private const val NO_DRIVER_CANCELLATION_MESSAGE_ES =
+    "Todos los conductores aptos rechazaron la solicitud o no estaban disponibles, así que esta solicitud se canceló. Steadlane está liberando o conciliando la autorización de la tarjeta; revisa el estado del pago abajo. Busca otro servicio de viajes compartidos para este trayecto."
+
+private const val BOOK_AGAIN_STOPS_REASON_ES =
+    "Reservar de nuevo no está disponible para viajes con paradas. Busca las direcciones otra vez para reservar un viaje similar."
+
+private fun appLocaleFor(language: AppLanguage): Locale =
+    if (language == AppLanguage.ES) Locale.forLanguageTag("es") else Locale.ENGLISH
 
 internal const val NO_DRIVER_CANCELLATION_MESSAGE =
     "All eligible drivers declined or were unavailable, so this request was cancelled. Steadlane is releasing or reconciling the card authorization; check the payment status below. Please check another rideshare app for this trip."
@@ -270,8 +285,17 @@ internal fun PassengerPlanScreen(
     var loading by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
+    val appLocale = appLocaleFor(LocalAppLanguage.current)
     val lifecycleOwner = LocalLifecycleOwner.current
     var activeRide by remember { mutableStateOf<Booking?>(null) }
+    val savedPlacesStore = remember(context) { SavedPlacesStore(context) }
+    var savedPlaces by remember(savedPlacesStore) { mutableStateOf(savedPlacesStore.load()) }
+    var pickupSelectionRevision by remember { mutableStateOf(0) }
+    var destinationSelectionRevision by remember { mutableStateOf(0) }
+    var savedPlaceTarget by rememberSaveable { mutableStateOf<String?>(null) }
+    var savedPlaceLabel by rememberSaveable { mutableStateOf("") }
+    var savedPlaceError by remember { mutableStateOf<String?>(null) }
+    var showManageSavedPlaces by rememberSaveable { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
         if (initialDraft != null) onInitialDraftConsumed()
@@ -346,7 +370,7 @@ internal fun PassengerPlanScreen(
             rebookSourceId = source.id
             rebookSourceAt = source.pickupAt
         } else {
-            error = "This ride’s pickup or destination is unavailable. Search for the addresses again."
+            error = trNow("This ride’s pickup or destination is unavailable. Search for the addresses again.", "La recogida o el destino de este viaje no está disponible. Busca las direcciones de nuevo.")
             rebookSourceId = null
             rebookSourceAt = null
         }
@@ -386,6 +410,36 @@ internal fun PassengerPlanScreen(
         }.show()
     }
 
+    fun chooseQuickPickup(option: QuickPickupOption) {
+        pickupAt = quickPickupInstant(Instant.now(), option)
+        quote = null
+        editingTrip = true
+        error = null
+    }
+
+    fun useSavedPlace(saved: SavedPlace, forPickup: Boolean) {
+        if (forPickup) {
+            pickup = saved.place
+            prefillPickup = saved.place
+            pickupSelectionRevision += 1
+        } else {
+            destination = saved.place
+            prefillDestination = saved.place
+            destinationSelectionRevision += 1
+        }
+        rebookSourceId = null
+        rebookSourceAt = null
+        quote = null
+        editingTrip = true
+        error = null
+    }
+
+    fun openSavePlaceDialog(target: String) {
+        savedPlaceTarget = target
+        savedPlaceLabel = ""
+        savedPlaceError = null
+    }
+
     val showingEstimate = quote != null && !editingTrip
 
     if (showingEstimate) {
@@ -399,15 +453,15 @@ internal fun PassengerPlanScreen(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text("ROUTE ESTIMATE", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                    Text(trNow("ROUTE ESTIMATE", "ESTIMACIÓN DE RUTA"), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
                     Text(
-                        "Your route",
+                        trNow("Your route", "Tu ruta"),
                         style = MaterialTheme.typography.headlineMedium,
                         modifier = Modifier.semantics { heading() },
                     )
                 }
                 TextButton(onClick = { editingTrip = true }, modifier = Modifier.height(48.dp)) {
-                    Text("Edit trip")
+                    Text(trNow("Edit trip", "Editar viaje"))
                 }
             }
             quote?.let { result ->
@@ -430,30 +484,54 @@ internal fun PassengerPlanScreen(
             ActiveRideBanner(activeRide, onOpenRide)
             if (rebookSourceId != null) RebookNotice(rebookSourceAt)
             ScreenHeading(
-                eyebrow = "Ride",
-                title = "Where to?",
-                detail = "Search for an address or place to check its route and fare estimate.",
+                eyebrow = trNow("Ride", "Viaje"),
+                title = trNow("Where to?", "¿A dónde vas?"),
+                detail = trNow(
+                    "Search for an address or place to check its route and fare estimate.",
+                    "Busca una dirección o un lugar para ver su ruta y la estimación de tarifa.",
+                ),
             )
             SolidPanel {
                 Text(
-                    "Choose your stops",
+                    trNow("Choose your stops", "Elige tus paradas"),
                     style = MaterialTheme.typography.titleLarge,
                     modifier = Modifier.semantics { heading() },
                 )
                 AddressLookup(
-                    label = "Pickup",
+                    label = trNow("Pickup", "Recogida"),
                     onSearch = graph.api::searchAddresses,
                     onSelectionChanged = { selected -> pickup = selected; rebookSourceId = null; rebookSourceAt = null; quote = null; editingTrip = true },
                     endpoint = AddressEndpoint.PICKUP,
                     initialSelection = prefillPickup,
+                    selectionRevision = pickupSelectionRevision,
+                )
+                SavedPlaceActions(
+                    endpointLabel = "pickup",
+                    savedPlaces = savedPlaces,
+                    onApply = { useSavedPlace(it, forPickup = true) },
+                    canSave = validSavedPlace(pickup),
+                    onSave = { openSavePlaceDialog("pickup") },
                 )
                 AddressLookup(
-                    label = "Destination",
+                    label = trNow("Destination", "Destino"),
                     onSearch = graph.api::searchAddresses,
                     onSelectionChanged = { selected -> destination = selected; rebookSourceId = null; rebookSourceAt = null; quote = null; editingTrip = true },
                     endpoint = AddressEndpoint.DESTINATION,
                     initialSelection = prefillDestination,
+                    selectionRevision = destinationSelectionRevision,
                 )
+                SavedPlaceActions(
+                    endpointLabel = "destination",
+                    savedPlaces = savedPlaces,
+                    onApply = { useSavedPlace(it, forPickup = false) },
+                    canSave = validSavedPlace(destination),
+                    onSave = { openSavePlaceDialog("destination") },
+                )
+                if (savedPlaces.isNotEmpty()) {
+                    TextButton(onClick = { showManageSavedPlaces = true }, modifier = Modifier.height(48.dp)) {
+                        Text(trNow("Manage saved places", "Gestionar lugares guardados"))
+                    }
+                }
 
                 Divider(color = MaterialTheme.colorScheme.outlineVariant)
                 Row(
@@ -462,16 +540,37 @@ internal fun PassengerPlanScreen(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                        Text("Pickup time", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(trNow("Pickup time", "Hora de recogida"), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         Text(
-                            DateTimeFormatter.ofPattern("EEE, MMM d · h:mm a", Locale.getDefault())
+                            DateTimeFormatter.ofPattern("EEE, MMM d · h:mm a", appLocale)
                                 .withZone(ZoneId.systemDefault()).format(pickupAt),
                             style = MaterialTheme.typography.bodyLarge,
                         )
                     }
                     OutlinedButton(onClick = ::choosePickupDate, modifier = Modifier.height(48.dp)) {
-                        Text("Change")
+                        Text(trNow("Change", "Cambiar"))
                     }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    QuickPickupOption.entries.forEach { option ->
+                        OutlinedButton(
+                            onClick = { chooseQuickPickup(option) },
+                            modifier = Modifier.height(48.dp),
+                        ) { Text(option.label) }
+                    }
+                }
+                if (isAirportLabel(pickup?.label) || isAirportLabel(destination?.label)) {
+                    Text(
+                        trNow(
+                            "Flying in? Choose a pickup time at least 20 minutes after landing.",
+                            "¿Llegas en avión? Elige una hora de recogida al menos 20 minutos después de aterrizar.",
+                        ),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
 
                 Row(
@@ -480,19 +579,19 @@ internal fun PassengerPlanScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
                     Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                        Text("Passengers", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Text("$pickupCount of 6", style = MaterialTheme.typography.titleMedium)
+                        Text(trNow("Passengers", "Pasajeros"), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(trNow("$pickupCount of 6", "$pickupCount de 6"), style = MaterialTheme.typography.titleMedium)
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                         OutlinedButton(
                             onClick = { pickupCount = (pickupCount - 1).coerceAtLeast(1); quote = null; editingTrip = true },
                             enabled = pickupCount > 1,
-                            modifier = Modifier.height(48.dp).semantics { contentDescription = "Decrease passenger count" },
+                            modifier = Modifier.height(48.dp).semantics { contentDescription = trNow("Decrease passenger count", "Reducir número de pasajeros") },
                         ) { Text("−") }
                         OutlinedButton(
                             onClick = { pickupCount = (pickupCount + 1).coerceAtMost(6); quote = null; editingTrip = true },
                             enabled = pickupCount < 6,
-                            modifier = Modifier.height(48.dp).semantics { contentDescription = "Increase passenger count" },
+                            modifier = Modifier.height(48.dp).semantics { contentDescription = trNow("Increase passenger count", "Aumentar número de pasajeros") },
                         ) { Text("+") }
                     }
                 }
@@ -503,13 +602,13 @@ internal fun PassengerPlanScreen(
                         val chosenDestination = destination
                         val rebookId = rebookSourceId
                         if (chosenPickup == null || chosenDestination == null) {
-                            error = "Choose a pickup and destination from the search results."
+                            error = trNow("Choose a pickup and destination from the search results.", "Elige una recogida y un destino de los resultados de búsqueda.")
                         } else if (rebookId == null && (chosenPickup.placeId.isBlank() || chosenDestination.placeId.isBlank())) {
-                            error = "Choose a pickup and destination from the search results."
+                            error = trNow("Choose a pickup and destination from the search results.", "Elige una recogida y un destino de los resultados de búsqueda.")
                         } else if (rebookId == null && chosenPickup.placeId == chosenDestination.placeId) {
-                            error = "Choose a different pickup and destination."
+                            error = trNow("Choose a different pickup and destination.", "Elige una recogida y un destino diferentes.")
                         } else if (pickupAt.isBefore(Instant.now().plusSeconds(300))) {
-                            error = "Choose a pickup time at least five minutes from now."
+                            error = trNow("Choose a pickup time at least five minutes from now.", "Elige una hora de recogida al menos cinco minutos a partir de ahora.")
                         } else {
                             error = null
                             loading = true
@@ -532,7 +631,7 @@ internal fun PassengerPlanScreen(
                                     }
                                     editingTrip = false
                                 } catch (cause: Exception) {
-                                    error = cause.message ?: "The route estimate could not be calculated."
+                                    error = cause.message ?: trNow("The route estimate could not be calculated.", "No se pudo calcular la estimación de la ruta.")
                                 } finally {
                                     loading = false
                                 }
@@ -542,12 +641,147 @@ internal fun PassengerPlanScreen(
                     enabled = !loading,
                     modifier = Modifier.fillMaxWidth().height(52.dp),
                 ) {
-                    Text(if (loading) "Calculating route…" else "See route and fare")
+                    Text(if (loading) trNow("Calculating route…", "Calculando ruta…") else trNow("See route and fare", "Ver ruta y tarifa"))
                 }
             }
 
             error?.let { ErrorMessage(it) }
-            if (loading) LoadingMessage("Getting driving distance and fare…")
+            if (loading) LoadingMessage(trNow("Getting driving distance and fare…", "Obteniendo distancia de conducción y tarifa…"))
+        }
+    }
+
+    savedPlaceTarget?.let { target ->
+        val isPickup = target == "pickup"
+        val selectedPlace = if (isPickup) pickup else destination
+        AlertDialog(
+            onDismissRequest = { savedPlaceTarget = null },
+            title = { Text(if (isPickup) trNow("Save pickup", "Guardar recogida") else trNow("Save destination", "Guardar destino")) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(selectedPlace?.label.orEmpty(), style = MaterialTheme.typography.bodyMedium)
+                    OutlinedTextField(
+                        value = savedPlaceLabel,
+                        onValueChange = {
+                            savedPlaceLabel = it.take(MAX_SAVED_PLACE_LABEL_LENGTH + 8)
+                            savedPlaceError = null
+                        },
+                        label = { Text(trNow("Label", "Etiqueta")) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Text(
+                        trNow(
+                            "Use a short name like Home or Work. You can save up to $MAX_SAVED_PLACES places.",
+                            "Usa un nombre corto como Casa o Trabajo. Puedes guardar hasta $MAX_SAVED_PLACES lugares.",
+                        ),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    savedPlaceError?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error) }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val place = selectedPlace
+                        if (place == null) {
+                            savedPlaceError = trNow("Choose a pickup or destination from search results first.", "Primero elige una recogida o un destino de los resultados de búsqueda.")
+                        } else {
+                            val updated = addOrReplaceSavedPlace(savedPlaces, savedPlaceLabel, place)
+                            if (updated == null) {
+                                savedPlaceError = when {
+                                    normalizeSavedPlaceLabel(savedPlaceLabel) == null -> trNow(
+                                        "Enter a label from 1 to $MAX_SAVED_PLACE_LABEL_LENGTH characters.",
+                                        "Escribe una etiqueta de 1 a $MAX_SAVED_PLACE_LABEL_LENGTH caracteres.",
+                                    )
+                                    savedPlaces.size >= MAX_SAVED_PLACES && savedPlaces.none { it.label.equals(savedPlaceLabel.trim(), ignoreCase = true) } -> trNow(
+                                        "You can save up to $MAX_SAVED_PLACES places. Remove one first.",
+                                        "Puedes guardar hasta $MAX_SAVED_PLACES lugares. Elimina uno primero.",
+                                    )
+                                    else -> trNow("This place could not be saved.", "No se pudo guardar este lugar.")
+                                }
+                            } else {
+                                savedPlaces = updated
+                                savedPlacesStore.save(updated)
+                                savedPlaceTarget = null
+                                savedPlaceError = null
+                            }
+                        }
+                    },
+                    modifier = Modifier.height(48.dp),
+                ) { Text(trNow("Save", "Guardar")) }
+            },
+            dismissButton = {
+                TextButton(onClick = { savedPlaceTarget = null }, modifier = Modifier.height(48.dp)) { Text(trNow("Cancel", "Cancelar")) }
+            },
+        )
+    }
+
+    if (showManageSavedPlaces) {
+        AlertDialog(
+            onDismissRequest = { showManageSavedPlaces = false },
+            title = { Text(trNow("Saved places", "Lugares guardados")) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    if (savedPlaces.isEmpty()) {
+                        Text(trNow("No saved places yet.", "Aún no tienes lugares guardados."), style = MaterialTheme.typography.bodyMedium)
+                    }
+                    savedPlaces.forEach { saved ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(saved.label, style = MaterialTheme.typography.titleMedium)
+                                Text(saved.place.label, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            }
+                            TextButton(
+                                onClick = {
+                                    val updated = removeSavedPlace(savedPlaces, saved.label)
+                                    savedPlaces = updated
+                                    savedPlacesStore.save(updated)
+                                },
+                                modifier = Modifier.height(48.dp).semantics { contentDescription = trNow("Remove ${saved.label}", "Eliminar ${saved.label}") },
+                            ) { Text(trNow("Remove", "Eliminar")) }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showManageSavedPlaces = false }, modifier = Modifier.height(48.dp)) { Text(trNow("Done", "Listo")) }
+            },
+        )
+    }
+}
+
+@Composable
+private fun SavedPlaceActions(
+    endpointLabel: String,
+    savedPlaces: List<SavedPlace>,
+    onApply: (SavedPlace) -> Unit,
+    canSave: Boolean,
+    onSave: () -> Unit,
+) {
+    val endpointDisplay = if (endpointLabel == "pickup") trNow("pickup", "recogida") else trNow("destination", "destino")
+    if (savedPlaces.isNotEmpty()) {
+        Row(
+            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            savedPlaces.forEach { saved ->
+                OutlinedButton(
+                    onClick = { onApply(saved) },
+                    modifier = Modifier.height(48.dp).semantics {
+                        contentDescription = trNow("Use ${saved.label} for $endpointLabel", "Usar ${saved.label} para $endpointDisplay")
+                    },
+                ) { Text(saved.label) }
+            }
+        }
+    }
+    if (canSave) {
+        TextButton(onClick = onSave, modifier = Modifier.height(48.dp)) {
+            Text(trNow("Save $endpointLabel for later", "Guardar $endpointDisplay para después"))
         }
     }
 }
@@ -562,16 +796,16 @@ private fun ActiveRideBanner(ride: Booking?, onOpenRide: (String) -> Unit) {
         modifier = Modifier.fillMaxWidth(),
     ) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text("RIDE IN PROGRESS", style = MaterialTheme.typography.labelLarge)
+            Text(trNow("RIDE IN PROGRESS", "VIAJE EN CURSO"), style = MaterialTheme.typography.labelLarge)
             Text(statusLabel(active.status, active.driverOnOtherRideAt), style = MaterialTheme.typography.titleMedium)
             Text(
-                "To ${active.destinationLabel}",
+                trNow("To ${active.destinationLabel}", "A ${active.destinationLabel}"),
                 style = MaterialTheme.typography.bodyMedium,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
             OutlinedButton(onClick = { onOpenRide(active.id) }, modifier = Modifier.height(48.dp)) {
-                Text("View ride")
+                Text(trNow("View ride", "Ver viaje"))
             }
         }
     }
@@ -586,12 +820,18 @@ private fun RebookNotice(rebookSourceAt: String?) {
         modifier = Modifier.fillMaxWidth(),
     ) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-            Text("Booking again from an earlier ride", style = MaterialTheme.typography.titleSmall)
+            Text(trNow("Booking again from an earlier ride", "Reservando de nuevo desde un viaje anterior"), style = MaterialTheme.typography.titleSmall)
             Text(
                 if (!rebookSourceAt.isNullOrBlank()) {
-                    "This quote uses the pickup and destination from ${formatRideTime(rebookSourceAt)}. The pickup time and passenger count are new."
+                    trNow(
+                        "This quote uses the pickup and destination from ${formatRideTime(rebookSourceAt)}. The pickup time and passenger count are new.",
+                        "Esta cotización usa la recogida y el destino de ${formatRideTime(rebookSourceAt)}. La hora de recogida y la cantidad de pasajeros son nuevas.",
+                    )
                 } else {
-                    "This quote uses the pickup and destination from an earlier ride. The pickup time and passenger count are new."
+                    trNow(
+                        "This quote uses the pickup and destination from an earlier ride. The pickup time and passenger count are new.",
+                        "Esta cotización usa la recogida y el destino de un viaje anterior. La hora de recogida y la cantidad de pasajeros son nuevas.",
+                    )
                 },
                 style = MaterialTheme.typography.bodyMedium,
             )
@@ -608,7 +848,7 @@ private fun GuestPlannerHeader(onSignIn: () -> Unit) {
     ) {
         BrandLockup(markSize = 32.dp)
         TextButton(onClick = onSignIn, modifier = Modifier.height(48.dp)) {
-            Text("Sign in")
+            Text(trNow("Sign in", "Iniciar sesión"))
         }
     }
 }
@@ -626,16 +866,26 @@ private fun EstimateResult(
     onOpenRide: (String) -> Unit,
 ) {
     var showFareBreakdown by remember(quote.id) { mutableStateOf(false) }
+    val appLocale = appLocaleFor(LocalAppLanguage.current)
     val backdropBlurEnabled = rememberBackdropBlurEnabled()
     val fareLabel = moneyFromDollars(quote.fare.total ?: quote.fare.knownSubtotal, quote.fare.currency)
     val mapHeightDp = responsiveMapHeightDp(maxDp = 420)
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Text("Five extra minutes are free. Additional travel is $0.30/min, one cent per two seconds. Stop waits are excluded. Pay separately after the ride. A failed extra payment pauses new bookings until paid. Balances under $0.50 are waived.", style = MaterialTheme.typography.bodyMedium)
+        Text(
+            trNow(
+                "Five extra minutes are free. Additional travel is $0.30/min, one cent per two seconds. Stop waits are excluded. Pay separately after the ride. A failed extra payment pauses new bookings until paid. Balances under $0.50 are waived.",
+                "Cinco minutos adicionales son gratis. El recorrido adicional cuesta $0.30/min, un centavo cada dos segundos. Las esperas en paradas no están incluidas. Paga por separado después del viaje. Un pago adicional fallido pausa nuevas reservas hasta que se pague. Los saldos menores a $0.50 se condonan.",
+            ),
+            style = MaterialTheme.typography.bodyMedium,
+        )
         RouteMapPanel(
             graph = graph,
             geometry = quote.geometry,
             stops = quote.stops,
-            mapDescription = "Map for the selected driving route, ${"%.1f".format(Locale.US, quote.distanceMiles)} miles.",
+            mapDescription = trNow(
+                "Map for the selected driving route, ${"%.1f".format(appLocale, quote.distanceMiles)} miles.",
+                "Mapa de la ruta de conducción seleccionada, ${"%.1f".format(appLocale, quote.distanceMiles)} millas.",
+            ),
             heightDp = mapHeightDp,
             overlay = {
                 FrostedOverlayPanel(
@@ -649,20 +899,20 @@ private fun EstimateResult(
                     ) {
                         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
                             Text(
-                                if (quote.fare.total == null) "KNOWN SUBTOTAL" else "ESTIMATED FARE",
+                                if (quote.fare.total == null) trNow("KNOWN SUBTOTAL", "SUBTOTAL CONOCIDO") else trNow("ESTIMATED FARE", "TARIFA ESTIMADA"),
                                 style = MaterialTheme.typography.labelMedium,
                                 color = MaterialTheme.colorScheme.primary,
                             )
                             Text(fareLabel, style = MaterialTheme.typography.displaySmall)
                         }
                         Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(1.dp)) {
-                            Text("${"%.1f".format(Locale.US, quote.distanceMiles)} mi", style = MaterialTheme.typography.titleLarge)
+                            Text(trNow("${"%.1f".format(appLocale, quote.distanceMiles)} mi", "${"%.1f".format(appLocale, quote.distanceMiles)} mi"), style = MaterialTheme.typography.titleLarge)
                             Text("${quote.durationMinutes.toInt()} min", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     }
                     Text(
-                        if (quote.fare.provisional) "Provisional beta estimate · not a confirmed fare"
-                        else "Estimate from the selected route and current fare configuration",
+                        if (quote.fare.provisional) trNow("Provisional beta estimate · not a confirmed fare", "Estimación beta provisional · tarifa no confirmada")
+                        else trNow("Estimate from the selected route and current fare configuration", "Estimación según la ruta seleccionada y la configuración de tarifas actual"),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -671,25 +921,25 @@ private fun EstimateResult(
         )
         SolidPanel {
             Text(
-                "Trip details",
+                trNow("Trip details", "Detalles del viaje"),
                 style = MaterialTheme.typography.titleLarge,
                 modifier = Modifier.semantics { heading() },
             )
             Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
-                RouteStopSummary("Pickup", pickupLabel)
-                RouteStopSummary("Destination", destinationLabel)
+                RouteStopSummary(trNow("Pickup", "Recogida"), pickupLabel)
+                RouteStopSummary(trNow("Destination", "Destino"), destinationLabel)
             }
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 RideMetricWell(
-                    label = "Pickup time",
-                    value = DateTimeFormatter.ofPattern("EEE, MMM d · h:mm a", Locale.getDefault())
+                    label = trNow("Pickup time", "Hora de recogida"),
+                    value = DateTimeFormatter.ofPattern("EEE, MMM d · h:mm a", appLocale)
                         .withZone(ZoneId.systemDefault()).format(pickupAt),
                     modifier = Modifier.weight(1f),
                 )
                 RideMetricWell(
-                    label = "Passengers",
+                    label = trNow("Passengers", "Pasajeros"),
                     value = "$passengerCount",
-                    supportingText = if (passengerCount == 1) "one rider" else "riders",
+                    supportingText = if (passengerCount == 1) trNow("one rider", "1 pasajero") else trNow("riders", "pasajeros"),
                     modifier = Modifier.weight(1f),
                 )
             }
@@ -698,20 +948,23 @@ private fun EstimateResult(
                 onClick = { showFareBreakdown = !showFareBreakdown },
                 modifier = Modifier.height(48.dp),
             ) {
-                Text(if (showFareBreakdown) "Hide fare breakdown" else "View fare breakdown")
+                Text(if (showFareBreakdown) trNow("Hide fare breakdown", "Ocultar desglose de tarifa") else trNow("View fare breakdown", "Ver desglose de tarifa"))
             }
             if (showFareBreakdown) {
-                FareLine(if (quote.fare.total == null) "Known subtotal" else "Estimated fare", quote.fare.total ?: quote.fare.knownSubtotal, quote.fare.currency)
-                FareLine("Base fare", quote.fare.baseFare, quote.fare.currency)
-                FareLine("Distance", quote.fare.distanceCharge, quote.fare.currency)
-                FareLine("Time", quote.fare.durationCharge, quote.fare.currency)
+                FareLine(if (quote.fare.total == null) trNow("Known subtotal", "Subtotal conocido") else trNow("Estimated fare", "Tarifa estimada"), quote.fare.total ?: quote.fare.knownSubtotal, quote.fare.currency)
+                FareLine(trNow("Base fare", "Tarifa base"), quote.fare.baseFare, quote.fare.currency)
+                FareLine(trNow("Distance", "Distancia"), quote.fare.distanceCharge, quote.fare.currency)
+                FareLine(trNow("Time", "Tiempo"), quote.fare.durationCharge, quote.fare.currency)
                 if (quote.fare.minimumAdjustment != null && quote.fare.minimumAdjustment > 0) {
-                    FareLine("Minimum fare adjustment", quote.fare.minimumAdjustment, quote.fare.currency)
+                    FareLine(trNow("Minimum fare adjustment", "Ajuste de tarifa mínima"), quote.fare.minimumAdjustment, quote.fare.currency)
                 }
-                FareLine("Booking fee", quote.fare.bookingFee, quote.fare.currency)
+                FareLine(trNow("Booking fee", "Cargo por reserva"), quote.fare.bookingFee, quote.fare.currency)
             }
             Text(
-                "The shown fare is an estimate. The exact authorization and any final charge are confirmed in the secure payment sheet.",
+                trNow(
+                    "The shown fare is an estimate. The exact authorization and any final charge are confirmed in the secure payment sheet.",
+                    "La tarifa mostrada es una estimación. La autorización exacta y cualquier cargo final se confirman en la hoja de pago segura.",
+                ),
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -719,17 +972,20 @@ private fun EstimateResult(
         if (guestMode) {
             SolidPanel {
                 Text(
-                    "Ready to request this ride?",
+                    trNow("Ready to request this ride?", "¿Quieres solicitar este viaje?"),
                     style = MaterialTheme.typography.titleLarge,
                     modifier = Modifier.semantics { heading() },
                 )
                 Text(
-                    "Sign in to choose a driver, save favorites, and continue to secure card authorization.",
+                    trNow(
+                        "Sign in to choose a driver, save favorites, and continue to secure card authorization.",
+                        "Inicia sesión para elegir un conductor, guardar favoritos y continuar con la autorización segura de la tarjeta.",
+                    ),
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 Button(onClick = onSignIn, modifier = Modifier.fillMaxWidth().height(52.dp)) {
-                    Text("Sign in to continue")
+                    Text(trNow("Sign in to continue", "Iniciar sesión para continuar"))
                 }
             }
         } else {
@@ -787,7 +1043,7 @@ private fun CustomerDispatchRequestSection(
                 selectedDriverId = null
             }
         } catch (cause: Exception) {
-            directoryError = cause.message ?: "Public driver options could not be loaded."
+            directoryError = cause.message ?: trNow("Public driver options could not be loaded.", "No se pudieron cargar las opciones públicas de conductores.")
         } finally {
             directoryLoading = false
         }
@@ -805,7 +1061,7 @@ private fun CustomerDispatchRequestSection(
                 favoriteIds = graph.api.saveCustomerFavoriteIds(nextIds)
             } catch (cause: Exception) {
                 favoriteIds = previous
-                favoriteError = cause.message ?: "Favorite drivers could not be saved."
+                favoriteError = cause.message ?: trNow("Favorite drivers could not be saved.", "No se pudieron guardar los conductores favoritos.")
             } finally {
                 savingFavorites = false
             }
@@ -827,29 +1083,38 @@ private fun CustomerDispatchRequestSection(
 
     SolidPanel {
         if (!graph.config.driverProfilesEnabled) {
-            FeatureClosed("Driver selection is closed", "The public driver directory and favorites stay off until their launch gate passes.")
+            FeatureClosed(
+                trNow("Driver selection is closed", "La selección de conductor está cerrada"),
+                trNow(
+                    "The public driver directory and favorites stay off until their launch gate passes.",
+                    "El directorio público de conductores y los favoritos permanecen desactivados hasta que se cumplan los requisitos de lanzamiento.",
+                ),
+            )
         } else {
         Text(
-            "Choose a driver",
+            trNow("Choose a driver", "Elige un conductor"),
             style = MaterialTheme.typography.titleLarge,
             modifier = Modifier.semantics { heading() },
         )
         Text(
-            "Only drivers who chose to appear publicly are listed. Availability is checked for this pickup time.",
+            trNow(
+                "Only drivers who chose to appear publicly are listed. Availability is checked for this pickup time.",
+                "Solo se muestran los conductores que eligieron aparecer públicamente. La disponibilidad se comprueba para esta hora de recogida.",
+            ),
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
-        Text("Preferred driver", style = MaterialTheme.typography.titleMedium)
+        Text(trNow("Preferred driver", "Conductor preferido"), style = MaterialTheme.typography.titleMedium)
         androidx.compose.foundation.layout.Box {
             OutlinedButton(
                 onClick = { driverMenuExpanded = true },
                 modifier = Modifier.fillMaxWidth().height(48.dp),
             ) {
-                Text(currentDrivers.firstOrNull { it.id == selectedDriverId }?.displayName ?: "No driver preference")
+                Text(currentDrivers.firstOrNull { it.id == selectedDriverId }?.displayName ?: trNow("No driver preference", "Sin preferencia de conductor"))
             }
             DropdownMenu(expanded = driverMenuExpanded, onDismissRequest = { driverMenuExpanded = false }) {
                 DropdownMenuItem(
-                    text = { Text("No driver preference") },
+                    text = { Text(trNow("No driver preference", "Sin preferencia de conductor")) },
                     onClick = { selectedDriverId = null; driverMenuExpanded = false },
                 )
                 sortedDrivers.forEach { driver ->
@@ -860,9 +1125,9 @@ private fun CustomerDispatchRequestSection(
                                 Text(driver.displayName)
                                 Text(
                                     when (driver.available) {
-                                        true -> if (driver.isFavorite) "Favorite · available" else "Available for this time"
-                                        false -> "Unavailable for this time"
-                                        null -> "Availability not confirmed"
+                                        true -> if (driver.isFavorite) trNow("Favorite · available", "Favorito · disponible") else trNow("Available for this time", "Disponible para esta hora")
+                                        false -> trNow("Unavailable for this time", "No disponible para esta hora")
+                                        null -> trNow("Availability not confirmed", "Disponibilidad no confirmada")
                                     },
                                     style = MaterialTheme.typography.labelMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -875,51 +1140,51 @@ private fun CustomerDispatchRequestSection(
             }
         }
 
-        Text("Favorite drivers", style = MaterialTheme.typography.titleMedium)
+        Text(trNow("Favorite drivers", "Conductores favoritos"), style = MaterialTheme.typography.titleMedium)
         if (directoryLoading && drivers == null) {
-            LoadingMessage("Loading public driver options…")
+            LoadingMessage(trNow("Loading public driver options…", "Cargando opciones públicas de conductores…"))
         } else if (directoryError != null) {
             Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                Text("Driver options are unavailable", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.titleMedium)
+                Text(trNow("Driver options are unavailable", "Las opciones de conductores no están disponibles"), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.titleMedium)
                 Text(directoryError!!, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                TextButton(onClick = { scope.launch { loadDirectory() } }, modifier = Modifier.height(48.dp)) { Text("Retry") }
+                TextButton(onClick = { scope.launch { loadDirectory() } }, modifier = Modifier.height(48.dp)) { Text(trNow("Retry", "Reintentar")) }
             }
         } else if (sortedDrivers.isEmpty() && favoriteIds.isEmpty()) {
-            EmptyMessage("No public drivers available", "You can request a ride without choosing a driver.")
+            EmptyMessage(trNow("No public drivers available", "No hay conductores públicos disponibles"), trNow("You can request a ride without choosing a driver.", "Puedes solicitar un viaje sin elegir un conductor."))
         } else {
             favoriteIds.forEachIndexed { index, id ->
                 val driver = currentDrivers.firstOrNull { it.id == id }
-                val favoriteName = driver?.displayName ?: "saved driver"
+                val favoriteName = driver?.displayName ?: trNow("saved driver", "conductor guardado")
                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        DriverNameMark(driver?.displayName ?: "Saved driver", modifier = Modifier.size(42.dp))
+                        DriverNameMark(driver?.displayName ?: trNow("Saved driver", "Conductor guardado"), modifier = Modifier.size(42.dp))
                         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Text(
-                                driver?.displayName ?: "Saved driver no longer listed",
+                                driver?.displayName ?: trNow("Saved driver no longer listed", "El conductor guardado ya no aparece"),
                                 style = MaterialTheme.typography.titleMedium,
                             )
-                            Text("Favorite ${index + 1}", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(trNow("Favorite ${index + 1}", "Favorito ${index + 1}"), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                         TextButton(
                             onClick = { saveFavorites(favoriteIds.toMutableList().apply { add(index - 1, removeAt(index)) }) },
                             enabled = !savingFavorites && index > 0,
-                            modifier = Modifier.size(48.dp).semantics { contentDescription = "Move $favoriteName up in favorites" },
+                            modifier = Modifier.size(48.dp).semantics { contentDescription = trNow("Move $favoriteName up in favorites", "Subir a $favoriteName en favoritos") },
                         ) { Text("↑") }
                         TextButton(
                             onClick = { saveFavorites(favoriteIds.toMutableList().apply { add(index + 1, removeAt(index)) }) },
                             enabled = !savingFavorites && index < favoriteIds.lastIndex,
-                            modifier = Modifier.size(48.dp).semantics { contentDescription = "Move $favoriteName down in favorites" },
+                            modifier = Modifier.size(48.dp).semantics { contentDescription = trNow("Move $favoriteName down in favorites", "Bajar a $favoriteName en favoritos") },
                         ) { Text("↓") }
                     }
                     TextButton(
                         onClick = { saveFavorites(favoriteIds.filterNot { it == id }) },
                         enabled = !savingFavorites,
-                        modifier = Modifier.height(48.dp).semantics { contentDescription = "Remove $favoriteName from favorites" },
-                    ) { Text("Remove favorite") }
+                        modifier = Modifier.height(48.dp).semantics { contentDescription = trNow("Remove $favoriteName from favorites", "Quitar a $favoriteName de favoritos") },
+                    ) { Text(trNow("Remove favorite", "Quitar de favoritos")) }
                 }
                 if (index != favoriteIds.lastIndex) Divider(color = MaterialTheme.colorScheme.outlineVariant)
             }
@@ -936,23 +1201,29 @@ private fun CustomerDispatchRequestSection(
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(driver.displayName, style = MaterialTheme.typography.titleMedium)
                                 Text(
-                                    "${driver.vehicle.color} ${driver.vehicle.make} ${driver.vehicle.model} · from ${driver.hometown}",
+                                    trNow(
+                                        "${driver.vehicle.color} ${driver.vehicle.make} ${driver.vehicle.model} · from ${driver.hometown}",
+                                        "${driver.vehicle.color} ${driver.vehicle.make} ${driver.vehicle.model} · de ${driver.hometown}",
+                                    ),
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                                 Text(
-                                    if (driver.ratingCount > 0) "★ ${"%.1f".format(Locale.US, driver.averageRating)} · ${driver.ratingCount} rides rated"
-                                    else "New driver · no ratings yet",
+                                    if (driver.ratingCount > 0) "★ ${"%.1f".format(Locale.US, driver.averageRating)} · " + trNow(
+                                        "${driver.ratingCount} rides rated",
+                                        if (driver.ratingCount == 1) "1 viaje calificado" else "${driver.ratingCount} viajes calificados",
+                                    )
+                                    else trNow("New driver · no ratings yet", "Conductor nuevo · aún sin calificaciones"),
                                     style = MaterialTheme.typography.labelLarge,
                                     color = MaterialTheme.colorScheme.primary,
                                 )
-                                if (driver.languages.isNotEmpty()) Text("Languages · ${driver.languages.joinToString()}", style = MaterialTheme.typography.bodySmall)
+                                if (driver.languages.isNotEmpty()) Text(trNow("Languages · ${driver.languages.joinToString()}", "Idiomas · ${driver.languages.joinToString()}"), style = MaterialTheme.typography.bodySmall)
                                 if (driver.drivingStory.isNotBlank()) Text(driver.drivingStory, style = MaterialTheme.typography.bodySmall, maxLines = 3)
                                 Text(
                                     when (driver.available) {
-                                        true -> "Available for this pickup time"
-                                        false -> "Unavailable for this pickup time"
-                                        null -> "Availability not confirmed"
+                                        true -> trNow("Available for this pickup time", "Disponible para esta hora de recogida")
+                                        false -> trNow("Unavailable for this pickup time", "No disponible para esta hora de recogida")
+                                        null -> trNow("Availability not confirmed", "Disponibilidad no confirmada")
                                     },
                                     style = MaterialTheme.typography.labelMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -963,7 +1234,7 @@ private fun CustomerDispatchRequestSection(
                             TextButton(
                                 onClick = { profileDriver = driver },
                                 modifier = Modifier.height(48.dp),
-                            ) { Text("View driver profile") }
+                            ) { Text(trNow("View driver profile", "Ver perfil del conductor")) }
                             TextButton(
                                 onClick = {
                                     val next = if (isFavorite) favoriteIds.filterNot { it == driver.id } else favoriteIds + driver.id
@@ -971,7 +1242,7 @@ private fun CustomerDispatchRequestSection(
                                 },
                                 enabled = !savingFavorites && (isFavorite || favoriteIds.size < 20),
                                 modifier = Modifier.height(48.dp),
-                            ) { Text(if (isFavorite) "Remove favorite" else "Add favorite") }
+                            ) { Text(if (isFavorite) trNow("Remove favorite", "Quitar de favoritos") else trNow("Add favorite", "Agregar a favoritos")) }
                         }
                     }
                     if (driverIndex < sortedDrivers.lastIndex) Divider(color = MaterialTheme.colorScheme.outlineVariant)
@@ -979,29 +1250,44 @@ private fun CustomerDispatchRequestSection(
             }
         }
 
-        if (savingFavorites) Text("Saving favorite order…", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        if (savingFavorites) Text(trNow("Saving favorite order…", "Guardando orden de favoritos…"), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         favoriteError?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium) }
         }
 
         if (!graph.config.bookingRequestsEnabled) {
-            FeatureClosed("Ride requests are closed", "You can review the route and driver options while booking remains disabled.")
+            FeatureClosed(
+                trNow("Ride requests are closed", "Las solicitudes de viaje están cerradas"),
+                trNow("You can review the route and driver options while booking remains disabled.", "Puedes revisar la ruta y las opciones de conductores mientras las reservas siguen desactivadas."),
+            )
         } else if (!graph.config.stripePaymentsEnabled) {
-            FeatureClosed("In-app card payment is closed", "Ride requests stay unavailable until card authorization and the payment launch checks are ready.")
+            FeatureClosed(
+                trNow("In-app card payment is closed", "El pago con tarjeta en la app está cerrado"),
+                trNow(
+                    "Ride requests stay unavailable until card authorization and the payment launch checks are ready.",
+                    "Las solicitudes de viaje siguen no disponibles hasta que la autorización de tarjeta y las comprobaciones de lanzamiento del pago estén listas.",
+                ),
+            )
         } else {
             Divider(color = MaterialTheme.colorScheme.outlineVariant)
             Text(
-                "Pay in Steadlane",
+                trNow("Pay in Steadlane", "Paga en Steadlane"),
                 style = MaterialTheme.typography.titleLarge,
                 modifier = Modifier.semantics { heading() },
             )
             Text(
-                "Your card is authorized before your driver receives the request. You are charged when your driver accepts.",
+                trNow(
+                    "Your card is authorized before your driver receives the request. You are charged when your driver accepts.",
+                    "Tu tarjeta se autoriza antes de que tu conductor reciba la solicitud. Se te cobra cuando tu conductor acepta.",
+                ),
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             if (!quoteIsCurrent) {
                 Text(
-                    "Get a current, complete route estimate before requesting this ride.",
+                    trNow(
+                        "Get a current, complete route estimate before requesting this ride.",
+                        "Obtén una estimación de ruta actual y completa antes de solicitar este viaje.",
+                    ),
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -1010,7 +1296,7 @@ private fun CustomerDispatchRequestSection(
             Button(
             onClick = {
                 if (!quoteIsCurrent) {
-                    requestError = "Get a current, complete route estimate before requesting this ride."
+                    requestError = trNow("Get a current, complete route estimate before requesting this ride.", "Obtén una estimación de ruta actual y completa antes de solicitar este viaje.")
                 } else {
                     requestRunning = true
                     requestError = null
@@ -1028,12 +1314,12 @@ private fun CustomerDispatchRequestSection(
                                 paymentIntent = graph.api.createBookingPaymentIntent(booking.id)
                                 requestError = null
                             } catch (cause: Exception) {
-                                requestError = "Your ride request was created, but card authorization could not be started. Open its details and retry there; do not send another request."
+                                requestError = trNow("Your ride request was created, but card authorization could not be started. Open its details and retry there; do not send another request.", "Tu solicitud de viaje se creó, pero no se pudo iniciar la autorización de la tarjeta. Abre sus detalles y reintenta allí; no envíes otra solicitud.")
                                 onOpenRide(booking.id)
                                 return@launch
                             }
                         } catch (cause: Exception) {
-                            requestError = cause.message ?: "The ride request could not be confirmed. Retry this request to safely reuse its request key."
+                            requestError = cause.message ?: trNow("The ride request could not be confirmed. Retry this request to safely reuse its request key.", "No se pudo confirmar la solicitud de viaje. Reintenta esta solicitud para reutilizar su clave de forma segura.")
                         } finally {
                             requestRunning = false
                         }
@@ -1042,19 +1328,19 @@ private fun CustomerDispatchRequestSection(
             },
             enabled = !requestRunning && paymentIntent == null && paymentBookingId == null && quoteIsCurrent,
             modifier = Modifier.fillMaxWidth().height(52.dp),
-            ) { Text(if (requestRunning) "Preparing secure authorization…" else "Request and authorize ride") }
+            ) { Text(if (requestRunning) trNow("Preparing secure authorization…", "Preparando autorización segura…") else trNow("Request and authorize ride", "Solicitar y autorizar viaje")) }
             paymentBookingId?.let { rideId ->
-                TextButton(onClick = { onOpenRide(rideId) }, modifier = Modifier.height(48.dp)) { Text("Open ride request") }
+                TextButton(onClick = { onOpenRide(rideId) }, modifier = Modifier.height(48.dp)) { Text(trNow("Open ride request", "Abrir solicitud de viaje")) }
             }
             paymentIntent?.let { details ->
-                Text(if (graph.config.stripeTestMode == true) "Test mode · Use a Stripe test card." else "Confirm the card hold in Stripe.", style = MaterialTheme.typography.bodyMedium)
+                Text(if (graph.config.stripeTestMode == true) trNow("Test mode · Use a Stripe test card.", "Modo de prueba · Usa una tarjeta de prueba de Stripe.") else trNow("Confirm the card hold in Stripe.", "Confirma la retención de la tarjeta en Stripe."), style = MaterialTheme.typography.bodyMedium)
                 StripePaymentSheet(details) { result ->
                 paymentIntent = null
                 when (result) {
                     NativePaymentOutcome.Completed -> {
                         val rideId = paymentBookingId
                         if (rideId == null) {
-                            requestError = "Payment was confirmed, but the ride request could not be identified. Refresh your rides."
+                            requestError = trNow("Payment was confirmed, but the ride request could not be identified. Refresh your rides.", "El pago se confirmó, pero no se pudo identificar la solicitud de viaje. Actualiza tus viajes.")
                         } else {
                             requestRunning = true
                             scope.launch {
@@ -1075,14 +1361,14 @@ private fun CustomerDispatchRequestSection(
                                 if (authorized) {
                                     paymentBookingId = null
                                 } else {
-                                    requestError = "Stripe completed the card authorization. Steadlane is still waiting for its signed payment confirmation; refresh the ride details before trying again."
+                                    requestError = trNow("Stripe completed the card authorization. Steadlane is still waiting for its signed payment confirmation; refresh the ride details before trying again.", "Stripe completó la autorización de la tarjeta. Steadlane aún espera su confirmación de pago firmada; actualiza los detalles del viaje antes de intentar de nuevo.")
                                 }
                                 onOpenRide(rideId)
                             }
                         }
                     }
-                    NativePaymentOutcome.Cancelled -> requestError = "Card authorization was canceled. The request is still awaiting payment; open its details to continue."
-                    NativePaymentOutcome.Failed -> requestError = "Card authorization could not be confirmed. Open the ride details to retry safely."
+                    NativePaymentOutcome.Cancelled -> requestError = trNow("Card authorization was canceled. The request is still awaiting payment; open its details to continue.", "La autorización de la tarjeta se canceló. La solicitud sigue esperando el pago; abre sus detalles para continuar.")
+                    NativePaymentOutcome.Failed -> requestError = trNow("Card authorization could not be confirmed. Open the ride details to retry safely.", "No se pudo confirmar la autorización de la tarjeta. Abre los detalles del viaje para reintentar de forma segura.")
                 }
                 }
             }
@@ -1124,29 +1410,32 @@ private fun CustomerDriverProfileDialog(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Text("From ${driver.hometown}", style = MaterialTheme.typography.bodyLarge)
+                Text(trNow("From ${driver.hometown}", "De ${driver.hometown}"), style = MaterialTheme.typography.bodyLarge)
                 Text(
                     "${driver.vehicle.color} ${driver.vehicle.make} ${driver.vehicle.model}",
                     style = MaterialTheme.typography.titleMedium,
                 )
                 Text(
-                    if (driver.ratingCount > 0) "★ ${"%.1f".format(Locale.US, driver.averageRating)} · ${driver.ratingCount} passenger ratings"
-                    else "New driver · no ratings yet",
+                    if (driver.ratingCount > 0) "★ ${"%.1f".format(Locale.US, driver.averageRating)} · " + trNow(
+                        "${driver.ratingCount} passenger ratings",
+                        if (driver.ratingCount == 1) "1 calificación de pasajeros" else "${driver.ratingCount} calificaciones de pasajeros",
+                    )
+                    else trNow("New driver · no ratings yet", "Conductor nuevo · aún sin calificaciones"),
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.primary,
                 )
                 if (driver.languages.isNotEmpty()) {
-                    Text("Languages · ${driver.languages.joinToString()}", style = MaterialTheme.typography.bodyMedium)
+                    Text(trNow("Languages · ${driver.languages.joinToString()}", "Idiomas · ${driver.languages.joinToString()}"), style = MaterialTheme.typography.bodyMedium)
                 }
                 if (driver.drivingStory.isNotBlank()) {
-                    Text("Why I drive", style = MaterialTheme.typography.labelLarge)
+                    Text(trNow("Why I drive", "Por qué conduzco"), style = MaterialTheme.typography.labelLarge)
                     Text(driver.drivingStory, style = MaterialTheme.typography.bodyMedium)
                 }
                 Text(
                     when (driver.available) {
-                        true -> "Available for this pickup time"
-                        false -> "Unavailable for this pickup time"
-                        null -> "Availability not confirmed"
+                        true -> trNow("Available for this pickup time", "Disponible para esta hora de recogida")
+                        false -> trNow("Unavailable for this pickup time", "No disponible para esta hora de recogida")
+                        null -> trNow("Availability not confirmed", "Disponibilidad no confirmada")
                     },
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -1155,16 +1444,16 @@ private fun CustomerDriverProfileDialog(
         },
         confirmButton = {
             TextButton(onClick = onChooseDriver, enabled = canChoose, modifier = Modifier.height(48.dp)) {
-                Text("Choose this driver")
+                Text(trNow("Choose this driver", "Elegir este conductor"))
             }
         },
         dismissButton = {
             Row {
                 TextButton(onClick = onToggleFavorite, modifier = Modifier.height(48.dp)) {
-                    Text(if (favorite) "Remove favorite" else "Add favorite")
+                    Text(if (favorite) trNow("Remove favorite", "Quitar de favoritos") else trNow("Add favorite", "Agregar a favoritos"))
                 }
                 TextButton(onClick = onDismiss, modifier = Modifier.height(48.dp)) {
-                    Text("Close")
+                    Text(trNow("Close", "Cerrar"))
                 }
             }
         },
@@ -1210,6 +1499,7 @@ internal fun PassengerRidesScreen(
     val scope = rememberCoroutineScope()
     val lifecycleOwner = LocalLifecycleOwner.current
     val context = LocalContext.current
+    val appLocale = appLocaleFor(LocalAppLanguage.current)
 
     fun refresh(quiet: Boolean = false) {
         if (refreshInFlight) return
@@ -1228,7 +1518,7 @@ internal fun PassengerRidesScreen(
             } catch (cause: Exception) {
                 // A background refresh keeps the rides already on screen.
                 if (!quiet || bookings == null) {
-                    error = cause.message ?: "Your rides could not be loaded."
+                    error = cause.message ?: trNow("Your rides could not be loaded.", "No se pudieron cargar tus viajes.")
                 }
             } finally {
                 if (!quiet) loading = false
@@ -1247,7 +1537,11 @@ internal fun PassengerRidesScreen(
     }
 
     ScreenContent(modifier = Modifier.verticalScroll(rememberScrollState())) {
-        ScreenHeading("Passenger", "Your rides", "Ride status and payment records from your account.")
+        ScreenHeading(
+            trNow("Passenger", "Pasajero"),
+            trNow("Your rides", "Tus viajes"),
+            trNow("Ride status and payment records from your account.", "Estado de los viajes y registros de pago de tu cuenta."),
+        )
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -1255,8 +1549,11 @@ internal fun PassengerRidesScreen(
         ) {
             Text(
                 when {
-                    loading -> "Refreshing rides…"
-                    lastUpdatedAt != null -> "Updated ${DateFormat.getTimeFormat(context).format(Date(lastUpdatedAt ?: 0L))}"
+                    loading -> trNow("Refreshing rides…", "Actualizando viajes…")
+                    lastUpdatedAt != null -> trNow(
+                        "Updated ${SimpleDateFormat("h:mm a", appLocale).format(Date(lastUpdatedAt ?: 0L))}",
+                        "Actualizado ${SimpleDateFormat("h:mm a", appLocale).format(Date(lastUpdatedAt ?: 0L))}",
+                    )
                     else -> ""
                 },
                 style = MaterialTheme.typography.labelMedium,
@@ -1264,14 +1561,14 @@ internal fun PassengerRidesScreen(
                 modifier = Modifier.weight(1f),
             )
             TextButton(onClick = ::refresh, enabled = !loading, modifier = Modifier.height(48.dp)) {
-                Text(if (loading) "Refreshing…" else "Refresh")
+                Text(if (loading) trNow("Refreshing…", "Actualizando…") else trNow("Refresh", "Actualizar"))
             }
         }
-        if (loading && bookings == null) LoadingMessage("Loading your rides…")
+        if (loading && bookings == null) LoadingMessage(trNow("Loading your rides…", "Cargando tus viajes…"))
         error?.let { ErrorMessage(it, ::refresh) }
         val rows = bookings?.filter { it.isOwnRequest == true }
         if (!loading && error == null && rows.isNullOrEmpty()) {
-            EmptyMessage("No rides yet", "When rides are available, they’ll appear here.")
+            EmptyMessage(trNow("No rides yet", "Aún no hay viajes"), trNow("When rides are available, they’ll appear here.", "Cuando haya viajes disponibles, aparecerán aquí."))
         }
         // Show rides in progress first so an active ride is easy to find.
         val visibleRows = rows.orEmpty().let { list ->
@@ -1289,7 +1586,7 @@ internal fun PassengerRidesScreen(
                     { onBookAgain(booking) }
                 } else null,
                 bookAgainDisabledReason = if (eligibleForBookAgain && booking.stops.isNotEmpty()) {
-                    BOOK_AGAIN_STOPS_REASON
+                    trNow(BOOK_AGAIN_STOPS_REASON, BOOK_AGAIN_STOPS_REASON_ES)
                 } else null,
             )
             if (index != visibleRows.lastIndex) Divider(color = MaterialTheme.colorScheme.outlineVariant)
@@ -1307,43 +1604,43 @@ private fun BookingRow(
     var cancellationExpanded by rememberSaveable(booking.id) { mutableStateOf(false) }
     Column(verticalArrangement = Arrangement.spacedBy(5.dp), modifier = Modifier.fillMaxWidth()) {
         Text(booking.destinationLabel, style = MaterialTheme.typography.titleLarge)
-        Text("From ${booking.pickupLabel}", style = MaterialTheme.typography.bodyMedium)
-        booking.requestedDriverName?.let { Text("Requested driver · $it", style = MaterialTheme.typography.bodyMedium) }
-        booking.driverName?.let { Text("Driver · $it", style = MaterialTheme.typography.bodyMedium) }
+        Text(trNow("From ${booking.pickupLabel}", "Desde ${booking.pickupLabel}"), style = MaterialTheme.typography.bodyMedium)
+        booking.requestedDriverName?.let { Text(trNow("Requested driver · $it", "Conductor solicitado · $it"), style = MaterialTheme.typography.bodyMedium) }
+        booking.driverName?.let { Text(trNow("Driver · $it", "Conductor · $it"), style = MaterialTheme.typography.bodyMedium) }
         when (booking.dispatchStatus) {
-            "waiting" -> Text("Waiting for the requested driver.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            "fallback" -> Text("The request is being offered to other available drivers.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            "waiting" -> Text(trNow("Waiting for the requested driver.", "Esperando al conductor solicitado."), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            "fallback" -> Text(trNow("The request is being offered to other available drivers.", "La solicitud se está ofreciendo a otros conductores disponibles."), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             "cancelled_no_drivers" -> {
                 Text(
-                    if (cancellationExpanded) NO_DRIVER_CANCELLATION_MESSAGE else "All eligible drivers declined or were unavailable.",
+                    if (cancellationExpanded) trNow(NO_DRIVER_CANCELLATION_MESSAGE, NO_DRIVER_CANCELLATION_MESSAGE_ES) else trNow("All eligible drivers declined or were unavailable.", "Todos los conductores aptos rechazaron la solicitud o no estaban disponibles."),
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.error,
                 )
                 TextButton(
                     onClick = { cancellationExpanded = !cancellationExpanded },
                     modifier = Modifier.height(48.dp),
-                ) { Text(if (cancellationExpanded) "Hide cancellation details" else "Cancellation details") }
+                ) { Text(if (cancellationExpanded) trNow("Hide cancellation details", "Ocultar detalles de cancelación") else trNow("Cancellation details", "Detalles de cancelación")) }
             }
         }
         booking.dispatchMessage?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant) }
         if (booking.dispatchStatus != "cancelled_no_drivers") {
-            booking.cancellationReason?.let { Text("Cancellation reason · $it", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error) }
+            booking.cancellationReason?.let { Text(trNow("Cancellation reason · $it", "Motivo de cancelación · $it"), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error) }
         }
         Text(formatRideTime(booking.pickupAt), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             Text(statusLabel(booking.status, booking.driverOnOtherRideAt), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
             Text(
-                booking.fareTotalCents?.let { formatMoneyCents(it, booking.currency) } ?: "Fare unavailable",
+                booking.fareTotalCents?.let { formatMoneyCents(it, booking.currency) } ?: trNow("Fare unavailable", "Tarifa no disponible"),
                 style = MaterialTheme.typography.labelLarge,
             )
         }
         Text(paymentStatusLabel(booking.paymentStatus), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            TextButton(onClick = onOpen, modifier = Modifier.height(48.dp)) { Text("Ride details") }
+            TextButton(onClick = onOpen, modifier = Modifier.height(48.dp)) { Text(trNow("Ride details", "Detalles del viaje")) }
             if (onBookAgain != null) {
-                TextButton(onClick = onBookAgain, modifier = Modifier.height(48.dp)) { Text("Book again") }
+                TextButton(onClick = onBookAgain, modifier = Modifier.height(48.dp)) { Text(trNow("Book again", "Reservar de nuevo")) }
             } else if (bookAgainDisabledReason != null) {
-                TextButton(onClick = {}, enabled = false, modifier = Modifier.height(48.dp)) { Text("Book again") }
+                TextButton(onClick = {}, enabled = false, modifier = Modifier.height(48.dp)) { Text(trNow("Book again", "Reservar de nuevo")) }
             }
         }
         bookAgainDisabledReason?.let {

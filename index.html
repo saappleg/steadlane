@@ -28,8 +28,8 @@
     <link rel="manifest" href="./manifest.webmanifest">
     <link rel="icon" type="image/svg+xml" href="./assets/steadlane-icon.svg">
     <link rel="apple-touch-icon" href="./assets/steadlane-icon.svg">
-    <link rel="stylesheet" href="./src/styles.css?v=22">
-    <script type="module" src="./src/app.js?v=33"></script>
+    <link rel="stylesheet" href="./src/styles.css?v=25">
+    <script type="module" src="./src/app.js?v=36"></script>
   </head>
   <body>
     <a class="skip-link" href="#main-content">Skip to main content</a>
@@ -97,6 +97,13 @@
               </div>
             </div>
           </nav>
+          <div class="language-picker">
+            <label class="sr-only" for="language-select">Language</label>
+            <select id="language-select" class="language-select" aria-label="Language" autocomplete="off">
+              <option value="en" data-no-i18n>English</option>
+              <option value="es" data-no-i18n>Español</option>
+            </select>
+          </div>
           <p id="header-beta-note" class="header-note">Passenger and driver beta</p>
         </div>
       </header>
@@ -120,6 +127,19 @@
           <button id="notifications-required-button" class="button" type="button">Enable notifications</button>
           <span id="notifications-required-status" class="field-hint" role="status" aria-live="polite" hidden></span>
         </section>
+        <details id="account-privacy-manager" class="owner-account-manager" hidden>
+          <summary>Account and privacy</summary>
+          <div class="owner-account-manager__body">
+            <p class="owner-account-manager__description">Download a copy of your Steadlane account data or ask for your account to be deleted. Steadlane confirms deletion requests by email and keeps records that the law requires.</p>
+            <div class="account-privacy__actions">
+              <button id="account-export-button" class="button button--quiet" type="button">Download my data</button>
+              <a id="account-deletion-link" class="button button--quiet" href="mailto:support@steadlane.now?subject=Account%20deletion%20request">Request account deletion</a>
+            </div>
+            <p id="account-export-status" class="form-status" role="status" aria-live="polite" hidden></p>
+            <p id="account-export-error" class="form-error" role="alert" hidden></p>
+          </div>
+        </details>
+
         <details id="owner-account-manager" class="owner-account-manager" hidden>
           <summary>Manage account access</summary>
           <div class="owner-account-manager__body">
@@ -170,6 +190,64 @@
             <button id="owner-driver-access-retry" class="button button--quiet" type="button" hidden>Retry loading requests</button>
             <ul id="owner-driver-access-list" class="owner-driver-access-list" aria-label="Driver access requests" aria-busy="false" hidden></ul>
             <button id="owner-driver-access-load-more" class="button button--quiet" type="button" hidden>Load more requests</button>
+          </div>
+        </details>
+
+        <details id="owner-operations-manager" class="owner-account-manager" hidden>
+          <summary>Operations overview</summary>
+          <div class="owner-account-manager__body">
+            <p class="owner-account-manager__description">Review active rides, pending requests, and payment follow-ups. Retry jobs only after reading the lists. Refunds after capture still need review in the Stripe Dashboard.</p>
+            <div class="owner-operations__top">
+              <button id="owner-operations-refresh" class="button button--quiet" type="button">Refresh operations</button>
+              <p class="input-hint">Updated <time id="owner-operations-generated">not yet</time></p>
+            </div>
+            <p id="owner-operations-loading" class="state-message state-message--loading" role="status" hidden>Loading operations…</p>
+            <p id="owner-operations-error" class="state-message state-message--error" role="alert" hidden></p>
+            <p id="owner-operations-status" class="form-status" role="status" aria-live="polite" hidden></p>
+            <p id="owner-operations-empty" class="state-message" hidden>No rides or payment follow-ups need attention.</p>
+            <dl id="owner-operations-counts" class="owner-operations__counts" aria-label="Operations counts">
+              <div><dt>Active rides</dt><dd id="owner-ops-count-active-rides">0</dd></div>
+              <div><dt>Pending requests</dt><dd id="owner-ops-count-pending-requests">0</dd></div>
+              <div><dt>Payment review</dt><dd id="owner-ops-count-payment-review">0</dd></div>
+              <div><dt>Failed extra time</dt><dd id="owner-ops-count-failed-extra-time">0</dd></div>
+              <div><dt>Tip reconciliations</dt><dd id="owner-ops-count-tip-reconciliations">0</dd></div>
+            </dl>
+            <section class="owner-operations__section" aria-labelledby="owner-ops-active-heading">
+              <h3 id="owner-ops-active-heading">Active rides</h3>
+              <p id="owner-ops-active-empty" class="input-hint" hidden>No active rides.</p>
+              <ul id="owner-ops-active-list" class="owner-operations__list" aria-label="Active rides" hidden></ul>
+            </section>
+            <section class="owner-operations__section" aria-labelledby="owner-ops-pending-heading">
+              <h3 id="owner-ops-pending-heading">Pending requests</h3>
+              <p id="owner-ops-pending-empty" class="input-hint" hidden>No pending requests.</p>
+              <ul id="owner-ops-pending-list" class="owner-operations__list" aria-label="Pending ride requests" hidden></ul>
+            </section>
+            <section class="owner-operations__section" aria-labelledby="owner-ops-payment-review-heading">
+              <h3 id="owner-ops-payment-review-heading">Payment review</h3>
+              <p id="owner-ops-payment-review-empty" class="input-hint" hidden>No payments need review.</p>
+              <ul id="owner-ops-payment-review-list" class="owner-operations__list" aria-label="Payments needing review" hidden></ul>
+            </section>
+            <section class="owner-operations__section" aria-labelledby="owner-ops-failed-extra-heading">
+              <h3 id="owner-ops-failed-extra-heading">Failed extra-time charges</h3>
+              <p id="owner-ops-failed-extra-empty" class="input-hint" hidden>No failed extra-time charges.</p>
+              <ul id="owner-ops-failed-extra-list" class="owner-operations__list" aria-label="Failed extra-time charges" hidden></ul>
+            </section>
+            <section class="owner-operations__section" aria-labelledby="owner-ops-tip-heading">
+              <h3 id="owner-ops-tip-heading">Tip reconciliations</h3>
+              <p id="owner-ops-tip-empty" class="input-hint" hidden>No tip transfers need review.</p>
+              <ul id="owner-ops-tip-list" class="owner-operations__list" aria-label="Tip transfers needing review" hidden></ul>
+            </section>
+            <section class="owner-operations__retry" aria-labelledby="owner-ops-retry-heading">
+              <h3 id="owner-ops-retry-heading">Retry background jobs</h3>
+              <p class="input-hint">These jobs retry card hold releases, tip transfers, and refunds that are already recorded. They never create a new charge.</p>
+              <div class="owner-operations__retry-actions">
+                <button class="button button--quiet" type="button" data-owner-ops-retry="card_releases">Retry card hold releases</button>
+                <button class="button button--quiet" type="button" data-owner-ops-retry="tip_transfers">Retry tip transfers</button>
+                <button class="button button--quiet" type="button" data-owner-ops-retry="refunds">Retry refunds</button>
+              </div>
+              <p id="owner-operations-retry-status" class="form-status" role="status" aria-live="polite" hidden></p>
+              <p id="owner-operations-retry-error" class="form-error" role="alert" hidden></p>
+            </section>
           </div>
         </details>
 
@@ -443,6 +521,39 @@
                     <ul id="recent-places-list" class="recent-places__list" aria-label="Recent places"></ul>
                   </div>
 
+                  <div id="saved-places" class="recent-places saved-places" aria-labelledby="saved-places-heading">
+                    <div class="recent-places__heading-row">
+                      <h3 id="saved-places-heading" class="recent-places__heading">Saved places</h3>
+                      <button id="saved-places-add" class="button button--quiet recent-places__clear" type="button" aria-expanded="false" aria-controls="saved-places-form">Save a place</button>
+                    </div>
+                    <p class="input-hint">Saved only on this device. Use Home, Work, or your own label.</p>
+                    <p id="saved-places-empty" class="input-hint">No saved places yet. Choose a pickup or destination, then save it here.</p>
+                    <ul id="saved-places-list" class="recent-places__list" aria-label="Saved places" hidden></ul>
+                    <div id="saved-places-form" class="saved-places__form" role="group" aria-label="Save a place" hidden>
+                      <div class="form-field">
+                        <label for="saved-place-kind">Place to save</label>
+                        <select id="saved-place-kind" name="kind">
+                          <option value="pickup">Pickup address</option>
+                          <option value="destination">Destination address</option>
+                        </select>
+                      </div>
+                      <div class="form-field">
+                        <label for="saved-place-label">Label</label>
+                        <input id="saved-place-label" name="label" type="text" maxlength="30" placeholder="Home, Work, or another name" list="saved-place-label-suggestions" autocomplete="off">
+                        <datalist id="saved-place-label-suggestions">
+                          <option value="Home"></option>
+                          <option value="Work"></option>
+                        </datalist>
+                      </div>
+                      <p id="saved-places-form-error" class="form-error" role="alert" hidden></p>
+                      <div class="form-actions">
+                        <button id="saved-places-save" class="button button--primary" type="button">Save place</button>
+                        <button id="saved-places-cancel" class="button button--quiet" type="button">Cancel</button>
+                      </div>
+                    </div>
+                    <p id="saved-places-status" class="form-status" role="status" aria-live="polite" hidden></p>
+                  </div>
+
                   <fieldset class="stops-fieldset">
                     <legend>Stops along the way <span class="optional-label">Optional · up to 3</span></legend>
                     <div class="form-field location-field stop-field" id="stop-field-1" hidden>
@@ -486,6 +597,12 @@
                     <div class="form-field" id="pickup-time-field">
                       <label for="pickup-time">Pickup date and time <span class="optional-label">Eastern Time</span></label>
                       <input id="pickup-time" name="pickupTime" type="datetime-local" autocomplete="off" required>
+                      <div id="quick-pickup-times" class="quick-time-actions" role="group" aria-label="Quick pickup time choices" hidden>
+                        <button class="button button--quiet quick-time-button" type="button" data-quick-pickup="soonest">Soonest</button>
+                        <button class="button button--quiet quick-time-button" type="button" data-quick-pickup="30">In 30 min</button>
+                        <button class="button button--quiet quick-time-button" type="button" data-quick-pickup="60">In 1 hour</button>
+                      </div>
+                      <p id="cvg-pickup-hint" class="input-hint" hidden>Flying in? Choose a pickup time at least 20 minutes after landing.</p>
                     </div>
                     <div class="form-field">
                       <label for="passengers">Passengers</label>
@@ -827,6 +944,34 @@
                   <div><dt>Driver</dt><dd id="ride-tracking-driver"></dd></div>
                   <div><dt>Last updated</dt><dd><time id="ride-tracking-content-updated"></time></dd></div>
                 </dl>
+                <section id="ride-tracking-safety" class="ride-safety" aria-labelledby="ride-safety-heading" hidden>
+                  <h4 id="ride-safety-heading">Boarding code</h4>
+                  <p id="ride-boarding-code" class="boarding-code" aria-label="Boarding code"></p>
+                  <p id="ride-boarding-code-help" class="input-hint">Show this code to your driver before boarding.</p>
+                  <button id="share-trip-button" class="button button--quiet" type="button" hidden>Share trip</button>
+                  <p id="share-trip-status" class="form-status" role="status" aria-live="polite" hidden></p>
+                  <p id="ride-safety-error" class="form-error" role="alert" hidden></p>
+                </section>
+                <section id="ride-messages-section" class="ride-messages" aria-labelledby="ride-messages-heading" hidden>
+                  <h4 id="ride-messages-heading">Quick messages</h4>
+                  <p class="input-hint">Send a preset message to your driver.</p>
+                  <div class="quick-message-chips" role="group" aria-label="Preset quick messages">
+                    <button class="button button--quiet quick-message-chip" type="button" data-quick-message="at_pickup">I'm at the pickup spot.</button>
+                    <button class="button button--quiet quick-message-chip" type="button" data-quick-message="coming_out">I'm coming out now.</button>
+                    <button class="button button--quiet quick-message-chip" type="button" data-quick-message="two_minutes">I'll be there in 2 minutes.</button>
+                    <button class="button button--quiet quick-message-chip" type="button" data-quick-message="on_my_way">I'm on my way.</button>
+                    <button class="button button--quiet quick-message-chip" type="button" data-quick-message="rideshare_zone">I'm at the rideshare zone.</button>
+                    <button class="button button--quiet quick-message-chip" type="button" data-quick-message="at_door">I'm at the door.</button>
+                    <button class="button button--quiet quick-message-chip" type="button" data-quick-message="running_late">I'm running a little late.</button>
+                    <button class="button button--quiet quick-message-chip" type="button" data-quick-message="waiting">I'm waiting here.</button>
+                  </div>
+                  <p id="ride-messages-loading" class="state-message state-message--loading" role="status" hidden>Loading messages…</p>
+                  <p id="ride-messages-error" class="form-error" role="alert" hidden></p>
+                  <button id="ride-messages-retry" class="button button--quiet" type="button" hidden>Retry loading messages</button>
+                  <ol id="ride-messages-list" class="quick-message-list" aria-label="Ride messages" hidden></ol>
+                  <p id="ride-messages-empty" class="input-hint" hidden>No messages yet.</p>
+                  <p id="ride-messages-status" class="form-status" role="status" aria-live="polite" hidden></p>
+                </section>
                 <section class="assigned-driver-profile" aria-labelledby="assigned-driver-profile-heading">
                   <h4 id="assigned-driver-profile-heading">Your driver and vehicle</h4>
                   <p id="assigned-driver-profile-loading" class="state-message state-message--loading" role="status" hidden>Loading the assigned driver details…</p>
@@ -888,6 +1033,7 @@
                   <div data-travel-meter hidden></div>
                   <button class="button button--quiet" type="button" data-history-book-again hidden>Book again</button>
                   <button class="button button--quiet" type="button" data-history-receipt hidden>Copy receipt</button>
+                  <button class="button button--quiet" type="button" data-history-email-receipt hidden>Email receipt</button>
                   <p data-history-receipt-status class="form-status" role="status" aria-live="polite" hidden></p>
                   <button class="button button--quiet" type="button" data-history-driver-details hidden>View assigned driver and vehicle</button>
                   <p data-history-driver-details-status class="form-status" role="status" aria-live="polite" hidden></p>
@@ -943,7 +1089,15 @@
               <div>
                 <p class="eyebrow">Passenger support</p>
                 <h2 id="support-heading" tabindex="-1">How can we help?</h2>
-                <p class="intro__copy">Send a message about your account or a ride. <strong>Ask Steadlane</strong> gives an automated reply and can send your message to the Steadlane owner. <strong>Contact Steadlane</strong> sends a support request directly to the Steadlane team.</p>
+                <p id="support-intro-copy" class="intro__copy">Send a message about your account or a ride. <strong>Ask Steadlane</strong> gives an automated reply and can send your message to the Steadlane owner. <strong>Contact Steadlane</strong> sends a support request directly to the Steadlane team.</p>
+              </div>
+            </div>
+
+            <div id="support-contact-fallback" class="support-contact-fallback" hidden>
+              <p>In-app support is not open yet. Email us from the address on your account. Do not send passwords or card details.</p>
+              <div class="support-contact-fallback__actions">
+                <a id="support-email-link" class="button button--primary" href="mailto:support@steadlane.now?subject=Steadlane%20support%20request">Email support</a>
+                <a class="button button--quiet" href="tel:911">Call 911 for an emergency</a>
               </div>
             </div>
 
@@ -1201,6 +1355,13 @@
                 data-api-operation="get-gross-earnings"
                 aria-controls="driver-earnings-summary driver-earnings-activity-list"
               >Refresh earnings</button>
+              <button
+                id="driver-earnings-download"
+                class="button button--quiet"
+                type="button"
+                hidden
+                disabled
+              >Download statement (CSV)</button>
             </div>
             <p id="driver-earnings-loading" class="state-message state-message--loading" role="status" hidden>Loading gross earnings…</p>
             <p id="driver-earnings-empty" class="state-message" hidden>No completed rides have earnings to show for this period.</p>
@@ -1222,7 +1383,12 @@
                 <dt>Completed rides</dt>
                 <dd id="driver-earnings-completed-ride-count"></dd>
               </div>
+              <div id="driver-earnings-tips-row" hidden>
+                <dt>Transferred tips</dt>
+                <dd><output id="driver-earnings-tips" aria-label="Transferred tips"></output></dd>
+              </div>
             </dl>
+            <p id="driver-earnings-tips-note" class="input-hint" hidden>Confirmed tip transfers sent to your connected payout account. Bank payout timing is separate.</p>
 
             <section id="driver-earnings-activity-section" class="driver-earnings-activity-section" aria-labelledby="driver-earnings-activity-heading">
               <div class="section-heading">
@@ -1364,6 +1530,31 @@
                   <div data-driver-offer-route-map class="route-map driver-request-map" role="region" aria-label="Road route from your current location to the pickup"></div>
                 </div>
                 <p class="request-feedback" data-request-feedback role="status" aria-live="polite" hidden></p>
+                <section class="driver-safety" data-driver-safety hidden aria-label="Boarding code">
+                  <h4>Boarding code</h4>
+                  <p class="boarding-code" data-driver-boarding-code aria-label="Boarding code"></p>
+                  <p class="input-hint">Ask the rider for this code before starting.</p>
+                  <p class="form-error" data-driver-safety-error role="alert" hidden></p>
+                </section>
+                <section class="ride-messages driver-messages" data-driver-messages hidden aria-label="Quick messages">
+                  <h4>Quick messages</h4>
+                  <p class="input-hint">Send a preset message to the rider.</p>
+                  <div class="quick-message-chips" role="group" aria-label="Preset quick messages">
+                    <button class="button button--quiet quick-message-chip" type="button" data-quick-message="at_pickup">I'm at the pickup spot.</button>
+                    <button class="button button--quiet quick-message-chip" type="button" data-quick-message="coming_out">I'm coming out now.</button>
+                    <button class="button button--quiet quick-message-chip" type="button" data-quick-message="two_minutes">I'll be there in 2 minutes.</button>
+                    <button class="button button--quiet quick-message-chip" type="button" data-quick-message="on_my_way">I'm on my way.</button>
+                    <button class="button button--quiet quick-message-chip" type="button" data-quick-message="rideshare_zone">I'm at the rideshare zone.</button>
+                    <button class="button button--quiet quick-message-chip" type="button" data-quick-message="at_door">I'm at the door.</button>
+                    <button class="button button--quiet quick-message-chip" type="button" data-quick-message="running_late">I'm running a little late.</button>
+                    <button class="button button--quiet quick-message-chip" type="button" data-quick-message="waiting">I'm waiting here.</button>
+                  </div>
+                  <p class="form-error" data-driver-messages-error role="alert" hidden></p>
+                  <button class="button button--quiet" type="button" data-driver-messages-retry hidden>Retry loading messages</button>
+                  <ol class="quick-message-list" data-driver-messages-list aria-label="Ride messages" hidden></ol>
+                  <p class="input-hint" data-driver-messages-empty hidden>No messages yet.</p>
+                  <p class="form-status" data-driver-messages-status role="status" aria-live="polite" hidden></p>
+                </section>
                 <div class="request-actions">
                   <button class="button button--primary" type="button" data-action="accept">Accept ride</button>
                   <button class="button button--quiet" type="button" data-action="decline">Decline</button>

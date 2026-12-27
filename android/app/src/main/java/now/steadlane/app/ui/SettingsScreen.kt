@@ -47,15 +47,38 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import now.steadlane.app.location.NavigationApps
 import now.steadlane.app.ui.components.SolidPanel
+import now.steadlane.app.ui.i18n.AppLanguage
+import now.steadlane.app.ui.i18n.LocalAppLanguage
+import now.steadlane.app.ui.i18n.LocalSetAppLanguage
+import now.steadlane.app.ui.i18n.tr
+import now.steadlane.app.ui.i18n.trNow
 import now.steadlane.app.ui.theme.AppearancePreference
 import now.steadlane.app.ui.theme.LocalAppearanceSettings
 
-internal enum class SettingsSection(val label: String, val description: String) {
-    APPEARANCE("Appearance & accessibility", "Color theme, navigation app and motion"),
-    ACCOUNT("Account", "Sign-in details and session"),
-    DRIVER("Driver access", "Driver profile, listing and access request"),
-    FARES("Fares & fees", "Base fare, mileage, driving, wait and stop fees"),
-    OWNER("Owner tools", "Roles, applications and support"),
+internal enum class SettingsSection {
+    APPEARANCE,
+    ACCOUNT,
+    DRIVER,
+    FARES,
+    OWNER;
+
+    val label: String
+        get() = when (this) {
+            APPEARANCE -> trNow("Appearance & accessibility", "Apariencia y accesibilidad")
+            ACCOUNT -> trNow("Account", "Cuenta")
+            DRIVER -> trNow("Driver access", "Acceso de conductor")
+            FARES -> trNow("Fares & fees", "Tarifas y cargos")
+            OWNER -> trNow("Owner tools", "Herramientas del propietario")
+        }
+
+    val description: String
+        get() = when (this) {
+            APPEARANCE -> trNow("Color theme, navigation app and motion", "Tema de color, app de navegación y movimiento")
+            ACCOUNT -> trNow("Sign-in details and session", "Datos de inicio de sesión y sesión")
+            DRIVER -> trNow("Driver profile, listing and access request", "Perfil de conductor, listado y solicitud de acceso")
+            FARES -> trNow("Base fare, mileage, driving, wait and stop fees", "Tarifa base, kilometraje, conducción, espera y paradas")
+            OWNER -> trNow("Roles, applications and support", "Roles, solicitudes y soporte")
+        }
 }
 
 @Composable
@@ -154,7 +177,7 @@ private fun SettingsGlyph(section: SettingsSection, modifier: Modifier) {
 internal fun AppearanceSettingsPanel() {
     val appearance = LocalAppearanceSettings.current
     SolidPanel {
-        Text("Color theme", style = MaterialTheme.typography.titleLarge, modifier = Modifier.semantics { heading() })
+        Text(tr("Color theme", "Tema de color"), style = MaterialTheme.typography.titleLarge, modifier = Modifier.semantics { heading() })
         Column(Modifier.fillMaxWidth().selectableGroup()) {
             AppearancePreference.entries.forEach { choice ->
                 val selected = appearance.theme == choice
@@ -175,8 +198,34 @@ internal fun AppearanceSettingsPanel() {
             }
         }
     }
+    val language = LocalAppLanguage.current
+    val setLanguage = LocalSetAppLanguage.current
     SolidPanel {
-        Text("Navigation motion", style = MaterialTheme.typography.titleLarge, modifier = Modifier.semantics { heading() })
+        Text(tr("Language", "Idioma"), style = MaterialTheme.typography.titleLarge, modifier = Modifier.semantics { heading() })
+        Text(
+            tr("Applies to menus and ride screens.", "Se aplica a los menús y las pantallas de viaje."),
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Column(Modifier.fillMaxWidth().selectableGroup()) {
+            listOf(AppLanguage.EN to "English", AppLanguage.ES to "Español").forEach { (choice, label) ->
+                val selected = language == choice
+                Row(
+                    Modifier.fillMaxWidth()
+                        .heightIn(min = 56.dp)
+                        .selectable(selected = selected, role = Role.RadioButton, onClick = { setLanguage(choice) })
+                        .padding(vertical = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    RadioButton(selected = selected, onClick = null)
+                    Text(label, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+                }
+            }
+        }
+    }
+    SolidPanel {
+        Text(tr("Navigation motion", "Movimiento de navegación"), style = MaterialTheme.typography.titleLarge, modifier = Modifier.semantics { heading() })
         Row(
             Modifier.fillMaxWidth()
                 .heightIn(min = 64.dp)
@@ -186,15 +235,26 @@ internal fun AppearanceSettingsPanel() {
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text("Reduce motion", style = MaterialTheme.typography.titleMedium)
-                Text("Skip transitions when switching screens. If Android animations are off, they stay off here.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(tr("Reduce motion", "Reducir movimiento"), style = MaterialTheme.typography.titleMedium)
+                Text(
+                    tr(
+                        "Skip transitions when switching screens. If Android animations are off, they stay off here.",
+                        "Omite las transiciones al cambiar de pantalla. Si las animaciones de Android están desactivadas, seguirán desactivadas aquí.",
+                    ),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
             Switch(checked = appearance.reduceMotion, onCheckedChange = null)
         }
     }
     NavigationAppSettingsPanel()
     NotificationSettingsPanel()
-    Text("These preferences apply only to Steadlane on this device.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    Text(
+        tr("These preferences apply only to Steadlane on this device.", "Estas preferencias se aplican solo a Steadlane en este dispositivo."),
+        style = MaterialTheme.typography.bodyMedium,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
 }
 
 @Composable
@@ -211,10 +271,15 @@ private fun NotificationSettingsPanel() {
         enabled = granted && (manager?.areNotificationsEnabled() != false)
     }
     SolidPanel {
-        Text("Notifications", style = MaterialTheme.typography.titleLarge, modifier = Modifier.semantics { heading() })
+        Text(tr("Notifications", "Notificaciones"), style = MaterialTheme.typography.titleLarge, modifier = Modifier.semantics { heading() })
         Text(
-            if (enabled) "Ride notifications are enabled for on-the-way, arrival, trip, and completion alerts."
-            else "Allow notifications so you get driver on-the-way, arrival, trip, and live update alerts.",
+            if (enabled) tr(
+                "Ride notifications are enabled for on-the-way, arrival, trip, and completion alerts.",
+                "Las notificaciones de viaje están activadas para avisos de conductor en camino, llegada, viaje y finalización.",
+            ) else tr(
+                "Allow notifications so you get driver on-the-way, arrival, trip, and live update alerts.",
+                "Permite las notificaciones para recibir avisos de conductor en camino, llegada, viaje y actualizaciones en vivo.",
+            ),
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -231,7 +296,7 @@ private fun NotificationSettingsPanel() {
                 }
             },
             modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-        ) { Text(if (enabled) "Manage notification settings" else "Enable notifications") }
+        ) { Text(if (enabled) tr("Manage notification settings", "Gestionar ajustes de notificaciones") else tr("Enable notifications", "Activar notificaciones")) }
     }
 }
 
@@ -241,9 +306,12 @@ private fun NavigationAppSettingsPanel() {
     val installed = remember(context) { NavigationApps.installedApps(context) }
     var preferred by remember(context) { mutableStateOf(NavigationApps.getPreferredPackage(context)) }
     SolidPanel {
-        Text("Navigation app", style = MaterialTheme.typography.titleLarge, modifier = Modifier.semantics { heading() })
+        Text(tr("Navigation app", "App de navegación"), style = MaterialTheme.typography.titleLarge, modifier = Modifier.semantics { heading() })
         Text(
-            "Choose which installed map app opens for driver pickup and drop-off directions.",
+            tr(
+                "Choose which installed map app opens for driver pickup and drop-off directions.",
+                "Elige qué app de mapas instalada se abre para las indicaciones de recogida y destino del conductor.",
+            ),
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -266,8 +334,12 @@ private fun NavigationAppSettingsPanel() {
             ) {
                 RadioButton(selected = askSelected, onClick = null)
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text("Ask every time", style = MaterialTheme.typography.titleMedium)
-                    Text("Pick from installed navigation apps when you tap Navigate.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(tr("Ask every time", "Preguntar cada vez"), style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        tr("Pick from installed navigation apps when you tap Navigate.", "Elige entre las apps de navegación instaladas cuando toques Navegar."),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
             }
             installed.forEach { app ->
@@ -293,7 +365,10 @@ private fun NavigationAppSettingsPanel() {
             }
             if (installed.isEmpty()) {
                 Text(
-                    "No compatible navigation apps were detected on this phone yet. Install Google Maps, Waze, or another map app to enable directions.",
+                    tr(
+                        "No compatible navigation apps were detected on this phone yet. Install Google Maps, Waze, or another map app to enable directions.",
+                        "Aún no se detectaron apps de navegación compatibles en este teléfono. Instala Google Maps, Waze u otra app de mapas para activar las indicaciones.",
+                    ),
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

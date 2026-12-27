@@ -8,7 +8,7 @@
     <title>Terms | Steadlane</title>
     <link rel="canonical" href="https://steadlane.now/terms">
     <link rel="icon" type="image/svg+xml" href="./assets/steadlane-icon.svg">
-    <link rel="stylesheet" href="./src/styles.css?v=22">
+    <link rel="stylesheet" href="./src/styles.css?v=25">
   </head>
   <body>
     <a class="skip-link" href="#main-content">Skip to main content</a>
@@ -16,10 +16,17 @@
       <div class="site-header__inner">
         <a class="brand" href="./" aria-label="Steadlane home">steadlane</a>
         <nav class="site-nav" aria-label="Site navigation"><a class="nav-button" href="./">Plan a ride</a></nav>
+        <div class="language-picker">
+          <label class="sr-only" for="language-select">Language</label>
+          <select id="language-select" class="language-select" aria-label="Language" autocomplete="off">
+            <option value="en" data-no-i18n>English</option>
+            <option value="es" data-no-i18n>Español</option>
+          </select>
+        </div>
       </div>
     </header>
     <main id="main-content" class="page-shell legal-document">
-      <p class="eyebrow">Ride terms · updated December 20, 2026</p>
+      <p class="eyebrow">Ride terms · updated December 27, 2026</p>
       <h1>Service terms</h1>
       <p class="legal-document__lead">Steadlane connects passengers with one independent driver, Steven A., for trips in Ohio, Kentucky and Indiana.</p>
       <p class="legal-document__notice" role="note">You can plan a route even when requests are closed. Pickup times are in Eastern time. Requests can cover any hour of the week, subject to driver availability. Wait for confirmation before relying on a ride.</p>
@@ -40,12 +47,23 @@
       <p>When bookings open, you can cancel without a fee until the driver marks the ride “En route.” After that, a passenger cancellation costs 50% of the fare, including while the driver is waiting at pickup or the trip is underway. We round the fee down to the nearest cent. You’ll see the fee and refund before confirming.</p>
       <p>If the driver cancels, you receive a full refund. For an uncaptured payment, we release the hold instead. Your bank determines when funds appear. For a completed trip or disputed charge, email <a href="mailto:support@steadlane.now">support@steadlane.now</a> with the date and trip reference. Do not include card details.</p>
 
+      <h2>Trip sharing, boarding codes, and receipts</h2>
+      <p>Trip sharing is optional. A passenger can create a share link for an assigned or active ride. The link expires after up to 12 hours and shows limited ride status, pickup and destination labels, driver display details, and pickup time to anyone who has it. It does not show passenger contact details or live coordinates. Share a link only with people you trust. Steadlane cannot control who else sees a link you share. A link may stop working if the ride ends, if the service changes its signing key, or if the ride details change.</p>
+      <p>A boarding code is a 4-digit pickup check aid shown to the assigned passenger and driver. It is not identity verification, proof of payment, or a safety guarantee. Do not rely on it alone to confirm who is in the vehicle.</p>
+      <p>An emailed receipt is provided for convenience only. It is not proof of payment and does not replace Stripe records. If email delivery is not set up, use the print or share option in the app.</p>
+
+      <h2>Saved places</h2>
+      <p>Saved places and quick pickup times are stored only on your browser or device. They are not a separate Steadlane account record. You can remove them by clearing app or site data. Check the pickup and destination before you request a ride.</p>
+
+      <h2>In-ride quick messages</h2>
+      <p>When quick messages are enabled, the assigned passenger and driver can send preset messages during an active ride. Messages use a fixed list, and free text is not accepted. Messages are a convenience only. They may be delayed or unavailable and must not be used for emergencies. For immediate danger, contact local emergency services.</p>
+
       <h2>Safety and support</h2>
       <p>For account or trip questions, email <a href="mailto:support@steadlane.now">support@steadlane.now</a>. For personal data requests, email <a href="mailto:privacy@steadlane.now">privacy@steadlane.now</a>. Email is not monitored for emergencies.</p>
-      <p>Live ride tracking and in-app support features are currently disabled in production. Any later Android reservation monitor is optional, requires the driver's permission, and shows an ongoing notification with a Stop action while it runs. The operating system may stop it, so it is not an emergency or guaranteed-arrival service. The beta does not provide emergency response. If someone is in immediate danger, contact local emergency services, such as 911 in the United States.</p>
+      <p>Live ride tracking is available for active rides when the service is enabled. In-app support features remain closed. Any later Android reservation monitor is optional, requires the driver's permission, and shows an ongoing notification with a Stop action while it runs. The operating system may stop it, so it is not an emergency or guaranteed-arrival service. The beta does not provide emergency response. If someone is in immediate danger, contact local emergency services, such as 911 in the United States.</p>
 
       <h2>Changes</h2>
-      <p>Review the terms shown when you request a ride. Contact support before booking if you have questions about the fare or cancellation fee.</p>
+      <p>Review the terms shown when you request a ride. Contact support before booking if you have questions about the fare or cancellation fee. These terms are dated December 27, 2026. Spanish translations are provided for convenience. If the English and Spanish text differ, the English terms control.</p>
 
       <p class="legal-document__back"><a class="button button--quiet" href="./">Return to Steadlane</a></p>
     </main>
@@ -55,5 +73,6 @@
           <nav class="site-footer__links" aria-label="Legal information"><a href="/privacy">Privacy</a><a href="/terms" aria-current="page">Terms</a></nav>
       </div>
     </footer>
+    <script type="module" src="./src/i18n-page.js"></script>
   </body>
 </html>

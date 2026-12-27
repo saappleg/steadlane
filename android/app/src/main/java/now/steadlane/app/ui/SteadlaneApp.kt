@@ -83,6 +83,8 @@ import now.steadlane.app.location.DriverLocationService
 import now.steadlane.app.location.DriverReservationMonitorService
 import now.steadlane.app.data.Profile
 import now.steadlane.app.ui.components.BrandLockup
+import now.steadlane.app.ui.i18n.tr
+import now.steadlane.app.ui.i18n.trNow
 import now.steadlane.app.ui.theme.LocalAppearanceSettings
 import now.steadlane.app.ui.theme.navigationMotionAllowed
 import java.util.function.Consumer
@@ -177,7 +179,7 @@ object SteadlaneApp {
         ) {
             BrandLockup(markSize = 42.dp)
             Text(
-                "Can’t connect yet",
+                tr("Can’t connect yet", "Aún no se puede conectar"),
                 modifier = Modifier.padding(top = 20.dp),
                 style = MaterialTheme.typography.headlineLarge,
                 color = MaterialTheme.colorScheme.onBackground,
@@ -189,7 +191,7 @@ object SteadlaneApp {
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             Button(onClick = onRetry, modifier = Modifier.fillMaxWidth().height(48.dp)) {
-                Text("Try again")
+                Text(tr("Try again", "Intentar de nuevo"))
             }
         }
     }
@@ -244,7 +246,7 @@ object SteadlaneApp {
                 try {
                     profile = graph.api.getProfile()
                 } catch (error: Exception) {
-                    profileError = error.message ?: "Your account could not be loaded."
+                    profileError = error.message ?: trNow("Your account could not be loaded.", "No se pudo cargar tu cuenta.")
                 } finally {
                     refreshing = false
                 }
@@ -276,10 +278,10 @@ object SteadlaneApp {
             val release = availableUpdate!!
             androidx.compose.material3.AlertDialog(
                 onDismissRequest = { if (!updatingApp) availableUpdate = null },
-                title = { Text("Update available (${release.tagName})") },
+                title = { Text(tr("Update available (${release.tagName})", "Actualización disponible (${release.tagName})")) },
                 text = {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("A newer version of Steadlane is ready to download and install.")
+                        Text(tr("A newer version of Steadlane is ready to download and install.", "Hay una versión más reciente de Steadlane lista para descargar e instalar."))
                         if (updateError != null) {
                             Text(
                                 updateError!!,
@@ -300,18 +302,18 @@ object SteadlaneApp {
                                 result.onSuccess {
                                     availableUpdate = null
                                 }.onFailure { cause ->
-                                    updateError = cause.message ?: "Update failed. Try downloading from steadlane.now."
+                                    updateError = cause.message ?: trNow("Update failed. Try downloading from steadlane.now.", "La actualización falló. Intenta descargarla desde steadlane.now.")
                                 }
                             }
                         },
                         enabled = !updatingApp,
-                    ) { Text(if (updatingApp) "Downloading…" else "Download & install") }
+                    ) { Text(if (updatingApp) tr("Downloading…", "Descargando…") else tr("Download & install", "Descargar e instalar")) }
                 },
                 dismissButton = {
                     androidx.compose.material3.TextButton(
                         onClick = { availableUpdate = null },
                         enabled = !updatingApp,
-                    ) { Text("Later") }
+                    ) { Text(tr("Later", "Más tarde")) }
                 },
             )
         }
@@ -325,14 +327,14 @@ object SteadlaneApp {
                         modifier = Modifier.padding(24.dp),
                         horizontalAlignment = Alignment.Start,
                     ) {
-                        Text("Account unavailable", style = MaterialTheme.typography.headlineMedium)
+                        Text(tr("Account unavailable", "Cuenta no disponible"), style = MaterialTheme.typography.headlineMedium)
                         Text(
                             profileError.orEmpty(),
                             modifier = Modifier.padding(top = 8.dp, bottom = 18.dp),
                             style = MaterialTheme.typography.bodyLarge,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
-                        Button(onClick = ::refreshProfile) { Text("Try again") }
+                        Button(onClick = ::refreshProfile) { Text(tr("Try again", "Intentar de nuevo")) }
                     }
                 }
             }
@@ -351,18 +353,35 @@ object SteadlaneApp {
     }
 }
 
-private enum class AppTab(val label: String, val glyph: Glyph) {
-    PLAN("Plan", Glyph.Route),
-    RIDES("Rides", Glyph.Rides),
-    SUPPORT("Support", Glyph.Support),
-    QUEUE("Queue", Glyph.Queue),
-    AVAILABILITY("Schedule", Glyph.Schedule),
-    EARNINGS("Fares", Glyph.Fares),
-    ACCOUNT("Settings", Glyph.Account),
+private enum class AppTab(val glyph: Glyph) {
+    PLAN(Glyph.Route),
+    RIDES(Glyph.Rides),
+    SUPPORT(Glyph.Support),
+    QUEUE(Glyph.Queue),
+    AVAILABILITY(Glyph.Schedule),
+    EARNINGS(Glyph.Fares),
+    ACCOUNT(Glyph.Account);
+
+    val label: String
+        get() = when (this) {
+            PLAN -> trNow("Plan", "Planificar")
+            RIDES -> trNow("Rides", "Viajes")
+            SUPPORT -> trNow("Support", "Soporte")
+            QUEUE -> trNow("Queue", "Cola")
+            AVAILABILITY -> trNow("Schedule", "Horario")
+            EARNINGS -> trNow("Fares", "Tarifas")
+            ACCOUNT -> trNow("Settings", "Ajustes")
+        }
 }
 
 private enum class Glyph { Route, Rides, Support, Queue, Schedule, Fares, Account }
-private enum class PortalMode(val label: String) { CUSTOMER("Customer"), DRIVER("Driver") }
+private enum class PortalMode(private val englishLabel: String) {
+    CUSTOMER("Customer"),
+    DRIVER("Driver");
+
+    val label: String
+        get() = trNow(englishLabel, if (this == CUSTOMER) "Pasajero" else "Conductor")
+}
 
 @Composable
 private fun AppScreenTransition(
@@ -478,7 +497,7 @@ private fun SignedInShell(
     }
     val accountName = profile.fullName?.takeIf(String::isNotBlank)?.substringBefore(' ')
         ?: profile.email?.substringBefore('@')
-        ?: if (isDriverAccount) "Driver" else "Customer"
+        ?: if (isDriverAccount) trNow("Driver", "Conductor") else trNow("Customer", "Pasajero")
     val context = LocalContext.current
     val signOutScope = rememberCoroutineScope()
     var modeMenuExpanded by remember { mutableStateOf(false) }
@@ -511,7 +530,7 @@ private fun SignedInShell(
                         } else Column {
                             BrandLockup(markSize = 32.dp)
                             Text(
-                                if (mode == PortalMode.DRIVER) "Driver portal" else "Customer portal",
+                                if (mode == PortalMode.DRIVER) tr("Driver portal", "Portal de conductor") else tr("Customer portal", "Portal de pasajero"),
                                 style = MaterialTheme.typography.labelMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -727,7 +746,7 @@ private fun SignedInShell(
                                             if (!cleared) {
                                                 Toast.makeText(
                                                     context,
-                                                    "Location sharing stopped here, but the last shared point may still be visible.",
+                                                    trNow("Location sharing stopped here, but the last shared point may still be visible.", "El uso compartido de ubicación se detuvo aquí, pero el último punto compartido aún podría ser visible."),
                                                     Toast.LENGTH_LONG,
                                                 ).show()
                                             }

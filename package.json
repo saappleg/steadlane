@@ -1,1 +1,18 @@
-{"name":"steadlane","private":true,"type":"module","scripts":{"test":"node --test","test:db":"node scripts/rehearse.mjs","check":"npm test && npm run test:db && npm run test:db -- --simulate-live"},"engines":{"node":">=20"},"devDependencies":{"@electric-sql/pglite":"0.6.3"}}
+{
+  "name": "steadlane",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test",
+    "test:db": "node scripts/rehearse.mjs",
+    "test:e2e": "playwright test --config e2e/playwright.config.mjs",
+    "check": "npm test && npm run test:db && npm run test:db -- --simulate-live"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "devDependencies": {
+    "@electric-sql/pglite": "0.6.3",
+    "@playwright/test": "1.66.1"
+  }
+}

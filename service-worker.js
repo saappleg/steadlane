@@ -1,13 +1,16 @@
-const CACHE_NAME = "steadlane-shell-v33";
+const CACHE_NAME = "steadlane-shell-v36";
 const APP_SHELL = [
   "/",
   "/index.html",
   "/privacy",
   "/terms",
-  "/src/styles.css?v=22",
-  "/src/app.js?v=33",
+  "/src/styles.css?v=25",
+  "/src/app.js?v=36",
+  "/src/i18n.js",
+  "/src/translations.js",
+  "/src/i18n-page.js",
   "/src/auth.js?v=32",
-  "/src/booking-api.js?v=22",
+  "/src/booking-api.js?v=25",
   "/src/map.js?v=32",
   "/src/travel-time.js?v=32",
   "/src/pricing.js?v=32",

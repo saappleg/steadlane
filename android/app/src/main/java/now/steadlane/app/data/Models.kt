@@ -20,6 +20,7 @@ data class WorkerConfig(
     val driverTipsEnabled: Boolean = false,
     val weeklyBookingsEnabled: Boolean = false,
     val supportAssistantEnabled: Boolean = false,
+    val rideMessagesEnabled: Boolean = false,
 )
 
 data class Profile(
@@ -369,6 +370,53 @@ data class RideTracking(
     val etaUpdatedAt: String?,
     val activity: List<RideActivity>,
 )
+
+data class BookingSafety(
+    val boardingCode: String,
+    val shareUrl: String,
+    val shareExpiresAt: String?,
+)
+
+data class QuickMessage(
+    val id: String,
+    val templateKey: String,
+    val senderRole: String,
+    val createdAt: String,
+)
+
+internal val QUICK_MESSAGE_TEMPLATES: List<Pair<String, String>> = listOf(
+    "at_pickup" to "I'm at the pickup spot.",
+    "coming_out" to "I'm coming out now.",
+    "two_minutes" to "I'll be there in 2 minutes.",
+    "on_my_way" to "I'm on my way.",
+    "rideshare_zone" to "I'm at the rideshare zone.",
+    "at_door" to "I'm at the door.",
+    "running_late" to "I'm running a little late.",
+    "waiting" to "I'm waiting here.",
+)
+
+internal val QUICK_MESSAGE_TEMPLATES_ES: List<Pair<String, String>> = listOf(
+    "at_pickup" to "Estoy en el punto de recogida.",
+    "coming_out" to "Ya estoy saliendo.",
+    "two_minutes" to "Llegaré en 2 minutos.",
+    "on_my_way" to "Voy en camino.",
+    "rideshare_zone" to "Estoy en la zona de pasajeros.",
+    "at_door" to "Estoy en la puerta.",
+    "running_late" to "Voy un poco tarde.",
+    "waiting" to "Estoy esperando aquí.",
+)
+
+internal val QUICK_MESSAGE_TEMPLATE_KEYS: Set<String> = QUICK_MESSAGE_TEMPLATES.map { it.first }.toSet()
+
+internal fun isQuickMessageTemplateKey(templateKey: String): Boolean = templateKey in QUICK_MESSAGE_TEMPLATE_KEYS
+
+internal fun isQuickMessageRole(role: String): Boolean = role == "passenger" || role == "driver"
+
+internal fun quickMessageCopy(templateKey: String): String =
+    QUICK_MESSAGE_TEMPLATES.firstOrNull { it.first == templateKey }?.second ?: "Quick message"
+
+internal fun quickMessageSpanishCopy(templateKey: String): String =
+    QUICK_MESSAGE_TEMPLATES_ES.firstOrNull { it.first == templateKey }?.second ?: "Mensaje rápido"
 
 data class EarningsSummary(
     val currency: String,

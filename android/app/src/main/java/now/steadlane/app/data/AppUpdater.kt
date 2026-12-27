@@ -11,6 +11,8 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
+import now.steadlane.app.ui.i18n.AppLanguageStore
+import now.steadlane.app.ui.i18n.translate
 
 object AppUpdater {
     private val betaPattern = Regex("""^(\d+)\.(\d+)\.(\d+)(?:-beta\.(\d+))?$""")
@@ -44,13 +46,14 @@ object AppUpdater {
     }
 
     suspend fun downloadAndInstall(context: Context, release: AndroidReleaseInfo): Result<Unit> = runCatching {
+        val language = AppLanguageStore.load(context)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !context.packageManager.canRequestPackageInstalls()) {
             val settingsIntent = Intent(
                 Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
                 Uri.parse("package:${context.packageName}"),
             ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             context.startActivity(settingsIntent)
-            throw IllegalStateException("Allow Steadlane to install updates, then tap Download & install again.")
+            throw IllegalStateException(translate(language, "Allow Steadlane to install updates, then tap Download & install again.", "Permite que Steadlane instale actualizaciones y luego toca Descargar e instalar de nuevo."))
         }
 
         val apkFile = withContext(Dispatchers.IO) {
@@ -68,7 +71,7 @@ object AppUpdater {
                 val code = connection!!.responseCode
                 if (code in 300..399) {
                     val next = connection!!.getHeaderField("Location")
-                        ?: throw IllegalStateException("Update download redirect failed.")
+                        ?: throw IllegalStateException(translate(language, "Update download redirect failed.", "Falló la redirección de descarga de la actualización."))
                     connection!!.disconnect()
                     currentUrl = next
                 } else if (code in 200..299) {
@@ -79,10 +82,10 @@ object AppUpdater {
                     return@withContext target
                 } else {
                     connection!!.disconnect()
-                    throw IllegalStateException("Could not download update (HTTP $code).")
+                    throw IllegalStateException(translate(language, "Could not download update (HTTP $code).", "No se pudo descargar la actualización (HTTP $code)."))
                 }
             }
-            throw IllegalStateException("Too many redirects while downloading update.")
+            throw IllegalStateException(translate(language, "Too many redirects while downloading update.", "Demasiadas redirecciones al descargar la actualización."))
         }
 
         val apkUri = FileProvider.getUriForFile(

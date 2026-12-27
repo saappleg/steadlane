@@ -22,6 +22,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import now.steadlane.app.location.SteadlaneMessagingService
 import now.steadlane.app.ui.SteadlaneApp
+import now.steadlane.app.ui.i18n.AppLanguage
+import now.steadlane.app.ui.i18n.AppLanguageStore
+import now.steadlane.app.ui.i18n.LocalAppLanguage
+import now.steadlane.app.ui.i18n.LocalSetAppLanguage
+import now.steadlane.app.ui.i18n.setRuntimeLanguage
 import now.steadlane.app.ui.theme.AppearancePreference
 import now.steadlane.app.ui.theme.AppearanceSettings
 import now.steadlane.app.ui.theme.LocalAppearanceSettings
@@ -35,7 +40,11 @@ class MainActivity : ComponentActivity() {
         SteadlaneMessagingService.ensureNotificationChannel(this)
         if (savedInstanceState == null) handleNotificationIntent(intent)
         val preferences = getSharedPreferences("steadlane_appearance", Context.MODE_PRIVATE)
+        val initialLanguage = AppLanguageStore.load(applicationContext)
+        setRuntimeLanguage(initialLanguage)
         setContent {
+            var language by remember { mutableStateOf(initialLanguage) }
+            setRuntimeLanguage(language)
             var theme by remember {
                 mutableStateOf(AppearancePreference.fromStored(preferences.getString("theme", null)))
             }
@@ -52,7 +61,16 @@ class MainActivity : ComponentActivity() {
                     reduceMotion = reduce
                 },
             )
-            CompositionLocalProvider(LocalAppearanceSettings provides appearance) {
+            val setLanguage: (AppLanguage) -> Unit = { selected ->
+                AppLanguageStore.save(applicationContext, selected)
+                setRuntimeLanguage(selected)
+                language = selected
+            }
+            CompositionLocalProvider(
+                LocalAppearanceSettings provides appearance,
+                LocalAppLanguage provides language,
+                LocalSetAppLanguage provides setLanguage,
+            ) {
                 SteadlaneTheme(darkTheme = theme.isDark(isSystemInDarkTheme())) {
                     val application = application as SteadlaneApplication
                     val startup by application.startup.collectAsState()

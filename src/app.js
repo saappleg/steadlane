@@ -1,6 +1,7 @@
 import { travelTime, elapsedLabel } from "./travel-time.js?v=32";
 import { createAuthClient } from "./auth.js?v=32";
-import { createBookingApi } from "./booking-api.js?v=22";
+import { getLocale, quickMessageText as localizedQuickMessageText, t } from "./i18n.js";
+import { createBookingApi } from "./booking-api.js?v=25";
 import { createRouteMap } from "./map.js?v=32";
 
 const $ = (selector) => document.querySelector(selector);
@@ -35,6 +36,8 @@ const ownerDriverAccessStatusFilter = $("#owner-driver-access-status-filter");
 const ownerDriverAccessList = $("#owner-driver-access-list");
 const ownerDriverAccessRowTemplate = $("#owner-driver-access-row-template");
 const ownerSupportManager = $("#owner-support-manager");
+const ownerOperationsManager = $("#owner-operations-manager");
+const accountPrivacyManager = $("#account-privacy-manager");
 const driverAccessNavButton = $("#nav-driver-access");
 
 const pickupInput = $("#pickup");
@@ -55,6 +58,14 @@ const pickupFieldError = $("#pickup-error");
 const destinationFieldError = $("#destination-error");
 const recentPlacesSection = $("#recent-places");
 const recentPlacesList = $("#recent-places-list");
+const savedPlacesList = $("#saved-places-list");
+const savedPlacesEmpty = $("#saved-places-empty");
+const savedPlacesForm = $("#saved-places-form");
+const savedPlacesAddButton = $("#saved-places-add");
+const savedPlacesStatus = $("#saved-places-status");
+const quickPickupTimes = $("#quick-pickup-times");
+const cvgPickupHint = $("#cvg-pickup-hint");
+const shareTripButton = $("#share-trip-button");
 const useMyLocationButton = $("#use-my-location-button");
 const useMyLocationStatus = $("#use-my-location-status");
 const navMoreButton = $("#nav-more-button");
@@ -113,6 +124,10 @@ if (supportReviewParams.has("supportReview")) {
 const historyBookings = new Map();
 const checkoutConfirmationPending = new Set();
 const activeRideStatuses = new Set(["accepted", "assigned", "driver_en_route", "arrived", "in_progress"]);
+const QUICK_MESSAGE_TEMPLATE_KEYS = Object.freeze([
+  "at_pickup", "coming_out", "two_minutes", "on_my_way", "rideshare_zone", "at_door", "running_late", "waiting",
+]);
+const QUICK_MESSAGE_TEMPLATE_SET = new Set(QUICK_MESSAGE_TEMPLATE_KEYS);
 const driverLocationMinimumIntervalMs = 5_500;
 const nextRideStatuses = Object.freeze({
   accepted: "driver_en_route",
@@ -162,6 +177,7 @@ let driverRouteEstimatesEnabled = false;
 let driverFeedbackEnabled = false;
 let driverTipsEnabled = false;
 let supportAssistantEnabled = false;
+let rideMessagesEnabled = false;
 let webPushPublicKey = null;
 let webPushSyncPromise = null;
 let webPushSavedSignature = null;
@@ -183,7 +199,31 @@ const cachedTrackingByBooking = new Map();
 const RIDE_ALERTS_STORAGE_KEY = "steadlane.rideAlerts";
 const RECENT_PLACES_STORAGE_KEY = "steadlane.recentPlaces.v1";
 const RECENT_PLACES_LIMIT = 5;
+const SAVED_PLACES_STORAGE_KEY = "steadlane.savedPlaces.v1";
+const SAVED_PLACES_LIMIT = 6;
+const SAVED_PLACES_LABEL_MAX_LENGTH = 30;
+const SUPPORT_INTRO_COPY = t("Send a message about your account or a ride. Ask Steadlane gives an automated reply and can send your message to the Steadlane owner. Contact Steadlane sends a support request directly to the Steadlane team.", "Envía un mensaje sobre tu cuenta o un viaje. Ask Steadlane da una respuesta automatizada y puede enviar tu mensaje al propietario de Steadlane. Contact Steadlane envía una solicitud de soporte directamente al equipo de Steadlane.");
+const SUPPORT_CLOSED_INTRO_COPY = t("In-app support is not open yet. Email Steadlane from the address on your account. If someone is in immediate danger, call 911.", "El soporte en la app aún no está abierto. Escribe a Steadlane desde la dirección de tu cuenta. Si alguien está en peligro inmediato, llama al 911.");
 let recentPlaces = [];
+let savedPlaces = [];
+const passengerSafetyByBooking = new Map();
+const passengerSafetyRequests = new Set();
+const driverSafetyByBooking = new Map();
+const driverSafetyRequests = new Set();
+const quickMessagesByBooking = new Map();
+const quickMessageRequests = new Set();
+const quickMessageSending = new Set();
+let isLoadingOwnerOperations = false;
+let isRetryingOwnerOperation = false;
+let isExportingAccount = false;
+const trackedQuoteKeys = new Set();
+const trackedCompletedBookingIds = new Set();
+let supportOpenedTracked = false;
+const CLIENT_FUNNEL_EVENTS = new Set(["sign_in_started", "quote_shown", "ride_requested", "ride_completed", "support_opened"]);
+const clientEventQueue = [];
+const clientErrorKeys = new Set();
+let clientEventTimer = null;
+let clientEventFlushInFlight = false;
 let pendingInstallPrompt = null;
 let pendingInitialNavigation = readNavigationFromUrl();
 const rideAlertStatusByBooking = new Map();
@@ -260,6 +300,10 @@ function text(selector, value) {
   if (element) element.textContent = value;
 }
 
+function appLocale() {
+  return getLocale() === "es" ? "es-US" : "en-US";
+}
+
 function hidden(selector, isHidden) {
   const element = $(selector);
   if (element) element.hidden = isHidden;
@@ -279,6 +323,98 @@ function errorMessage(error, fallback) {
   if (error instanceof Error && error.message.trim()) return error.message;
   if (typeof error === "string" && error.trim()) return error;
   return fallback;
+}
+
+function sanitizeClientEventText(value, maxLength = 200) {
+  if (typeof value !== "string") return "";
+  return value
+    .replace(/[\u0000-\u001f\u007f]/g, " ")
+    .replace(/\b(?:https?|wss?):\/\/[^\s]+/gi, "[redacted-url]")
+    .replace(/[^\s@]+@[^\s@]+\.[^\s@]+/g, "[redacted-email]")
+    .replace(/[A-Za-z0-9_-]{24,}/g, "[redacted]")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, maxLength);
+}
+
+function clientEventPath(value) {
+  try {
+    const url = new URL(value, window.location.origin);
+    return url.origin === window.location.origin ? url.pathname.slice(0, 160) : "";
+  } catch {
+    return "";
+  }
+}
+
+function scheduleClientEventFlush() {
+  if (clientEventTimer !== null) return;
+  clientEventTimer = window.setTimeout(() => {
+    clientEventTimer = null;
+    void flushClientEvents();
+  }, 700);
+}
+
+function enqueueClientEvent(event) {
+  if (!event || typeof event !== "object" || clientEventQueue.length >= 30) return;
+  clientEventQueue.push(event);
+  scheduleClientEventFlush();
+}
+
+function trackFunnelEvent(name) {
+  if (!CLIENT_FUNNEL_EVENTS.has(name)) return;
+  enqueueClientEvent({
+    type: "funnel",
+    name,
+    path: window.location.pathname.slice(0, 160),
+    at: new Date().toISOString(),
+  });
+}
+
+function trackClientError(message, source = "") {
+  const safeMessage = sanitizeClientEventText(message, 200);
+  if (!safeMessage) return;
+  const safeSource = clientEventPath(source);
+  const key = `${safeMessage}|${safeSource}`;
+  if (clientErrorKeys.has(key)) return;
+  clientErrorKeys.add(key);
+  enqueueClientEvent({
+    type: "error",
+    name: "client_error",
+    message: safeMessage,
+    source: safeSource || "client",
+    path: window.location.pathname.slice(0, 160),
+    at: new Date().toISOString(),
+  });
+}
+
+async function flushClientEvents() {
+  if (clientEventFlushInFlight || !navigator.onLine || !clientEventQueue.length) return;
+  clientEventFlushInFlight = true;
+  const batch = clientEventQueue.splice(0, 10);
+  let networkFailure = false;
+  try {
+    await fetch("/api/client-events", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ events: batch }),
+      credentials: "same-origin",
+      cache: "no-store",
+      keepalive: true,
+    });
+  } catch {
+    networkFailure = true;
+    if (clientEventQueue.length + batch.length <= 30) clientEventQueue.unshift(...batch);
+  } finally {
+    clientEventFlushInFlight = false;
+    if (clientEventQueue.length && !networkFailure) scheduleClientEventFlush();
+  }
+}
+
+function trackQuoteShown(quote) {
+  const key = quote?.id || `${quote?.expiresAt || ""}:${quote?.route?.distanceMiles ?? ""}:${quote?.fare?.total ?? ""}`;
+  if (!key || trackedQuoteKeys.has(key)) return;
+  trackedQuoteKeys.add(key);
+  trackFunnelEvent("quote_shown");
 }
 
 function resetOwnerAccountManager() {
@@ -364,7 +500,7 @@ function formatter(currencyCode = "USD") {
     try {
       currencyFormatters.set(
         currencyCode,
-        new Intl.NumberFormat(undefined, {
+        new Intl.NumberFormat(appLocale(), {
           style: "currency",
           currency: currencyCode,
         }),
@@ -372,7 +508,7 @@ function formatter(currencyCode = "USD") {
     } catch {
       currencyFormatters.set(
         currencyCode,
-        new Intl.NumberFormat(undefined, {
+        new Intl.NumberFormat(appLocale(), {
           style: "currency",
           currency: "USD",
         }),
@@ -388,8 +524,8 @@ function formatCurrency(value, currencyCode = "USD") {
 
 function formatPickupTime(value) {
   const date = new Date(value);
-  if (!Number.isFinite(date.getTime())) return "Time not available";
-  return new Intl.DateTimeFormat(undefined, {
+  if (!Number.isFinite(date.getTime())) return t("Time not available", "Hora no disponible");
+  return new Intl.DateTimeFormat(appLocale(), {
     timeZone: EASTERN_TIME_ZONE,
     weekday: "short",
     month: "short",
@@ -434,6 +570,36 @@ function setMinimumPickupTime() {
   $("#recurrence-time").value ||= toEasternDateTimeInput(defaultPickup).slice(11, 16);
 }
 
+function syncQuickPickupControls() {
+  if (!quickPickupTimes) return;
+  const recurring = $("#repeat-weekly-toggle")?.checked === true;
+  quickPickupTimes.hidden = !bookingRequestsEnabled || recurring;
+}
+
+function syncCvgPickupHint() {
+  if (!cvgPickupHint) return;
+  const airportPattern = /\bCVG\b|Cincinnati\/Northern Kentucky International Airport/i;
+  const show = [selectedPlaces.pickup?.label, selectedPlaces.destination?.label]
+    .some((label) => typeof label === "string" && airportPattern.test(label));
+  cvgPickupHint.hidden = !show;
+  if (show) {
+    cvgPickupHint.textContent = t("Flying in? Choose a pickup time at least 20 minutes after landing.", "¿Llegas en avión? Elige una hora de recogida al menos 20 minutos después de aterrizar.");
+  }
+}
+
+function setQuickPickupTime(offsetMinutes) {
+  const now = Date.now();
+  const minimum = now + 5 * 60 * 1000;
+  const fiveMinutes = 5 * 60 * 1000;
+  const target = Math.ceil((now + Math.max(0, offsetMinutes) * 60 * 1000) / fiveMinutes) * fiveMinutes;
+  const chosen = Math.max(target, Math.ceil(minimum / fiveMinutes) * fiveMinutes);
+  pickupTimeInput.min = toEasternDateTimeInput(new Date(minimum));
+  pickupTimeInput.value = toEasternDateTimeInput(new Date(chosen));
+  pickupTimeInput.setCustomValidity("");
+  invalidateRouteAndQuote(t("Pickup time changed. Get a new route and fare before requesting a ride.", "Cambió la hora de recogida. Obtén una ruta y tarifa nuevas antes de solicitar un viaje."));
+  routeStatus.textContent = t(`Pickup time set to ${formatPickupTime(new Date(chosen))}.`, `Hora de recogida establecida en ${formatPickupTime(new Date(chosen))}.`);
+}
+
 function showAuthView(message = "") {
   signedInRole = null;
   activePortalMode = null;
@@ -446,6 +612,8 @@ function showAuthView(message = "") {
   accountLabel.hidden = true;
   signInButton.hidden = true;
   signOutButton.hidden = true;
+  hidden("#owner-operations-manager", true);
+  hidden("#account-privacy-manager", true);
   appShell.dataset.authState = "signed-out";
   syncHeaderMenu();
   setAuthMessage(authSetupError || message, authSetupError ? "error" : "info");
@@ -724,7 +892,7 @@ function renderRecentPlaces() {
     label.textContent = place.label;
     const actions = document.createElement("span");
     actions.className = "recent-place__actions";
-    for (const [kind, caption, buttonText] of [["pickup", "Use as pickup", "Pickup"], ["destination", "Use as destination", "Destination"]]) {
+    for (const [kind, caption, buttonText] of [["pickup", t("Use as pickup", "Usar como recogida"), t("Pickup", "Recogida")], ["destination", t("Use as destination", "Usar como destino"), t("Destination", "Destino")]]) {
       const button = document.createElement("button");
       button.type = "button";
       button.className = "button button--quiet recent-place__button";
@@ -751,10 +919,215 @@ function applyRecentPlace(kind, index) {
   input.removeAttribute("aria-invalid");
   clearAutocomplete(kind);
   setAddressFieldError(kind, "");
-  const label = kind === "pickup" ? "Pickup" : "Destination";
-  routeStatus.textContent = `${label} selected.`;
-  invalidateRouteAndQuote("Trip details changed. Get a new route and fare before requesting a ride.");
+  const label = kind === "pickup" ? t("Pickup", "Recogida") : t("Destination", "Destino");
+  routeStatus.textContent = t(`${label} selected.`, `Seleccionado: ${label}.`);
+  invalidateRouteAndQuote(t("Trip details changed. Get a new route and fare before requesting a ride.", "Cambiaron los datos del viaje. Obtén una ruta y tarifa nuevas antes de solicitar un viaje."));
   rememberRecentPlace(place);
+  syncCvgPickupHint();
+}
+
+function normalizeSavedPlaces(value) {
+  if (!Array.isArray(value)) return [];
+  const seenNames = new Set();
+  const seenPlaceIds = new Set();
+  const output = [];
+  for (const item of value) {
+    if (!item || typeof item !== "object") continue;
+    const placeId = typeof item.placeId === "string" ? item.placeId.trim() : "";
+    const label = typeof item.label === "string" ? item.label.trim() : "";
+    const rawName = typeof item.name === "string" ? item.name.trim() : "";
+    const name = rawName || label.slice(0, SAVED_PLACES_LABEL_MAX_LENGTH);
+    if (!placeId || placeId.startsWith("saved:") || placeId.length > 320) continue;
+    if (!label || label.length > 160 || /[\u0000-\u001f\u007f]/.test(label)) continue;
+    if (!name || name.length > SAVED_PLACES_LABEL_MAX_LENGTH || /[\u0000-\u001f\u007f]/.test(name)) continue;
+    const nameKey = name.toLowerCase();
+    if (seenNames.has(nameKey) || seenPlaceIds.has(placeId)) continue;
+    seenNames.add(nameKey);
+    seenPlaceIds.add(placeId);
+    output.push({ placeId, label, name });
+    if (output.length >= SAVED_PLACES_LIMIT) break;
+  }
+  return output;
+}
+
+function loadSavedPlaces() {
+  try {
+    savedPlaces = normalizeSavedPlaces(JSON.parse(window.localStorage.getItem(SAVED_PLACES_STORAGE_KEY) || "[]"));
+  } catch {
+    savedPlaces = [];
+  }
+  renderSavedPlaces();
+}
+
+function persistSavedPlaces() {
+  try {
+    if (savedPlaces.length) window.localStorage.setItem(SAVED_PLACES_STORAGE_KEY, JSON.stringify(savedPlaces));
+    else window.localStorage.removeItem(SAVED_PLACES_STORAGE_KEY);
+  } catch {
+    // Saved places stay in memory when device storage is unavailable.
+  }
+  renderSavedPlaces();
+}
+
+function clearSavedPlaces() {
+  savedPlaces = [];
+  try {
+    window.localStorage.removeItem(SAVED_PLACES_STORAGE_KEY);
+  } catch {
+    // Nothing to remove when device storage is unavailable.
+  }
+  closeSavedPlaceForm();
+  setSavedPlacesStatus("");
+  renderSavedPlaces();
+}
+
+function setSavedPlacesStatus(message = "") {
+  if (!savedPlacesStatus) return;
+  savedPlacesStatus.hidden = !message;
+  savedPlacesStatus.textContent = message;
+}
+
+function renderSavedPlaces() {
+  if (!savedPlacesList || !savedPlacesEmpty) return;
+  savedPlacesList.replaceChildren();
+  savedPlacesEmpty.hidden = savedPlaces.length > 0;
+  savedPlacesList.hidden = savedPlaces.length === 0;
+  savedPlaces.forEach((place, index) => {
+    const item = document.createElement("li");
+    item.className = "recent-place saved-place";
+    const label = document.createElement("span");
+    label.className = "recent-place__label saved-place__label";
+    const name = document.createElement("span");
+    name.className = "saved-place__name";
+    name.textContent = place.name;
+    const address = document.createElement("span");
+    address.className = "saved-place__address";
+    address.textContent = place.label;
+    label.append(name, address);
+    const actions = document.createElement("span");
+    actions.className = "recent-place__actions";
+    for (const [kind, caption, buttonText] of [["pickup", t("Use saved place as pickup", "Usar lugar guardado como recogida"), t("Pickup", "Recogida")], ["destination", t("Use saved place as destination", "Usar lugar guardado como destino"), t("Destination", "Destino")]]) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "button button--quiet recent-place__button";
+      button.textContent = buttonText;
+      button.dataset.savedPlaceAction = kind;
+      button.dataset.savedPlaceIndex = String(index);
+      button.setAttribute("aria-label", `${caption}: ${place.name}, ${place.label}`);
+      actions.append(button);
+    }
+    const remove = document.createElement("button");
+    remove.type = "button";
+    remove.className = "button button--quiet recent-place__button";
+    remove.textContent = t("Remove", "Quitar");
+    remove.dataset.savedPlaceAction = "remove";
+    remove.dataset.savedPlaceIndex = String(index);
+    remove.setAttribute("aria-label", t(`Remove saved place: ${place.name}, ${place.label}`, `Quitar lugar guardado: ${place.name}, ${place.label}`));
+    actions.append(remove);
+    item.append(label, actions);
+    savedPlacesList.append(item);
+  });
+}
+
+function closeSavedPlaceForm() {
+  if (savedPlacesForm) savedPlacesForm.hidden = true;
+  if (savedPlacesAddButton) savedPlacesAddButton.setAttribute("aria-expanded", "false");
+  hidden("#saved-places-form-error", true);
+}
+
+function openSavedPlaceForm() {
+  if (!savedPlacesForm || !savedPlacesAddButton) return;
+  const kindSelect = $("#saved-place-kind");
+  const pickup = selectedPlaces.pickup;
+  const destination = selectedPlaces.destination;
+  if (!pickup && !destination) {
+    setSavedPlacesStatus(t("Choose a pickup or destination from the suggestions first, then save it.", "Elige primero una recogida o un destino de las sugerencias y luego guárdalo."));
+    return;
+  }
+  if (savedPlaces.length >= SAVED_PLACES_LIMIT) {
+    setSavedPlacesStatus(t(`You can save up to ${SAVED_PLACES_LIMIT} places. Remove one first.`, `Puedes guardar hasta ${SAVED_PLACES_LIMIT} lugares. Quita uno primero.`));
+    return;
+  }
+  setSavedPlacesStatus("");
+  kindSelect.replaceChildren();
+  if (pickup) kindSelect.add(new Option(t("Pickup address", "Dirección de recogida"), "pickup"));
+  if (destination) kindSelect.add(new Option(t("Destination address", "Dirección de destino"), "destination"));
+  kindSelect.value = pickup ? "pickup" : "destination";
+  savedPlacesForm.hidden = false;
+  savedPlacesAddButton.setAttribute("aria-expanded", "true");
+  hidden("#saved-places-form-error", true);
+  $("#saved-place-label").value = "";
+  $("#saved-place-label").focus();
+}
+
+function savePlaceFromForm(event) {
+  event.preventDefault();
+  if (!savedPlacesForm) return;
+  const kind = $("#saved-place-kind").value;
+  const labelInput = $("#saved-place-label");
+  const label = labelInput.value.trim();
+  const errorEl = $("#saved-places-form-error");
+  setFormError(errorEl, "");
+  if (!["pickup", "destination"].includes(kind) || !selectedPlaces[kind]?.placeId) {
+    setFormError(errorEl, t("Choose a pickup or destination from the suggestions first.", "Elige primero una recogida o un destino de las sugerencias."));
+    return;
+  }
+  if (!label || label.length > SAVED_PLACES_LABEL_MAX_LENGTH || /[\u0000-\u001f\u007f]/.test(label)) {
+    setFormError(errorEl, t(`Enter a label from 1 to ${SAVED_PLACES_LABEL_MAX_LENGTH} characters.`, `Escribe una etiqueta de 1 a ${SAVED_PLACES_LABEL_MAX_LENGTH} caracteres.`));
+    labelInput.focus();
+    return;
+  }
+  const place = { placeId: selectedPlaces[kind].placeId, label: selectedPlaces[kind].label, name: label };
+  const normalized = normalizeSavedPlaces([place])[0];
+  if (!normalized) {
+    setFormError(errorEl, t("That place cannot be saved. Choose another address.", "Ese lugar no se puede guardar. Elige otra dirección."));
+    return;
+  }
+  const existingIndex = savedPlaces.findIndex((item) => item.name.toLowerCase() === label.toLowerCase());
+  const otherNameIndex = savedPlaces.findIndex((item) => item.placeId === normalized.placeId && item.name.toLowerCase() !== label.toLowerCase());
+  if (existingIndex < 0 && otherNameIndex >= 0) {
+    setFormError(errorEl, t(`That address is already saved as “${savedPlaces[otherNameIndex].name}”. Use that label or remove it first.`, `Esa dirección ya está guardada como “${savedPlaces[otherNameIndex].name}”. Usa esa etiqueta o quítala primero.`));
+    labelInput.focus();
+    return;
+  }
+  if (existingIndex >= 0) {
+    savedPlaces[existingIndex] = normalized;
+  } else {
+    if (savedPlaces.length >= SAVED_PLACES_LIMIT) {
+      setFormError(errorEl, t(`You can save up to ${SAVED_PLACES_LIMIT} places. Remove one first.`, `Puedes guardar hasta ${SAVED_PLACES_LIMIT} lugares. Quita uno primero.`));
+      return;
+    }
+    savedPlaces = [...savedPlaces, normalized];
+  }
+  persistSavedPlaces();
+  closeSavedPlaceForm();
+  setSavedPlacesStatus(existingIndex >= 0 ? t(`Updated saved place “${normalized.name}”.`, `Se actualizó el lugar guardado “${normalized.name}”.`) : t(`Saved “${normalized.name}”.`, `Se guardó “${normalized.name}”.`));
+}
+
+function applySavedPlace(kind, index) {
+  const place = savedPlaces[index];
+  if (!place) return;
+  if (kind === "remove") {
+    savedPlaces.splice(index, 1);
+    persistSavedPlaces();
+    setSavedPlacesStatus(t(`Removed saved place “${place.name}”.`, `Se quitó el lugar guardado “${place.name}”.`));
+    return;
+  }
+  if (kind !== "pickup" && kind !== "destination") return;
+  const input = addressInput(kind);
+  if (!input) return;
+  selectedPlaces[kind] = { placeId: place.placeId, label: place.label };
+  clearRebookSource();
+  input.value = place.label;
+  input.setCustomValidity("");
+  input.removeAttribute("aria-invalid");
+  clearAutocomplete(kind);
+  setAddressFieldError(kind, "");
+  routeStatus.textContent = t(`${kind === "pickup" ? "Pickup" : "Destination"} selected from saved places.`, `Lugar guardado aplicado: ${kind === "pickup" ? t("Pickup", "Recogida") : t("Destination", "Destino")}.`);
+  invalidateRouteAndQuote(t("Trip details changed. Get a new route and fare before requesting a ride.", "Cambiaron los datos del viaje. Obtén una ruta y tarifa nuevas antes de solicitar un viaje."));
+  rememberRecentPlace({ placeId: place.placeId, label: place.label });
+  syncCvgPickupHint();
+  setSavedPlacesStatus(t(`Used “${place.name}” as ${kind}.`, `Se usó “${place.name}” como ${kind === "pickup" ? t("pickup", "recogida") : t("destination", "destino")}.`));
 }
 
 function setLocationLookupStatus(message) {
@@ -764,16 +1137,16 @@ function setLocationLookupStatus(message) {
 async function useMyLocationForPickup() {
   if (!useMyLocationButton) return;
   if (!navigator.geolocation) {
-    setLocationLookupStatus("This browser cannot share your location. Search for the pickup address instead.");
+    setLocationLookupStatus(t("This browser cannot share your location. Search for the pickup address instead.", "Este navegador no puede compartir tu ubicación. Busca la dirección de recogida en su lugar."));
     return;
   }
   if (!bookingApi) {
-    setLocationLookupStatus("Location lookup is not ready yet. Try again in a moment.");
+    setLocationLookupStatus(t("Location lookup is not ready yet. Try again in a moment.", "La búsqueda de ubicación aún no está lista. Inténtalo en un momento."));
     return;
   }
   useMyLocationButton.disabled = true;
   useMyLocationButton.setAttribute("aria-busy", "true");
-  setLocationLookupStatus("Finding your location…");
+  setLocationLookupStatus(t("Finding your location…", "Buscando tu ubicación…"));
   try {
     const position = await new Promise((resolve, reject) => {
       navigator.geolocation.getCurrentPosition(resolve, reject, {
@@ -792,16 +1165,17 @@ async function useMyLocationForPickup() {
     setAddressFieldError("pickup", "");
     setFormError(rideFormError, "");
     rememberRecentPlace(place);
-    invalidateRouteAndQuote("Trip details changed. Get a new route and fare before requesting a ride.");
-    routeStatus.textContent = "Pickup selected from your location.";
-    setLocationLookupStatus("Pickup set to your current location.");
+    invalidateRouteAndQuote(t("Trip details changed. Get a new route and fare before requesting a ride.", "Cambiaron los datos del viaje. Obtén una ruta y tarifa nuevas antes de solicitar un viaje."));
+    routeStatus.textContent = t("Pickup selected from your location.", "Recogida seleccionada desde tu ubicación.");
+    setLocationLookupStatus(t("Pickup set to your current location.", "Recogida establecida en tu ubicación actual."));
+    syncCvgPickupHint();
   } catch (error) {
     if (error?.code === 1) {
-      setLocationLookupStatus("Location permission was blocked. Allow location access or search for the pickup address instead.");
+      setLocationLookupStatus(t("Location permission was blocked. Allow location access or search for the pickup address instead.", "Se bloqueó el permiso de ubicación. Permite el acceso a la ubicación o busca la dirección de recogida."));
     } else if (error?.code === 3) {
-      setLocationLookupStatus("Your location took too long to find. Try again or search for the pickup address.");
+      setLocationLookupStatus(t("Your location took too long to find. Try again or search for the pickup address.", "Tu ubicación tardó demasiado en encontrarse. Inténtalo de nuevo o busca la dirección de recogida."));
     } else {
-      setLocationLookupStatus(errorMessage(error, "We couldn’t find an address for your location. Search for the pickup address instead."));
+      setLocationLookupStatus(errorMessage(error, t("We couldn’t find an address for your location. Search for the pickup address instead.", "No pudimos encontrar una dirección para tu ubicación. Busca la dirección de recogida en su lugar.")));
     }
   } finally {
     useMyLocationButton.disabled = false;
@@ -841,14 +1215,17 @@ function setupInstallPrompt() {
 }
 
 function showPublicPlanner(message = "") {
-  if (driverLocationSession) void stopDriverLocationSharing({ clearRemote: true, message: "Location sharing stopped because you signed out." });
-  clearDriverDistanceFix("Location has not been requested.");
+  if (driverLocationSession) void stopDriverLocationSharing({ clearRemote: true, message: t("Location sharing stopped because you signed out.", "Se detuvo el uso compartido de ubicación porque cerraste sesión.") });
+  clearDriverDistanceFix(t("Location has not been requested.", "No se ha solicitado la ubicación."));
   signedInRole = null;
   activePortalMode = null;
   pricingAdmin = false;
   hidden("#owner-account-manager", true);
   hidden("#owner-driver-access-manager", true);
+  hidden("#owner-operations-manager", true);
+  hidden("#account-privacy-manager", true);
   resetOwnerAccountManager();
+  resetOwnerOperations();
   hidden("#owner-rate-form", true);
   activePassengerPanel = "booking";
   resetDriverAccessApplicationState();
@@ -877,7 +1254,7 @@ function showPublicPlanner(message = "") {
   syncRequiredNotificationsGate();
   if (!currentQuote) {
     quoteEmpty.hidden = false;
-    text("#quote-empty", "Enter your pickup and destination to get a route and fare estimate.");
+    text("#quote-empty", t("Enter your pickup and destination to get a route and fare estimate.", "Escribe tu recogida y tu destino para obtener un estimado de ruta y tarifa."));
   }
   if (message) text("#route-status", message);
   syncHeaderMenu();
@@ -893,10 +1270,20 @@ function clearPassengerSessionState() {
   historyBookings.clear();
   checkoutConfirmationPending.clear();
   cachedTrackingByBooking.clear();
+  passengerSafetyByBooking.clear();
+  passengerSafetyRequests.clear();
+  driverSafetyByBooking.clear();
+  driverSafetyRequests.clear();
+  quickMessagesByBooking.clear();
+  quickMessageRequests.clear();
+  quickMessageSending.clear();
   rideAlertStatusByBooking.clear();
   rideAlertPickupFeeByBooking.clear();
   cachedSupportBySelection.clear();
   cachedDriverEarnings = null;
+  trackedQuoteKeys.clear();
+  trackedCompletedBookingIds.clear();
+  supportOpenedTracked = false;
   preferredDriverId = null;
   customerDrivers = [];
   customerFavoriteIds = [];
@@ -921,7 +1308,7 @@ function clearPassengerSessionState() {
   if (driverDistanceExpiryTimer !== null) window.clearTimeout(driverDistanceExpiryTimer);
   driverDistanceExpiryTimer = null;
   driverDistanceFix = null;
-  text("#driver-distance-status", "Location has not been requested.");
+  text("#driver-distance-status", t("Location has not been requested.", "No se ha solicitado la ubicación."));
   $("#driver-distance-button").disabled = false;
   currentDriverBookings = [];
   isLoadingDriverQueue = false;
@@ -931,6 +1318,7 @@ function clearPassengerSessionState() {
   pricingAdmin = false;
   isSavingOwnerRates = false;
   resetOwnerAccountManager();
+  resetOwnerOperations();
   resetDriverAccessApplicationState();
   driverOfferDialogReturnFocus = null;
   if ($("#driver-offer-dialog")?.open) $("#driver-offer-dialog").close();
@@ -963,6 +1351,11 @@ function clearPassengerSessionState() {
   $("#history-list").hidden = true;
   $("#ride-activity-list").replaceChildren();
   $("#ride-activity-list").hidden = true;
+  const rideMessagesSection = $("#ride-messages-section");
+  if (rideMessagesSection) {
+    rideMessagesSection.hidden = true;
+    rideMessagesSection.dataset.bookingId = "";
+  }
   $("#support-history-list").replaceChildren();
   $("#support-history-list").hidden = true;
   $("#driver-list").replaceChildren();
@@ -970,6 +1363,14 @@ function clearPassengerSessionState() {
   $("#driver-earnings-activity-list").replaceChildren();
   $("#driver-earnings-activity-list").hidden = true;
   $("#driver-earnings-summary").hidden = true;
+  hidden("#driver-earnings-download", true);
+  hidden("#driver-earnings-tips-row", true);
+  hidden("#driver-earnings-tips-note", true);
+  hidden("#account-export-status", true);
+  hidden("#account-export-error", true);
+  hidden("#ride-tracking-safety", true);
+  hidden("#share-trip-status", true);
+  if (shareTripButton) shareTripButton.hidden = true;
   $("#ride-tracking-content").hidden = true;
   $("#ride-tracking-status").textContent = "";
   $("#ride-tracking-route").textContent = "";
@@ -1024,6 +1425,11 @@ function showPassengerPanel(name) {
   }
   if (panelName === "history") void loadHistory();
   if (panelName === "support") {
+    syncSupportContactFallback();
+    if (!supportOpenedTracked) {
+      supportOpenedTracked = true;
+      trackFunnelEvent("support_opened");
+    }
     void loadHistory({ quiet: true }).finally(() => loadSupportHistory());
     void loadSupportAssistantConversation();
   }
@@ -1057,18 +1463,18 @@ function showCustomerView() {
   if (signedInRole !== "passenger" && signedInRole !== "driver") return;
   const hadLocationSession = Boolean(driverLocationSession);
   clearDriverFeedbackState();
-  clearDriverDistanceFix("Location has not been requested.");
+  clearDriverDistanceFix(t("Location has not been requested.", "No se ha solicitado la ubicación."));
   if (hadLocationSession) {
     hidden("#portal-mode-status", false);
-    text("#portal-mode-status", "Stopping location sharing on this page and clearing the last reported point…");
+    text("#portal-mode-status", t("Stopping location sharing on this page and clearing the last reported point…", "Deteniendo el uso compartido de ubicación en esta página y borrando el último punto reportado…"));
     void stopDriverLocationSharing({
       clearRemote: true,
-      message: "Location sharing stopped because you switched to Customer mode.",
+      message: t("Location sharing stopped because you switched to Customer mode.", "Se detuvo el uso compartido de ubicación porque cambiaste al modo pasajero."),
     }).then((cleared) => {
       if (!isCustomerMode()) return;
       text("#portal-mode-status", cleared
-        ? "Location sharing stopped and the last reported point was cleared."
-        : "Location sharing stopped on this page. The last reported point could not be cleared yet; return to Driver mode and reconnect to retry.");
+        ? t("Location sharing stopped and the last reported point was cleared.", "Se detuvo el uso compartido de ubicación y se borró el último punto reportado.")
+        : t("Location sharing stopped on this page. The last reported point could not be cleared yet; return to Driver mode and reconnect to retry.", "Se detuvo el uso compartido de ubicación en esta página. Aún no se pudo borrar el último punto reportado; vuelve al modo conductor y reconéctate para reintentar."));
     });
   }
   if ($("#driver-offer-dialog")?.open) {
@@ -1107,13 +1513,13 @@ function switchPortalMode(mode) {
 function showRoleView(profile, email) {
   const role = profile?.role;
   if (role !== "passenger" && role !== "driver") {
-    throw new Error("This account does not have Steadlane beta access.");
+    throw new Error(t("This account does not have Steadlane beta access.", "Esta cuenta no tiene acceso a la beta de Steadlane."));
   }
 
   authView.hidden = true;
   siteNav.hidden = false;
   accountLabel.hidden = false;
-  accountLabel.textContent = profile.fullName || email || "Steadlane account";
+  accountLabel.textContent = profile.fullName || email || t("Steadlane account", "Cuenta de Steadlane");
   signInButton.hidden = true;
   signOutButton.hidden = false;
   appShell.dataset.authState = "signed-in";
@@ -1122,13 +1528,20 @@ function showRoleView(profile, email) {
   hidden("#owner-account-manager", !pricingAdmin);
   hidden("#owner-driver-access-manager", !pricingAdmin);
   hidden("#owner-support-manager", !pricingAdmin || !supportTicketsEnabled);
+  hidden("#owner-operations-manager", !pricingAdmin);
+  hidden("#account-privacy-manager", false);
   if (!pricingAdmin) resetOwnerAccountManager();
+  if (!pricingAdmin) resetOwnerOperations();
   if (!pricingAdmin || !supportTicketsEnabled) clearOwnerSupportState();
+  hidden("#account-export-status", true);
+  hidden("#account-export-error", true);
+  syncQuickPickupControls();
+  syncSupportContactFallback();
   hidden("#owner-rate-form", !pricingAdmin);
   if (pricingAdmin && currentRateSchedule) renderPricingSchedule(currentRateSchedule);
 
   if (role === "driver") {
-    text("#driver-account-label", profile.fullName || email || "Driver account");
+    text("#driver-account-label", profile.fullName || email || t("Driver account", "Cuenta de conductor"));
   }
   const initialNavigation = pendingInitialNavigation;
   pendingInitialNavigation = null;
@@ -1276,7 +1689,7 @@ function updateAddressFullSearch(kind) {
   }
   button.hidden = !shown;
   button.setAttribute("aria-disabled", String(state.fullAddressSearching));
-  button.textContent = state.fullAddressSearching ? "Searching…" : "Search full address";
+  button.textContent = state.fullAddressSearching ? t("Searching…", "Buscando…") : t("Search full address", "Buscar dirección completa");
 }
 
 function clearAutocomplete(kind) {
@@ -1354,8 +1767,8 @@ function renderSuggestions(kind, suggestions) {
   input.removeAttribute("aria-activedescendant");
   if (suggestions.length) {
     setAddressStatus(kind, suggestions.length === 1
-      ? "One address found. Choose it below."
-      : `${suggestions.length} addresses found. Choose a match below.`);
+      ? t("One address found. Choose it below.", "Se encontró una dirección. Elígela abajo.")
+      : t(`${suggestions.length} addresses found. Choose a match below.`, `Se encontraron ${suggestions.length} direcciones. Elige una coincidencia abajo.`));
   }
   updateAddressFullSearch(kind);
 }
@@ -1374,9 +1787,10 @@ function selectSuggestion(kind, index) {
   clearAutocomplete(kind);
   setAddressFieldError(kind, "");
   rememberRecentPlace(suggestion);
-  const label = kind === "pickup" ? "Pickup" : kind === "destination" ? "Destination" : `Stop ${kind.slice(-1)}`;
-  routeStatus.textContent = `${label} selected.`;
-  invalidateRouteAndQuote("Trip details changed. Get a new route and fare before requesting a ride.");
+  const label = kind === "pickup" ? t("Pickup", "Recogida") : kind === "destination" ? t("Destination", "Destino") : t(`Stop ${kind.slice(-1)}`, `Parada ${kind.slice(-1)}`);
+  routeStatus.textContent = t(`${label} selected.`, `Seleccionado: ${label}.`);
+  invalidateRouteAndQuote(t("Trip details changed. Get a new route and fare before requesting a ride.", "Cambiaron los datos del viaje. Obtén una ruta y tarifa nuevas antes de solicitar un viaje."));
+  syncCvgPickupHint();
 }
 
 function queueAddressSearch(kind) {
@@ -1388,25 +1802,26 @@ function queueAddressSearch(kind) {
   state.controller = null;
   selectedPlaces[kind] = null;
   clearRebookSource();
+  if (kind === "pickup" || kind === "destination") syncCvgPickupHint();
   input.setCustomValidity("");
   input.removeAttribute("aria-invalid");
   setAddressFieldError(kind, "");
   clearAutocomplete(kind);
-  invalidateRouteAndQuote("Trip details changed. Get a new route and fare before requesting a ride.");
+  invalidateRouteAndQuote(t("Trip details changed. Get a new route and fare before requesting a ride.", "Cambiaron los datos del viaje. Obtén una ruta y tarifa nuevas antes de solicitar un viaje."));
 
   if (!query) {
     return;
   }
   if (!bookingApi) {
-    setAddressStatus(kind, "Address search is not configured yet. Try again later.");
+    setAddressStatus(kind, t("Address search is not configured yet. Try again later.", "La búsqueda de direcciones aún no está configurada. Inténtalo más tarde."));
     return;
   }
   if (query.length < 3) {
-    setAddressStatus(kind, "Enter at least three characters to search for an address.");
+    setAddressStatus(kind, t("Enter at least three characters to search for an address.", "Escribe al menos tres caracteres para buscar una dirección."));
     return;
   }
 
-  setAddressStatus(kind, "Searching for addresses…");
+  setAddressStatus(kind, t("Searching for addresses…", "Buscando direcciones…"));
   state.timer = window.setTimeout(async () => {
     const controller = new AbortController();
     state.controller = controller;
@@ -1423,12 +1838,12 @@ function queueAddressSearch(kind) {
       renderSuggestions(kind, suggestions);
       if (!suggestions.length) {
         state.fullAddressAvailable = true;
-        setAddressStatus(kind, "No quick matches. Try searching the full address.");
+        setAddressStatus(kind, t("No quick matches. Try searching the full address.", "No hay coincidencias rápidas. Intenta buscar la dirección completa."));
         updateAddressFullSearch(kind);
       }
     } catch (error) {
       if (controller.signal.aborted) return;
-      setAddressStatus(kind, errorMessage(error, "Address search is unavailable. Try again."));
+      setAddressStatus(kind, errorMessage(error, t("Address search is unavailable. Try again.", "La búsqueda de direcciones no está disponible. Inténtalo de nuevo.")));
       closeAutocomplete(kind);
     }
   }, 300);
@@ -1446,7 +1861,7 @@ async function searchFullAddress(kind) {
   const controller = new AbortController();
   state.controller = controller;
   updateAddressFullSearch(kind);
-  setAddressStatus(kind, "Searching the full address…");
+  setAddressStatus(kind, t("Searching the full address…", "Buscando la dirección completa…"));
 
   try {
     const result = await bookingApi.searchAddresses(query, {
@@ -1463,12 +1878,12 @@ async function searchFullAddress(kind) {
       : [];
     renderSuggestions(kind, suggestions);
     if (!suggestions.length) {
-      setAddressStatus(kind, "No matching addresses. Add the city, state, or ZIP code and try again.");
+      setAddressStatus(kind, t("No matching addresses. Add the city, state, or ZIP code and try again.", "No hay direcciones coincidentes. Agrega la ciudad, el estado o el código postal e inténtalo de nuevo."));
     }
   } catch (error) {
     if (controller.signal.aborted) return;
     state.fullAddressAvailable = true;
-    setAddressStatus(kind, errorMessage(error, "Full address search is unavailable. Try again."));
+    setAddressStatus(kind, errorMessage(error, t("Full address search is unavailable. Try again.", "La búsqueda de dirección completa no está disponible. Inténtalo de nuevo.")));
     closeAutocomplete(kind);
   } finally {
     if (state.controller === controller) {
@@ -1581,12 +1996,12 @@ function validateRecurringPlan() {
   const time = $("#recurrence-time").value;
   const start = dateOnlyUtc(startValue);
   const end = dateOnlyUtc(endValue);
-  if (!weekdays.length) return { error: "Choose at least one weekday for weekly rides." };
-  if (!start || !end || !time) return { error: "Choose a first date, last date, and pickup time for weekly rides." };
-  if (end < start) return { error: "The last date must be on or after the first date." };
+  if (!weekdays.length) return { error: t("Choose at least one weekday for weekly rides.", "Elige al menos un día de la semana para los viajes semanales.") };
+  if (!start || !end || !time) return { error: t("Choose a first date, last date, and pickup time for weekly rides.", "Elige una fecha de inicio, una fecha de fin y una hora de recogida para los viajes semanales.") };
+  if (end < start) return { error: t("The last date must be on or after the first date.", "La fecha de fin debe ser igual o posterior a la fecha de inicio.") };
   const dateSpan = (end.getTime() - start.getTime()) / 86_400_000;
-  if (dateSpan > 89) return { error: "Weekly rides can cover at most 90 calendar days, including the first and last date." };
-  if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(time)) return { error: "Choose a valid Eastern pickup time." };
+  if (dateSpan > 89) return { error: t("Weekly rides can cover at most 90 calendar days, including the first and last date.", "Los viajes semanales pueden cubrir como máximo 90 días calendario, incluida la primera y la última fecha.") };
+  if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(time)) return { error: t("Choose a valid Eastern pickup time.", "Elige una hora de recogida válida en la hora del Este.") };
 
   const occurrences = [];
   for (let cursor = new Date(start); cursor <= end; cursor = new Date(cursor.getTime() + 86_400_000)) {
@@ -1596,15 +2011,15 @@ function validateRecurringPlan() {
     if (candidates.length !== 1) {
       return {
         error: candidates.length === 0
-          ? `${dateValue} ${time} does not exist in Eastern Time because of the daylight-saving clock change. Choose another pickup time.`
-          : `${dateValue} ${time} is ambiguous in Eastern Time because clocks change that day. Choose another pickup time.`,
+          ? t(`${dateValue} ${time} does not exist in Eastern Time because of the daylight-saving clock change. Choose another pickup time.`, `${dateValue} ${time} no existe en la hora del Este por el cambio al horario de verano. Elige otra hora de recogida.`)
+          : t(`${dateValue} ${time} is ambiguous in Eastern Time because clocks change that day. Choose another pickup time.`, `${dateValue} ${time} es ambigua en la hora del Este porque los relojes cambian ese día. Elige otra hora de recogida.`),
       };
     }
     occurrences.push({ date: dateValue, at: candidates[0] });
   }
-  if (!occurrences.length) return { error: "No selected weekday falls between the first and last dates." };
+  if (!occurrences.length) return { error: t("No selected weekday falls between the first and last dates.", "Ningún día de la semana seleccionado está entre la primera y la última fecha.") };
   if (occurrences[0].at.getTime() < Date.now() + 5 * 60 * 1000) {
-    return { error: "The first selected pickup must be at least five minutes in the future." };
+    return { error: t("The first selected pickup must be at least five minutes in the future.", "La primera recogida seleccionada debe ser al menos cinco minutos en el futuro.") };
   }
   return { weekdays, startDate: startValue, endDate: endValue, pickupTime: time, occurrences };
 }
@@ -1649,7 +2064,7 @@ function invalidateRouteAndQuote(message) {
   routeResult.hidden = true;
   mapLoading.hidden = true;
   mapError.hidden = true;
-  text("#quote-empty", message || "Enter your pickup and destination to get a route and fare estimate.");
+  text("#quote-empty", message || t("Enter your pickup and destination to get a route and fare estimate.", "Escribe tu recogida y tu destino para obtener un estimado de ruta y tarifa."));
   text("#route-distance", "—");
   text("#route-duration", "—");
   routeStatus.textContent = message || "";
@@ -1721,7 +2136,7 @@ function updateQuoteActions(quote) {
   $("#signin-to-request-button").hidden = signedInPassenger || !canRequestRide;
   $("#signin-to-request-button").disabled = Boolean(authSetupError) || !authClient || !navigator.onLine;
   requestRideButton.hidden = !signedInPassenger || recurring || !canRequestRide;
-  requestRideButton.textContent = "Review card and request ride";
+  requestRideButton.textContent = t("Review card and request ride", "Revisar tarjeta y solicitar viaje");
   requestRideButton.disabled = !canRequestRide || !signedInPassenger || !validFare || !validPaymentMethod || !navigator.onLine || hasSubmittedRide;
   const weeklyButton = $("#request-recurring-button");
   weeklyButton.hidden = !weeklyBookingsEnabled || !signedInPassenger || !recurring || !canRequestRide || hasSubmittedRide;
@@ -1729,11 +2144,11 @@ function updateQuoteActions(quote) {
   const quoteNote = $(".quote-note");
   if (quoteNote) {
     quoteNote.textContent = !canRequestRide
-      ? "Ride requests are closed right now. You can still review this route and estimate."
-      : !stripeTestMode ? "Review the fare before authorizing your card. The driver must accept before the ride is confirmed."
+      ? t("Ride requests are closed right now. You can still review this route and estimate.", "Las solicitudes de viaje están cerradas en este momento. Aún puedes revisar esta ruta y el estimado.")
+      : !stripeTestMode ? t("Review the fare before authorizing your card. The driver must accept before the ride is confirmed.", "Revisa la tarifa antes de autorizar tu tarjeta. El conductor debe aceptar para confirmar el viaje.")
       : quote.provisional
-        ? "This provisional beta estimate uses sample rates. It is not a confirmed fare; the ride is confirmed only after a driver accepts."
-        : "This estimate uses the returned route and fare. The ride is confirmed only after a driver accepts.";
+        ? t("This provisional beta estimate uses sample rates. It is not a confirmed fare; the ride is confirmed only after a driver accepts.", "Este estimado provisional de beta usa tarifas de muestra. No es una tarifa confirmada; el viaje se confirma solo después de que un conductor acepte.")
+        : t("This estimate uses the returned route and fare. The ride is confirmed only after a driver accepts.", "Este estimado usa la ruta y la tarifa devueltas. El viaje se confirma solo después de que un conductor acepte.");
   }
   hidden("#unpriced-stop-note", !incompleteFare);
   hidden("#fare-known-subtotal-row", !incompleteFare);
@@ -1745,8 +2160,8 @@ function renderFare(quote) {
   const currencyCode = quote.currency || "USD";
   const fare = quote.fare;
   const needsSubtotalLabel = fare.total === null || hasUnpricedStops(quote);
-  text("#estimate-total-label", needsSubtotalLabel ? "Known subtotal" : "Estimated fare");
-  $("#estimate-total").setAttribute("aria-label", needsSubtotalLabel ? "Known fare subtotal" : "Estimated fare");
+  text("#estimate-total-label", needsSubtotalLabel ? t("Known subtotal", "Subtotal conocido") : t("Estimated fare", "Tarifa estimada"));
+  $("#estimate-total").setAttribute("aria-label", needsSubtotalLabel ? t("Known fare subtotal", "Subtotal de tarifa conocido") : t("Estimated fare", "Tarifa estimada"));
   text("#estimate-total", Number.isFinite(fare.total) ? formatCurrency(fare.total, currencyCode) : formatCurrency(fare.knownSubtotal, currencyCode));
   text("#fare-base", formatCurrency(fare.baseFare, currencyCode));
   text(
@@ -1760,27 +2175,27 @@ function renderFare(quote) {
   hidden("#minimum-adjustment-row", !(fare.minimumAdjustment > 0));
   text("#fare-minimum-adjustment", formatCurrency(fare.minimumAdjustment || 0, currencyCode));
   text("#fare-booking-fee", formatCurrency(fare.bookingFee, currencyCode));
-  text("#fare-stop-charge", Number.isFinite(fare.stopCharge) ? formatCurrency(fare.stopCharge, currencyCode) : "Not priced");
+  text("#fare-stop-charge", Number.isFinite(fare.stopCharge) ? formatCurrency(fare.stopCharge, currencyCode) : t("Not priced", "Sin precio"));
   hidden("#fare-stop-row", activeStops().length === 0);
   text("#fare-known-subtotal", formatCurrency(fare.knownSubtotal, currencyCode));
-  text("#fare-total", Number.isFinite(fare.total) ? formatCurrency(fare.total, currencyCode) : "Not available");
+  text("#fare-total", Number.isFinite(fare.total) ? formatCurrency(fare.total, currencyCode) : t("Not available", "No disponible"));
   renderTripReview(currentTrip);
   const hasStops = activeStops().length > 0;
   const stopStatus = hasStops && fare.stopCharge === null
-    ? " Stop charge is not priced; the amount shown is a subtotal."
+    ? t(" Stop charge is not priced; the amount shown is a subtotal.", " El cargo por parada no tiene precio; el monto mostrado es un subtotal.")
     : hasStops
-      ? ` Includes ${formatCurrency(fare.stopCharge, currencyCode)} for stops.`
+      ? t(` Includes ${formatCurrency(fare.stopCharge, currencyCode)} for stops.`, ` Incluye ${formatCurrency(fare.stopCharge, currencyCode)} por paradas.`)
       : "";
   text(
     "#unpriced-stop-note",
     hasUnpricedStops(quote)
-      ? "Stop pricing is incomplete. This subtotal is for planning only, and this route cannot be requested yet."
-      : "A complete fare is not available for this route. This known subtotal is for planning only.",
+      ? t("Stop pricing is incomplete. This subtotal is for planning only, and this route cannot be requested yet.", "El precio de las paradas está incompleto. Este subtotal es solo para planificar y esta ruta aún no se puede solicitar.")
+      : t("A complete fare is not available for this route. This known subtotal is for planning only.", "No hay una tarifa completa disponible para esta ruta. Este subtotal conocido es solo para planificar."),
   );
   const expiryTime = quote.expiresAt
-    ? new Intl.DateTimeFormat(undefined, { timeZone: EASTERN_TIME_ZONE, hour: "numeric", minute: "2-digit", timeZoneName: "short" }).format(new Date(quote.expiresAt))
-    : "sign in to refresh before requesting";
-  text("#quote-validity", `${quote.provisional && !bookingRequestsEnabled ? "Provisional beta estimate · " : "Estimate · "}${quote.expiresAt ? `valid until ${expiryTime}` : expiryTime}${stopStatus}`);
+    ? new Intl.DateTimeFormat(appLocale(), { timeZone: EASTERN_TIME_ZONE, hour: "numeric", minute: "2-digit", timeZoneName: "short" }).format(new Date(quote.expiresAt))
+    : t("sign in to refresh before requesting", "inicia sesión para actualizar antes de solicitar");
+  text("#quote-validity", `${quote.provisional && !bookingRequestsEnabled ? t("Provisional beta estimate · ", "Estimado provisional de beta · ") : "Estimate · "}${quote.expiresAt ? t(`valid until ${expiryTime}`, `válido hasta ${expiryTime}`) : expiryTime}${stopStatus}`);
   quoteDetails.hidden = false;
   quoteEmpty.hidden = true;
   quoteError.hidden = true;
@@ -1790,17 +2205,18 @@ function renderFare(quote) {
 
 function renderTripReview(trip) {
   if (!trip) return;
-  text("#review-pickup", selectedPlaces.pickup?.label || "Pickup unavailable");
-  text("#review-destination", selectedPlaces.destination?.label || "Destination unavailable");
+  syncCvgPickupHint();
+  text("#review-pickup", selectedPlaces.pickup?.label || t("Pickup unavailable", "Recogida no disponible"));
+  text("#review-destination", selectedPlaces.destination?.label || t("Destination unavailable", "Destino no disponible"));
   const stopLabels = activeStops().map((stop) => selectedPlaces[stop.kind]?.label).filter(Boolean);
   hidden("#review-stops-row", stopLabels.length === 0);
   text("#review-stops", stopLabels.join(" · "));
-  text("#review-passengers", `${trip.passengerCount} ${trip.passengerCount === 1 ? "passenger" : "passengers"}`);
+  text("#review-passengers", `${trip.passengerCount} ${trip.passengerCount === 1 ? t("passenger", "pasajero") : t("passengers", "pasajeros")}`);
   if (trip.recurrence) {
-    const names = trip.recurrence.weekdays.map((day) => new Intl.DateTimeFormat("en-US", { weekday: "short", timeZone: "UTC" }).format(new Date(Date.UTC(2024, 0, day - 1))));
-    text("#review-schedule", `${names.join(", ")} · ${trip.recurrence.pickupTime} ET · ${trip.recurrence.startDate} to ${trip.recurrence.endDate}`);
+    const names = trip.recurrence.weekdays.map((day) => new Intl.DateTimeFormat(appLocale(), { weekday: "short", timeZone: "UTC" }).format(new Date(Date.UTC(2024, 0, day - 1))));
+    text("#review-schedule", t(`${names.join(", ")} · ${trip.recurrence.pickupTime} ET · ${trip.recurrence.startDate} to ${trip.recurrence.endDate}`, `${names.join(", ")} · ${trip.recurrence.pickupTime} ET · ${trip.recurrence.startDate} a ${trip.recurrence.endDate}`));
   } else {
-    text("#review-schedule", new Intl.DateTimeFormat(undefined, {
+    text("#review-schedule", new Intl.DateTimeFormat(appLocale(), {
       timeZone: EASTERN_TIME_ZONE,
       weekday: "short", month: "short", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit", timeZoneName: "short",
     }).format(new Date(trip.pickupAt)));
@@ -1812,7 +2228,7 @@ function setQuoteExpired() {
   quoteExpired.hidden = false;
   requestRideButton.disabled = true;
   $("#request-recurring-button").disabled = true;
-  text("#quote-validity", "This provisional fare estimate has expired.");
+  text("#quote-validity", t("This provisional fare estimate has expired.", "Este estimado provisional de tarifa venció."));
 }
 
 function scheduleQuoteExpiry(quote) {
@@ -1830,7 +2246,7 @@ function selectedAddress(kind) {
   const input = addressInput(kind);
   const place = selectedPlaces[kind];
   if (!place || input.value.trim() !== place.label) {
-    input.setCustomValidity("Choose an address from the suggestions.");
+    input.setCustomValidity(t("Choose an address from the suggestions.", "Elige una dirección de las sugerencias."));
     input.setAttribute("aria-invalid", "true");
     return null;
   }
@@ -1838,7 +2254,7 @@ function selectedAddress(kind) {
     return { placeId: `saved:${kind}` };
   }
   if (typeof place.placeId !== "string" || !place.placeId.trim()) {
-    input.setCustomValidity("Choose a valid address from the suggestions.");
+    input.setCustomValidity(t("Choose a valid address from the suggestions.", "Elige una dirección válida de las sugerencias."));
     input.setAttribute("aria-invalid", "true");
     return null;
   }
@@ -1860,16 +2276,16 @@ function validateTrip() {
   const pickup = selectedAddress("pickup");
   const destination = selectedAddress("destination");
   if (!pickup || !destination) {
-    if (!pickup) setAddressFieldError("pickup", "Choose a pickup address from the suggestions.");
-    if (!destination) setAddressFieldError("destination", "Choose a destination address from the suggestions.");
+    if (!pickup) setAddressFieldError("pickup", t("Choose a pickup address from the suggestions.", "Elige una dirección de recogida de las sugerencias."));
+    if (!destination) setAddressFieldError("destination", t("Choose a destination address from the suggestions.", "Elige una dirección de destino de las sugerencias."));
     rideForm.reportValidity();
-    setFormError(rideFormError, "Choose a pickup and destination from the address suggestions.");
+    setFormError(rideFormError, t("Choose a pickup and destination from the address suggestions.", "Elige una recogida y un destino de las sugerencias de direcciones."));
     (!pickup ? pickupInput : destinationInput).focus();
     return null;
   }
   if (!rideForm.checkValidity()) {
     rideForm.reportValidity();
-    setFormError(rideFormError, "Check the highlighted trip details.");
+    setFormError(rideFormError, t("Check the highlighted trip details.", "Revisa los datos del viaje resaltados."));
     return null;
   }
   const stops = [];
@@ -1877,7 +2293,7 @@ function validateTrip() {
     const selected = selectedAddress(stop.kind);
     if (!selected) {
       stop.input.focus();
-      setFormError(rideFormError, `Choose Stop ${stop.kind.slice(-1)} from its address suggestions, or remove it.`);
+      setFormError(rideFormError, t(`Choose Stop ${stop.kind.slice(-1)} from its address suggestions, or remove it.`, `Elige la parada ${stop.kind.slice(-1)} de sus sugerencias de direcciones o elimínala.`));
       return null;
     }
     stops.push(selected);
@@ -1892,13 +2308,13 @@ function validateTrip() {
   for (const item of places) {
     const normalizedLabel = item.input.value.trim().toLocaleLowerCase();
     if (seenPlaceIds.has(item.selection.placeId) || seenLabels.has(normalizedLabel)) {
-      item.input.setCustomValidity("Each stop must be at a different location.");
+      item.input.setCustomValidity(t("Each stop must be at a different location.", "Cada parada debe estar en una ubicación diferente."));
       item.input.setAttribute("aria-invalid", "true");
       if (item.kind === "pickup" || item.kind === "destination") {
-        setAddressFieldError(item.kind, "Choose a different location from the other places in this trip.");
+        setAddressFieldError(item.kind, t("Choose a different location from the other places in this trip.", "Elige una ubicación diferente a los otros lugares de este viaje."));
       }
       item.input.focus();
-      setFormError(rideFormError, "Pickup, stops, and destination must all be different locations.");
+      setFormError(rideFormError, t("Pickup, stops, and destination must all be different locations.", "La recogida, las paradas y el destino deben ser ubicaciones diferentes."));
       return null;
     }
     seenPlaceIds.add(item.selection.placeId);
@@ -1907,7 +2323,7 @@ function validateTrip() {
 
   const recurring = $("#repeat-weekly-toggle").checked;
   if (recurring && rebookSource) {
-    setFormError(rideFormError, "Weekly rides need addresses chosen from the suggestions. Turn off weekly repeat to book this ride again.");
+    setFormError(rideFormError, t("Weekly rides need addresses chosen from the suggestions. Turn off weekly repeat to book this ride again.", "Los viajes semanales necesitan direcciones elegidas de las sugerencias. Desactiva la repetición semanal para reservar este viaje de nuevo."));
     return null;
   }
   let pickupAt;
@@ -1923,8 +2339,8 @@ function validateTrip() {
     const candidates = easternWallTimeCandidates(pickupTimeInput.value);
     if (candidates.length !== 1) {
       const message = candidates.length === 0
-        ? "That pickup time does not exist in Eastern Time because of the daylight-saving clock change. Choose another time."
-        : "That pickup time is ambiguous during the Eastern Time daylight-saving change. Choose another time.";
+        ? t("That pickup time does not exist in Eastern Time because of the daylight-saving clock change. Choose another time.", "Esa hora de recogida no existe en la hora del Este por el cambio al horario de verano. Elige otra hora.")
+        : t("That pickup time is ambiguous during the Eastern Time daylight-saving change. Choose another time.", "Esa hora de recogida es ambigua durante el cambio al horario de verano de la hora del Este. Elige otra hora.");
       pickupTimeInput.setCustomValidity(message);
       pickupTimeInput.focus();
       setFormError(rideFormError, message);
@@ -1932,18 +2348,18 @@ function validateTrip() {
     }
     pickupAt = candidates[0];
     if (pickupAt.getTime() <= Date.now() + 5 * 60 * 1000) {
-      pickupTimeInput.setCustomValidity("Choose a pickup time at least five minutes in the future.");
+      pickupTimeInput.setCustomValidity(t("Choose a pickup time at least five minutes in the future.", "Elige una hora de recogida al menos cinco minutos en el futuro."));
       pickupTimeInput.focus();
-      setFormError(rideFormError, "Choose a pickup time at least five minutes in the future.");
+      setFormError(rideFormError, t("Choose a pickup time at least five minutes in the future.", "Elige una hora de recogida al menos cinco minutos en el futuro."));
       return null;
     }
   }
 
   const passengerCount = Number(passengersInput.value);
   if (!Number.isInteger(passengerCount) || passengerCount < 1 || passengerCount > 6) {
-    passengersInput.setCustomValidity("Choose between one and six passengers.");
+    passengersInput.setCustomValidity(t("Choose between one and six passengers.", "Elige entre uno y seis pasajeros."));
     rideForm.reportValidity();
-    setFormError(rideFormError, "Choose between one and six passengers.");
+    setFormError(rideFormError, t("Choose between one and six passengers.", "Elige entre uno y seis pasajeros."));
     return null;
   }
 
@@ -1960,11 +2376,11 @@ function validateTrip() {
 async function requestRouteAndFare(event) {
   event.preventDefault();
   if (!bookingApi) {
-    setFormError(rideFormError, "Route estimates are not configured yet. Try again later.");
+    setFormError(rideFormError, t("Route estimates are not configured yet. Try again later.", "Los estimados de ruta aún no están configurados. Inténtalo más tarde."));
     return;
   }
   if (!navigator.onLine) {
-    setFormError(rideFormError, "Connect to the internet to calculate a route and fare.");
+    setFormError(rideFormError, t("Connect to the internet to calculate a route and fare.", "Conéctate a internet para calcular una ruta y una tarifa."));
     return;
   }
   const trip = validateTrip();
@@ -1977,7 +2393,7 @@ async function requestRouteAndFare(event) {
   quoteExpired.hidden = true;
   quoteError.hidden = true;
   routeError.hidden = true;
-  routeStatus.textContent = "Finding the driving route and fare…";
+  routeStatus.textContent = t("Finding the driving route and fare…", "Buscando la ruta en auto y la tarifa…");
   mapError.hidden = true;
   mapLoading.hidden = true;
   routeMap?.clearRoute();
@@ -1989,7 +2405,7 @@ async function requestRouteAndFare(event) {
   try {
     const quoteOptions = {
       isCurrent: () => sequence === quoteRequestSequence,
-      onRetry: () => { routeStatus.textContent = "Checking the route again…"; },
+      onRetry: () => { routeStatus.textContent = t("Checking the route again…", "Revisando la ruta de nuevo…"); },
     };
     const result = rebookSource
       ? await bookingApi.createRebookQuote(rebookSource.bookingId, {
@@ -2007,15 +2423,16 @@ async function requestRouteAndFare(event) {
         }, quoteOptions);
     if (sequence !== quoteRequestSequence) return;
     const quote = result?.quote ?? result;
-    if (!isValidQuote(quote)) throw new Error("The routing service returned an incomplete estimate. Please try again.");
+    if (!isValidQuote(quote)) throw new Error(t("The routing service returned an incomplete estimate. Please try again.", "El servicio de rutas devolvió un estimado incompleto. Inténtalo de nuevo."));
 
     currentQuote = quote;
     renderFare(quote);
+    trackQuoteShown(quote);
     if (isCustomerMode()) void loadCustomerDriverPreferences(trip.pickupAt);
     routeResult.hidden = false;
     text("#route-distance", `${quote.route.distanceMiles.toFixed(1)} mi`);
     text("#route-duration", `${Math.round(quote.route.durationMinutes)} min`);
-    routeStatus.textContent = "Route and fare estimate ready.";
+    routeStatus.textContent = t("Route and fare estimate ready.", "Estimado de ruta y tarifa listo.");
     scheduleQuoteExpiry(quote);
     revealQuoteEstimate();
 
@@ -2038,12 +2455,12 @@ async function requestRouteAndFare(event) {
     routeError.hidden = false;
     quoteError.hidden = false;
     quoteEmpty.hidden = true;
-    const errorText = errorMessage(error, "We couldn’t find a route or calculate the fare. Please try again.");
+    const errorText = errorMessage(error, t("We couldn’t find a route or calculate the fare. Please try again.", "No pudimos encontrar una ruta ni calcular la tarifa. Inténtalo de nuevo."));
     const message = $("#repeat-weekly-toggle").checked && /ambiguous|nonexistent|daylight.?saving|dst/i.test(errorText)
-      ? "A selected weekly pickup time falls in an Eastern daylight-saving clock change and cannot be repeated. Choose another time."
+      ? t("A selected weekly pickup time falls in an Eastern daylight-saving clock change and cannot be repeated. Choose another time.", "Una hora de recogida semanal seleccionada coincide con el cambio al horario de verano de la hora del Este y no se puede repetir. Elige otra hora.")
       : errorText;
     const rebookRecovery = rebookSource && /could not be found/i.test(errorText)
-      ? " Search for the pickup and destination again."
+      ? t(" Search for the pickup and destination again.", " Busca de nuevo la recogida y el destino.")
       : "";
     if (rebookRecovery) clearRebookSource();
     const displayMessage = `${message}${rebookRecovery}`;
@@ -2064,7 +2481,7 @@ function bookingStatusCopy(status) {
 }
 
 const paymentMethodLabels = Object.freeze({
-  card: "Card",
+  card: t("Card", "Tarjeta"),
 });
 
 function updatePaymentMethodCopy() {
@@ -2076,14 +2493,14 @@ function updatePaymentMethodCopy() {
   $("#repeat-weekly-toggle").disabled = !weeklyBookingsEnabled;
   $("#recurrence-options").hidden = !$("#repeat-weekly-toggle").checked;
   if (!stripePaymentsOpen() || !bookingRequestsEnabled) {
-    text("#payment-method-note", "Card payments and ride requests are closed in this preview. No booking or payment will be placed.");
-    text("#request-ride-note", "Ride requests are unavailable while the launch checks are incomplete.");
+    text("#payment-method-note", t("Card payments and ride requests are closed in this preview. No booking or payment will be placed.", "Los pagos con tarjeta y las solicitudes de viaje están cerrados en esta vista previa. No se hará ninguna reserva ni pago."));
+    text("#request-ride-note", t("Ride requests are unavailable while the launch checks are incomplete.", "Las solicitudes de viaje no están disponibles mientras faltan controles de lanzamiento."));
   } else if ($("#repeat-weekly-toggle").checked) {
-    text("#payment-method-note", "Authorize each ride separately in your ride history. Each hold is charged only after a driver accepts.");
-    text("#request-ride-note", "Saving a schedule places no holds. Drivers only see rides you authorize.");
+    text("#payment-method-note", t("Authorize each ride separately in your ride history. Each hold is charged only after a driver accepts.", "Autoriza cada viaje por separado en tu historial de viajes. Cada retención se cobra solo después de que un conductor acepte."));
+    text("#request-ride-note", t("Saving a schedule places no holds. Drivers only see rides you authorize.", "Guardar un horario no hace retenciones. Los conductores solo ven los viajes que autorizas."));
   } else {
-    text("#payment-method-note", "Card authorization uses Stripe’s secure in-app form. The card is held at request time and charged only after a driver accepts.");
-    text("#request-ride-note", "Review the trip and confirm a card authorization in the next step. The driver sees the request after the hold is in place.");
+    text("#payment-method-note", t("Card authorization uses Stripe’s secure in-app form. The card is held at request time and charged only after a driver accepts.", "La autorización de tarjeta usa el formulario seguro de Stripe dentro de la app. La tarjeta se retiene al solicitar y se cobra solo después de que un conductor acepte."));
+    text("#request-ride-note", t("Review the trip and confirm a card authorization in the next step. The driver sees the request after the hold is in place.", "Revisa el viaje y confirma la autorización de tarjeta en el siguiente paso. El conductor ve la solicitud cuando la retención está aplicada."));
   }
   return method;
 }
@@ -2092,31 +2509,31 @@ function paymentStatusCopy(status, method = "card", bookingStatus = "") {
   const normalized = String(status || "").toLowerCase();
   const acceptedRide = ["accepted", "assigned"].includes(String(bookingStatus || "").toLowerCase());
   if (normalized === "reconciliation_required") {
-    return "A Stripe payment needs review. Do not pay again; contact Steadlane before sending another payment.";
+    return t("A Stripe payment needs review. Do not pay again; contact Steadlane before sending another payment.", "Un pago de Stripe necesita revisión. No pagues de nuevo; contacta a Steadlane antes de enviar otro pago.");
   }
   if (acceptedRide && normalized === "authorization_failed") {
-    return "The original card hold could not be charged. Continue Checkout to authorize the accepted ride again.";
+    return t("The original card hold could not be charged. Continue Checkout to authorize the accepted ride again.", "No se pudo cobrar la retención original de la tarjeta. Continúa a Checkout para autorizar de nuevo el viaje aceptado.");
   }
   if (acceptedRide && normalized === "authorization_expired") {
-    return "The card hold expired before capture. Continue Checkout to authorize the accepted ride again.";
+    return t("The card hold expired before capture. Continue Checkout to authorize the accepted ride again.", "La retención de tarjeta venció antes del cobro. Continúa a Checkout para autorizar de nuevo el viaje aceptado.");
   }
-  if (normalized === "cancelled") return "The ride was cancelled. No further payment is due.";
-  if (method !== "card") return "This ride has an unsupported payment method. Contact Steadlane before paying.";
-  if (!stripePaymentsOpen() && method === "card") return "Card authorization is not set up in this preview.";
+  if (normalized === "cancelled") return t("The ride was cancelled. No further payment is due.", "El viaje fue cancelado. No se debe ningún pago adicional.");
+  if (method !== "card") return t("This ride has an unsupported payment method. Contact Steadlane before paying.", "Este viaje tiene un método de pago no admitido. Contacta a Steadlane antes de pagar.");
+  if (!stripePaymentsOpen() && method === "card") return t("Card authorization is not set up in this preview.", "La autorización de tarjeta no está configurada en esta vista previa.");
   const labels = {
-    method_required: "Choose a payment method for this ride.",
-    authorization_pending: "Stripe is setting up a temporary card hold. The card has not been charged.",
-    authorized: "A temporary card hold is in place. The card has not been charged.",
-    capture_pending: "The driver accepted. Stripe is charging the held amount.",
-    capture_failed: "The driver accepted, but Stripe could not complete the charge. Retry the card payment; Checkout will ask for a new hold if needed.",
-    authorization_failed: "Stripe could not place the card hold. Retry the in-app card authorization, or cancel this pending request.",
-    authorization_expired: "The card hold expired before acceptance. Retry the in-app card authorization, or cancel this pending request.",
-    paid: "Stripe confirmed the charge for this ride.",
-    partially_refunded: "Part of this payment was refunded.",
-    refunded: "This payment was refunded.",
-    cancelled: "The ride was cancelled; the card authorization was released.",
+    method_required: t("Choose a payment method for this ride.", "Elige un método de pago para este viaje."),
+    authorization_pending: t("Stripe is setting up a temporary card hold. The card has not been charged.", "Stripe está preparando una retención temporal de tarjeta. No se ha cobrado la tarjeta."),
+    authorized: t("A temporary card hold is in place. The card has not been charged.", "Hay una retención temporal de tarjeta aplicada. No se ha cobrado la tarjeta."),
+    capture_pending: t("The driver accepted. Stripe is charging the held amount.", "El conductor aceptó. Stripe está cobrando el monto retenido."),
+    capture_failed: t("The driver accepted, but Stripe could not complete the charge. Retry the card payment; Checkout will ask for a new hold if needed.", "El conductor aceptó, pero Stripe no pudo completar el cobro. Reintenta el pago con tarjeta; Checkout pedirá una nueva retención si es necesario."),
+    authorization_failed: t("Stripe could not place the card hold. Retry the in-app card authorization, or cancel this pending request.", "Stripe no pudo aplicar la retención de tarjeta. Reintenta la autorización de tarjeta en la app o cancela esta solicitud pendiente."),
+    authorization_expired: t("The card hold expired before acceptance. Retry the in-app card authorization, or cancel this pending request.", "La retención de tarjeta venció antes de la aceptación. Reintenta la autorización de tarjeta en la app o cancela esta solicitud pendiente."),
+    paid: t("Stripe confirmed the charge for this ride.", "Stripe confirmó el cobro de este viaje."),
+    partially_refunded: t("Part of this payment was refunded.", "Parte de este pago fue reembolsada."),
+    refunded: t("This payment was refunded.", "Este pago fue reembolsado."),
+    cancelled: t("The ride was cancelled; the card authorization was released.", "El viaje fue cancelado; se liberó la autorización de tarjeta."),
   };
-  return labels[normalized] || (normalized ? "Payment status is unavailable." : "Payment status is being checked.");
+  return labels[normalized] || (normalized ? t("Payment status is unavailable.", "El estado del pago no está disponible.") : t("Payment status is being checked.", "Se está revisando el estado del pago."));
 }
 
 function canStartCheckout(booking) {
@@ -2132,31 +2549,31 @@ function canStartCheckout(booking) {
 
 function checkoutButtonLabel(paymentStatus) {
   const normalized = String(paymentStatus || "unpaid").toLowerCase();
-  if (["authorized", "capture_pending", "capture_failed"].includes(normalized)) return "Retry card charge";
-  if (["authorization_failed", "authorization_expired"].includes(normalized)) return "Retry card authorization";
-  if (normalized === "capture_failed") return "Retry card payment";
-  return "Continue card authorization";
+  if (["authorized", "capture_pending", "capture_failed"].includes(normalized)) return t("Retry card charge", "Reintentar cobro a la tarjeta");
+  if (["authorization_failed", "authorization_expired"].includes(normalized)) return t("Retry card authorization", "Reintentar autorización de tarjeta");
+  if (normalized === "capture_failed") return t("Retry card payment", "Reintentar pago con tarjeta");
+  return t("Continue card authorization", "Continuar autorización de tarjeta");
 }
 
 function setCheckoutButton(button, booking, { opening = false } = {}) {
   if (!button) return;
   button.hidden = !canStartCheckout(booking);
   button.textContent = opening
-    ? "Opening secure card form…"
+    ? t("Opening secure card form…", "Abriendo formulario seguro de tarjeta…")
     : checkoutButtonLabel(booking?.paymentStatus);
   button.disabled = opening || !navigator.onLine || activeCheckoutBookingId === booking?.id;
 }
 
 function customerDispatchCopy(booking) {
   if (booking?.dispatchStatus === "cancelled_no_drivers") {
-    return "No eligible listed driver could take this ride. Your request was cancelled. Please check other rideshare apps for another ride.";
+    return t("No eligible listed driver could take this ride. Your request was cancelled. Please check other rideshare apps for another ride.", "Ningún conductor elegible de la lista pudo tomar este viaje. Tu solicitud fue cancelada. Revisa otras apps de viaje compartido para conseguir otro viaje.");
   }
   if (typeof booking?.dispatchMessage === "string" && booking.dispatchMessage.trim()) return booking.dispatchMessage;
   if (booking?.dispatchStatus === "waiting") {
-    return "Steadlane is checking the first preferred or eligible listed driver for this request.";
+    return t("Steadlane is checking the first preferred or eligible listed driver for this request.", "Steadlane está revisando al primer conductor preferido o elegible de la lista para esta solicitud.");
   }
   if (booking?.dispatchStatus === "fallback") {
-    return "A driver declined or became unavailable. Steadlane is checking the next eligible listed driver.";
+    return t("A driver declined or became unavailable. Steadlane is checking the next eligible listed driver.", "Un conductor rechazó o dejó de estar disponible. Steadlane está revisando al siguiente conductor elegible de la lista.");
   }
   return "";
 }
@@ -2174,26 +2591,26 @@ function displayTravelTime(element, ride, passenger = true) {
   const money = cents => formatCurrency(cents / 100, "USD");
   const original = Math.round(ride.fareTotal * 100);
   const render = () => {
-    const t = travelTime(ride);
+    const travel = travelTime(ride);
     heading.textContent = ride.paymentStatus === "paid"
-      ? "Charged so far " + money(original + t.paid) : "Quoted fare " + money(original);
-    const timer = t.remaining > 300 ? "Estimated time left " + elapsedLabel(t.remaining - 300)
-      : t.remaining > 0 ? "Free time left " + elapsedLabel(t.remaining)
-      : "Extra time " + elapsedLabel(t.extra);
-    line.textContent = t.done ? "Extra travel " + elapsedLabel(t.extra) + " · " + money(t.fee)
-      : (t.paused ? "Paused for stop · " : "") + timer;
-    if (t.done) {
-      detail.textContent = ride.extraRefund ? "Extra payment refunded " + money(ride.extraRefund)
-        : ride.extraPaidAt ? "Extra time paid separately"
-        : ride.extraFailed && t.due ? "Payment failed. Pay " + money(t.due) + " to request new rides."
-        : t.due ? "Balance due " + money(t.due) + " · Fare with extra time " + money(original + t.fee)
-        : t.fee ? "Extra time payment unavailable · check original payment"
-        : t.accrued ? "Under $0.50 · waived" : "No extra travel charge";
+      ? t("Charged so far ", "Cobrado hasta ahora ") + money(original + travel.paid) : t("Quoted fare ", "Tarifa cotizada ") + money(original);
+    const timer = travel.remaining > 300 ? t("Estimated time left ", "Tiempo estimado restante ") + elapsedLabel(travel.remaining - 300)
+      : travel.remaining > 0 ? t("Free time left ", "Tiempo gratis restante ") + elapsedLabel(travel.remaining)
+      : t("Extra time ", "Tiempo extra ") + elapsedLabel(travel.extra);
+    line.textContent = travel.done ? t("Extra travel ", "Recorrido extra ") + elapsedLabel(travel.extra) + " · " + money(travel.fee)
+      : (travel.paused ? t("Paused for stop · ", "En pausa por parada · ") : "") + timer;
+    if (travel.done) {
+      detail.textContent = ride.extraRefund ? t("Extra payment refunded ", "Pago extra reembolsado ") + money(ride.extraRefund)
+        : ride.extraPaidAt ? t("Extra time paid separately", "Tiempo extra pagado por separado")
+        : ride.extraFailed && travel.due ? t("Payment failed. Pay ", "No se pudo procesar el pago. Paga ") + money(travel.due) + t(" to request new rides.", " para solicitar nuevos viajes.")
+        : travel.due ? t("Balance due ", "Saldo pendiente ") + money(travel.due) + t(" · Fare with extra time ", " · Tarifa con tiempo extra ") + money(original + travel.fee)
+        : travel.fee ? t("Extra time payment unavailable · check original payment", "Pago de tiempo extra no disponible · revisa el pago original")
+        : travel.accrued ? t("Under $0.50 · waived", "Menos de $0.50 · exento") : t("No extra travel charge", "Sin cargo por recorrido extra");
     } else {
-      detail.textContent = "Additional " + money(t.accrued) + " · " +
-        (t.accrued > 0 && t.accrued < 50 ? "Waived if under $0.50 at finish" :
-        "Estimated fare with extra time " + money(original + t.fee)) +
-        " · Five minutes free, then $0.30/min. Separate payment after the ride.";
+      detail.textContent = t("Additional ", "Adicional ") + money(travel.accrued) + " · " +
+        (travel.accrued > 0 && travel.accrued < 50 ? t("Waived if under $0.50 at finish", "Se exime si es menos de $0.50 al finalizar") :
+        t("Estimated fare with extra time ", "Tarifa estimada con tiempo extra ") + money(original + travel.fee)) +
+        t(" · Five minutes free, then $0.30/min. Separate payment after the ride.", " · Cinco minutos gratis y luego $0.30/min. Pago separado después del viaje.");
     }
   };
   render();
@@ -2204,7 +2621,7 @@ function displayTravelTime(element, ride, passenger = true) {
     const button = document.createElement("button");
     button.type = "button";
     button.className = "button button--primary";
-    button.textContent = "Pay extra time " + money(state.due);
+    button.textContent = t("Pay extra time ", "Pagar tiempo extra ") + money(state.due);
     const feedback = document.createElement("p");
     feedback.setAttribute("role", "status");
     button.addEventListener("click", async () => {
@@ -2214,7 +2631,7 @@ function displayTravelTime(element, ride, passenger = true) {
         const payment = await bookingApi.extraTimePayment(ride.id);
         await mountEmbeddedPayment({ payment, bookingId: ride.id, purpose: "travel", button, feedback, expectedAmountCents: state.due });
       } catch (error) {
-        feedback.textContent = errorMessage(error, "Refresh the ride to check the balance.");
+        feedback.textContent = errorMessage(error, t("Refresh the ride to check the balance.", "Actualiza el viaje para revisar el saldo."));
         button.disabled = false;
       }
     });
@@ -2239,11 +2656,11 @@ function renderBookingStatus(booking, { focus = false } = {}) {
   const paymentMessage = paymentStatusCopy(booking?.paymentStatus, booking?.paymentMethod, booking?.status);
   const pendingCardAuthorization = status === "requested" && booking?.paymentMethod === "card" &&
     ["authorization_pending", "authorization_failed", "authorization_expired"].includes(String(booking?.paymentStatus || "").toLowerCase());
-  text("#booking-requested-step-label", pendingCardAuthorization ? "Card authorization" : "Request sent");
-  text("#booking-requested-heading", pendingCardAuthorization ? "Complete card authorization" : "Waiting for a driver");
+  text("#booking-requested-step-label", pendingCardAuthorization ? t("Card authorization", "Autorización de tarjeta") : t("Request sent", "Solicitud enviada"));
+  text("#booking-requested-heading", pendingCardAuthorization ? t("Complete card authorization", "Completar autorización de tarjeta") : t("Waiting for a driver", "Esperando a un conductor"));
   text("#booking-requested-description", pendingCardAuthorization
-    ? `${paymentMessage} The driver will see the request after the hold is in place.`
-    : "Your request is waiting for a driver to accept.");
+    ? t(`${paymentMessage} The driver will see the request after the hold is in place.`, `${paymentMessage} El conductor verá la solicitud cuando la retención esté aplicada.`)
+    : t("Your request is waiting for a driver to accept.", "Tu solicitud espera que un conductor la acepte."));
   const dispatchCopy = customerDispatchCopy(booking);
   hidden("#booking-dispatch-message", !dispatchCopy);
   text("#booking-dispatch-message", dispatchCopy);
@@ -2259,21 +2676,21 @@ function renderBookingStatus(booking, { focus = false } = {}) {
   $("#signin-to-request-button").hidden = true;
   bookingStatusMessage.textContent =
     status === "accepted"
-      ? `A driver accepted this ride request. ${paymentMessage}`
+      ? t(`A driver accepted this ride request. ${paymentMessage}`, `Un conductor aceptó esta solicitud de viaje. ${paymentMessage}`)
       : status === "declined"
-        ? "No driver accepted this ride request."
+        ? t("No driver accepted this ride request.", "Ningún conductor aceptó esta solicitud de viaje.")
         : status === "cancelled"
-          ? "This ride request was cancelled."
+          ? t("This ride request was cancelled.", "Esta solicitud de viaje fue cancelada.")
           : pendingCardAuthorization
-            ? `Finish the card authorization before a driver can see the request. ${paymentMessage}`
-            : `Your ride request is waiting for a driver. ${paymentMessage}`;
+            ? t(`Finish the card authorization before a driver can see the request. ${paymentMessage}`, `Completa la autorización de tarjeta para que un conductor pueda ver la solicitud. ${paymentMessage}`)
+            : t(`Your ride request is waiting for a driver. ${paymentMessage}`, `Tu solicitud de viaje está esperando un conductor. ${paymentMessage}`);
   if (dispatchCopy) bookingStatusMessage.textContent = `${bookingStatusMessage.textContent} ${dispatchCopy}`;
   const phone = booking.passengerPhone;
   const driverDetails = $("#booking-driver-details");
   if (driverDetails && status === "accepted") {
     driverDetails.textContent = phone
-      ? `The driver can reach you at ${phone}.`
-      : "Your ride is confirmed. Check your account email for follow-up.";
+      ? t(`The driver can reach you at ${phone}.`, `El conductor puede comunicarse contigo al ${phone}.`)
+      : t("Your ride is confirmed. Check your account email for follow-up.", "Tu viaje está confirmado. Revisa el correo de tu cuenta para más detalles.");
   }
   if (focus) {
     bookingStatus.setAttribute("tabindex", "-1");
@@ -2297,12 +2714,12 @@ function clearEmbeddedPayment({ force = false } = {}) {
   if (payment?.feedback && payment.purpose === "tip") {
     payment.feedback.hidden = false;
     if (!payment.confirmed) {
-      payment.feedback.textContent = "The card form closed. Check tip status before trying again.";
+      payment.feedback.textContent = t("The card form closed. Check tip status before trying again.", "Se cerró el formulario de tarjeta. Revisa el estado de la propina antes de intentarlo de nuevo.");
     }
   }
   if (payment?.button && payment.purpose === "travel" && !payment.confirmed) {
     payment.button.disabled = false;
-    payment.feedback.textContent = "Payment form closed. You can review the extra balance here.";
+    payment.feedback.textContent = t("Payment form closed. You can review the extra balance here.", "Se cerró el formulario de pago. Puedes revisar el saldo extra aquí.");
   }
   if (payment?.button && payment.purpose === "tip") {
     payment.button.disabled = !navigator.onLine;
@@ -2323,8 +2740,8 @@ async function loadStripeJs() {
       script.dataset.steadlaneStripe = "true";
       script.onload = () => typeof window.Stripe === "function"
         ? resolve(window.Stripe)
-        : reject(new Error("Stripe’s secure card form could not be loaded."));
-      script.onerror = () => reject(new Error("Stripe’s secure card form could not be loaded. Check the connection and try again."));
+        : reject(new Error(t("Stripe’s secure card form could not be loaded.", "No se pudo cargar el formulario seguro de tarjeta de Stripe.")));
+      script.onerror = () => reject(new Error(t("Stripe’s secure card form could not be loaded. Check the connection and try again.", "No se pudo cargar el formulario seguro de tarjeta de Stripe. Revisa la conexión e inténtalo de nuevo.")));
       document.head.append(script);
     });
   }
@@ -2352,33 +2769,33 @@ function validateCardPayment(payment, expectedAmountCents = null) {
 
 async function mountEmbeddedPayment({ payment, bookingId, purpose, button, feedback, tipId = null, expectedAmountCents = null }) {
   if (!validateCardPayment(payment, expectedAmountCents)) {
-    throw new Error("The card authorization does not match this ride. No card form was opened.");
+    throw new Error(t("The card authorization does not match this ride. No card form was opened.", "La autorización de tarjeta no coincide con este viaje. No se abrió ningún formulario de tarjeta."));
   }
   const Stripe = await loadStripeJs();
   const stripe = Stripe(payment.publishableKey);
   if (!stripe || typeof stripe.elements !== "function" || typeof stripe.confirmPayment !== "function") {
-    throw new Error("Stripe’s secure card form is unavailable right now.");
+    throw new Error(t("Stripe’s secure card form is unavailable right now.", "El formulario seguro de tarjeta de Stripe no está disponible en este momento."));
   }
   const elements = stripe.elements({ clientSecret: payment.clientSecret });
   const element = elements.create("payment");
   const dialog = $("#payment-dialog");
   const amount = formatCurrency(payment.amountCents / 100, payment.currency.toUpperCase());
-  text("#payment-submit", stripeTestMode ? "Confirm test payment" : `Authorize ${amount}`);
-  text("#stripe-mode-label", stripeTestMode ? "Stripe test payment" : "Stripe card authorization");
-  text("#payment-heading", purpose === "tip" ? "Send an optional tip" : "Authorize your card");
-  text("#payment-amount", purpose === "tip" ? `${amount} · separate optional tip · test mode` : `${amount} · card hold${stripeTestMode ? " · test mode" : " · charged when accepted"}`);
+  text("#payment-submit", stripeTestMode ? t("Confirm test payment", "Confirmar pago de prueba") : t(`Authorize ${amount}`, `Autorizar ${amount}`));
+  text("#stripe-mode-label", stripeTestMode ? t("Stripe test payment", "Pago de prueba de Stripe") : t("Stripe card authorization", "Autorización de tarjeta de Stripe"));
+  text("#payment-heading", purpose === "tip" ? t("Send an optional tip", "Enviar una propina opcional") : t("Authorize your card", "Autoriza tu tarjeta"));
+  text("#payment-amount", purpose === "tip" ? t(`${amount} · separate optional tip · test mode`, `${amount} · propina opcional separada · modo de prueba`) : t(`${amount} · card hold${stripeTestMode ? " · test mode" : " · charged when accepted"}`, `${amount} · retención de tarjeta${stripeTestMode ? t(" · test mode", " · modo de prueba") : t(" · charged when accepted", " · se cobra al aceptar")}`));
   text("#payment-description", purpose === "tip"
-    ? "This optional tip is separate from the ride fare. The full tip amount goes to your driver; the tip is processed only in Stripe test mode."
-    : "Your card details go directly to Stripe. This creates a temporary authorization, not a charge. Steadlane does not receive your full card number.");
+    ? t("This optional tip is separate from the ride fare. The full tip amount goes to your driver; the tip is processed only in Stripe test mode.", "Esta propina opcional es aparte de la tarifa del viaje. El monto completo va a tu conductor; la propina se procesa solo en el modo de prueba de Stripe.")
+    : t("Your card details go directly to Stripe. This creates a temporary authorization, not a charge. Steadlane does not receive your full card number.", "Los datos de tu tarjeta van directamente a Stripe. Esto crea una autorización temporal, no un cargo. Steadlane no recibe el número completo de tu tarjeta."));
   if (purpose === "travel") {
-    text("#payment-submit", "Pay " + amount);
-    text("#stripe-mode-label", stripeTestMode ? "Test payment" : "Extra travel time");
-    text("#payment-heading", "Pay for extra travel time");
+    text("#payment-submit", t("Pay ", "Pagar ") + amount);
+    text("#stripe-mode-label", stripeTestMode ? t("Test payment", "Pago de prueba") : t("Extra travel time", "Tiempo de viaje adicional"));
+    text("#payment-heading", t("Pay for extra travel time", "Pagar tiempo de recorrido extra"));
     text("#payment-amount", amount);
-    text("#payment-description", "This payment covers only the time beyond your estimate and five free minutes. Your original fare will not be charged again.");
+    text("#payment-description", t("This payment covers only the time beyond your estimate and five free minutes. Your original fare will not be charged again.", "Este pago cubre solo el tiempo que excede tu estimado y los cinco minutos gratis. No se volverá a cobrar la tarifa original."));
   }
   hidden("#payment-status", false);
-  text("#payment-status", "Loading Stripe’s secure card form…");
+  text("#payment-status", t("Loading Stripe’s secure card form…", "Cargando el formulario seguro de tarjeta de Stripe…"));
   hidden("#payment-error", true);
   const paymentContext = {
     stripe,
@@ -2412,7 +2829,7 @@ async function mountEmbeddedPayment({ payment, bookingId, purpose, button, feedb
   });
   if (feedback) {
     feedback.hidden = false;
-    feedback.textContent = purpose === "tip" ? "Secure tip form opened in test mode." : stripeTestMode ? "Secure card form opened in test mode." : "Secure card form opened.";
+    feedback.textContent = purpose === "tip" ? t("Secure tip form opened in test mode.", "Formulario seguro de propina abierto en modo de prueba.") : stripeTestMode ? t("Secure card form opened in test mode.", "Formulario seguro de tarjeta abierto en modo de prueba.") : t("Secure card form opened.", "Formulario seguro de tarjeta abierto.");
   }
   if (button) button.disabled = true;
 }
@@ -2428,7 +2845,7 @@ async function submitEmbeddedPayment(event) {
     (payment.purpose === "tip" && (!driverTipsEnabled || !isCustomerMode()))
   ) {
     hidden("#payment-error", false);
-    text("#payment-error", "This payment is no longer available. Close the form and refresh your ride history.");
+    text("#payment-error", t("This payment is no longer available. Close the form and refresh your ride history.", "Este pago ya no está disponible. Cierra el formulario y actualiza tu historial de viajes."));
     return;
   }
 
@@ -2437,7 +2854,7 @@ async function submitEmbeddedPayment(event) {
   $("#payment-cancel").disabled = true;
   hidden("#payment-error", true);
   hidden("#payment-status", false);
-  text("#payment-status", stripeTestMode ? "Confirming with Stripe in test mode…" : "Confirming with Stripe…");
+  text("#payment-status", stripeTestMode ? t("Confirming with Stripe in test mode…", "Confirmando con Stripe en modo de prueba…") : t("Confirming with Stripe…", "Confirmando con Stripe…"));
   try {
     const result = await payment.stripe.confirmPayment({
       elements: payment.elements,
@@ -2445,47 +2862,47 @@ async function submitEmbeddedPayment(event) {
       redirect: "if_required",
     });
     if (activeStripePayment !== payment) return;
-    if (result?.error) throw new Error(result.error.message || "Stripe could not confirm this payment.");
+    if (result?.error) throw new Error(result.error.message || t("Stripe could not confirm this payment.", "Stripe no pudo confirmar este pago."));
     const intent = result?.paymentIntent;
     if (
       !intent || intent.livemode !== !stripeTestMode || intent.id !== payment.paymentIntentId ||
       intent.currency !== "usd" || intent.amount !== payment.amountCents
-    ) throw new Error("Stripe returned a payment that does not match this ride. Refresh before trying again.");
+    ) throw new Error(t("Stripe returned a payment that does not match this ride. Refresh before trying again.", "Stripe devolvió un pago que no coincide con este viaje. Actualiza antes de intentarlo de nuevo."));
 
     let confirmationCopy = "";
     if (payment.purpose === "travel") {
-      if (!["succeeded", "processing"].includes(intent.status)) throw new Error("Check your extra time payment before trying again.");
-      confirmationCopy = "Extra time payment submitted. Refreshing your ride…";
+      if (!["succeeded", "processing"].includes(intent.status)) throw new Error(t("Check your extra time payment before trying again.", "Revisa tu pago de tiempo extra antes de intentarlo de nuevo."));
+      confirmationCopy = t("Extra time payment submitted. Refreshing your ride…", "Pago de tiempo extra enviado. Actualizando tu viaje…");
     } else if (payment.purpose === "ride") {
       if (intent.status === "requires_capture") {
-        confirmationCopy = "Card authorization confirmed. The card is on hold and has not been charged.";
+        confirmationCopy = t("Card authorization confirmed. The card is on hold and has not been charged.", "Autorización de tarjeta confirmada. La tarjeta está retenida y no se ha cobrado.");
         checkoutConfirmationPending.add(payment.bookingId);
       } else if (intent.status === "processing") {
-        confirmationCopy = "Stripe is still processing the card authorization. Refresh ride history before trying again.";
+        confirmationCopy = t("Stripe is still processing the card authorization. Refresh ride history before trying again.", "Stripe todavía está procesando la autorización de tarjeta. Actualiza el historial de viajes antes de intentarlo de nuevo.");
         checkoutConfirmationPending.add(payment.bookingId);
       } else if (intent.status === "succeeded") {
-        confirmationCopy = "Stripe reports this ride payment as complete. Refreshing the ride record now.";
+        confirmationCopy = t("Stripe reports this ride payment as complete. Refreshing the ride record now.", "Stripe reporta el pago de este viaje como completo. Actualizando el registro del viaje ahora.");
         checkoutConfirmationPending.add(payment.bookingId);
       } else {
-        throw new Error("Stripe returned status “" + String(intent.status || "unknown") + "”. Refresh ride history before trying again.");
+        throw new Error(t("Stripe returned status “", "Stripe devolvió el estado “") + String(intent.status || "unknown") + t("”. Refresh ride history before trying again.", "”. Actualiza el historial de viajes antes de intentarlo de nuevo."));
       }
     } else {
       if (intent.status === "succeeded") {
-        confirmationCopy = "Stripe confirmed your optional tip. Refreshing its status now.";
+        confirmationCopy = t("Stripe confirmed your optional tip. Refreshing its status now.", "Stripe confirmó tu propina opcional. Actualizando su estado ahora.");
         tipStatusByBooking.set(payment.bookingId, {
           amountCents: payment.amountCents,
           status: "transfer_pending",
           createdAt: new Date().toISOString(),
         });
       } else if (intent.status === "processing") {
-        confirmationCopy = "Stripe is still processing your optional tip. Refresh its status before trying again.";
+        confirmationCopy = t("Stripe is still processing your optional tip. Refresh its status before trying again.", "Stripe todavía está procesando tu propina opcional. Actualiza su estado antes de intentarlo de nuevo.");
         tipStatusByBooking.set(payment.bookingId, {
           amountCents: payment.amountCents,
           status: "pending",
           createdAt: new Date().toISOString(),
         });
       } else {
-        throw new Error("Stripe returned status “" + String(intent.status || "unknown") + "”. Check the tip status before trying again.");
+        throw new Error(t("Stripe returned status “", "Stripe devolvió el estado “") + String(intent.status || "unknown") + t("”. Check the tip status before trying again.", "”. Revisa el estado de la propina antes de intentarlo de nuevo."));
       }
     }
     payment.confirmed = true;
@@ -2509,7 +2926,7 @@ async function submitEmbeddedPayment(event) {
     if (activeStripePayment !== payment) return;
     hidden("#payment-status", true);
     hidden("#payment-error", false);
-    text("#payment-error", errorMessage(error, "The payment could not be confirmed. Check the ride status before trying again."));
+    text("#payment-error", errorMessage(error, t("The payment could not be confirmed. Check the ride status before trying again.", "No se pudo confirmar el pago. Revisa el estado del viaje antes de intentarlo de nuevo.")));
   } finally {
     if (activeStripePayment === payment) {
       payment.submitting = false;
@@ -2536,9 +2953,9 @@ async function startCheckout({ bookingId, button, feedback }) {
   hidden("#pending-checkout-error", true);
   if (feedback) {
     feedback.hidden = false;
-    feedback.textContent = "Opening the secure card form…";
+    feedback.textContent = t("Opening the secure card form…", "Abriendo el formulario seguro de tarjeta…");
   }
-  bookingStatusMessage.textContent = "Opening the secure Stripe card form…";
+  bookingStatusMessage.textContent = t("Opening the secure Stripe card form…", "Abriendo el formulario seguro de tarjeta de Stripe…");
 
   try {
     const result = await bookingApi.createBookingPaymentIntent({ bookingId });
@@ -2552,7 +2969,7 @@ async function startCheckout({ bookingId, button, feedback }) {
       expectedAmountCents,
     });
   } catch (error) {
-    const message = errorMessage(error, "We couldn’t open the secure card form. Please try again.");
+    const message = errorMessage(error, t("We couldn’t open the secure card form. Please try again.", "No pudimos abrir el formulario seguro de tarjeta. Inténtalo de nuevo."));
     if (feedback) feedback.textContent = message;
     const errorOutput = button === payForPendingRideButton ? $("#pending-checkout-error") : $("#checkout-error");
     if (errorOutput && (button === payForRideButton || button === payForPendingRideButton)) {
@@ -2599,13 +3016,13 @@ function resetCustomerDriverPreferences() {
 
 function customerDriverAvailabilityCopy(available) {
   if (currentTrip?.recurrence) {
-    if (available === true) return "Available at the first pickup time. Each weekly ride is checked separately.";
-    if (available === false) return "Unavailable at the first pickup time. Other weekly dates are checked separately.";
-    return "Availability for the first pickup time is unconfirmed. Each weekly ride is checked separately.";
+    if (available === true) return t("Available at the first pickup time. Each weekly ride is checked separately.", "Disponible a la primera hora de recogida. Cada viaje semanal se revisa por separado.");
+    if (available === false) return t("Unavailable at the first pickup time. Other weekly dates are checked separately.", "No disponible a la primera hora de recogida. Las demás fechas semanales se revisan por separado.");
+    return t("Availability for the first pickup time is unconfirmed. Each weekly ride is checked separately.", "La disponibilidad para la primera hora de recogida no está confirmada. Cada viaje semanal se revisa por separado.");
   }
-  if (available === true) return "Available for this pickup time.";
-  if (available === false) return "Unavailable for this pickup time.";
-  return "Availability has not been confirmed for this pickup time.";
+  if (available === true) return t("Available for this pickup time.", "Disponible para esta hora de recogida.");
+  if (available === false) return t("Unavailable for this pickup time.", "No disponible para esta hora de recogida.");
+  return t("Availability has not been confirmed for this pickup time.", "No se ha confirmado la disponibilidad para esta hora de recogida.");
 }
 
 function updateCustomerDriverFavoriteMetadata() {
@@ -2649,12 +3066,12 @@ function renderCustomerDriverPreferences() {
       .join(" ");
     const details = document.createElement("small");
     details.className = "customer-driver-option__details";
-    details.textContent = [driver.hometown, vehicle].filter((part) => typeof part === "string" && part.trim()).join(" · ") || "Profile details available";
+    details.textContent = [driver.hometown, vehicle].filter((part) => typeof part === "string" && part.trim()).join(" · ") || t("Profile details available", "Datos del perfil disponibles");
     const rating = document.createElement("small");
     rating.className = "customer-driver-option__rating";
     rating.textContent = driver.rating?.count > 0 && Number.isFinite(driver.rating.average)
-      ? `${driver.rating.average.toFixed(1)} out of 5 · ${driver.rating.count} ${driver.rating.count === 1 ? "rating" : "ratings"}`
-      : "No passenger ratings yet";
+      ? t(`${driver.rating.average.toFixed(1)} out of 5 · ${driver.rating.count} ${driver.rating.count === 1 ? t("rating", "calificación") : t("ratings", "calificaciones")}`, `${driver.rating.average.toFixed(1)} de 5 · ${driver.rating.count} ${driver.rating.count === 1 ? t("rating", "calificación") : t("ratings", "calificaciones")}`)
+      : t("No passenger ratings yet", "Aún no hay calificaciones de pasajeros");
     copy.append(name, details, rating, availability);
     label.append(radio, copy);
 
@@ -2664,16 +3081,18 @@ function renderCustomerDriverPreferences() {
     profileButton.type = "button";
     profileButton.className = "button button--quiet";
     profileButton.dataset.driverProfile = driver.id;
-    profileButton.textContent = "View profile";
-    profileButton.setAttribute("aria-label", `View ${driver.displayName}’s driver profile`);
+    profileButton.textContent = t("View profile", "Ver perfil");
+    profileButton.setAttribute("aria-label", t(`View ${driver.displayName}’s driver profile`, `Ver el perfil de conductor de ${driver.displayName}`));
 
     const favoriteButton = document.createElement("button");
     favoriteButton.type = "button";
     favoriteButton.className = "button button--quiet";
     favoriteButton.dataset.driverFavorite = driver.isFavorite ? "remove" : "add";
     favoriteButton.dataset.driverId = driver.id;
-    favoriteButton.textContent = driver.isFavorite ? "Remove favorite" : "Add favorite";
-    favoriteButton.setAttribute("aria-label", `${driver.isFavorite ? "Remove" : "Add"} ${driver.displayName} ${driver.isFavorite ? "from" : "to"} favorites`);
+    favoriteButton.textContent = driver.isFavorite ? t("Remove favorite", "Quitar de favoritos") : t("Add favorite", "Agregar a favoritos");
+    favoriteButton.setAttribute("aria-label", driver.isFavorite
+      ? t(`Remove ${driver.displayName} from favorites`, `Quitar a ${driver.displayName} de favoritos`)
+      : t(`Add ${driver.displayName} to favorites`, `Agregar a ${driver.displayName} a favoritos`));
     favoriteButton.disabled = isSavingCustomerFavorites || !navigator.onLine || (!driver.isFavorite && customerFavoriteIds.length >= 20);
     actions.append(profileButton, favoriteButton);
     item.append(label, actions);
@@ -2683,8 +3102,8 @@ function renderCustomerDriverPreferences() {
   options.hidden = customerDrivers.length === 0;
   hidden("#customer-drivers-empty", customerDrivers.length > 0);
   if (customerDrivers.length === 0) text("#customer-drivers-empty", currentTrip?.recurrence
-    ? "No drivers have opted into the directory for the first pickup time."
-    : "No drivers have opted into the directory for this pickup time.");
+    ? t("No drivers have opted into the directory for the first pickup time.", "Ningún conductor se ha inscrito en el directorio para la primera hora de recogida.")
+    : t("No drivers have opted into the directory for this pickup time.", "No hay conductores inscritos en el directorio para esta hora de recogida."));
 
   customerFavoriteIds.forEach((driverId, index) => {
     const driver = customerDrivers.find((item) => item.id === driverId);
@@ -2693,19 +3112,19 @@ function renderCustomerDriverPreferences() {
     const copy = document.createElement("span");
     copy.className = "customer-favorite__copy";
     const name = document.createElement("span");
-    name.textContent = driver?.displayName || "Profile not in current directory results";
+    name.textContent = driver?.displayName || t("Profile not in current directory results", "Perfil fuera de los resultados actuales del directorio");
     copy.append(name);
     if (!driver) {
       const note = document.createElement("small");
-      note.textContent = "You can keep this favorite or remove it.";
+      note.textContent = t("You can keep this favorite or remove it.", "Puedes conservar este favorito o quitarlo.");
       copy.append(note);
     }
     const actions = document.createElement("div");
     actions.className = "customer-favorite-actions";
     for (const [action, labelText, disabled] of [
-      ["up", "Move up", index === 0],
-      ["down", "Move down", index === customerFavoriteIds.length - 1],
-      ["remove", "Remove", false],
+      ["up", t("Move up", "Mover arriba"), index === 0],
+      ["down", t("Move down", "Mover abajo"), index === customerFavoriteIds.length - 1],
+      ["remove", t("Remove", "Quitar"), false],
     ]) {
       const button = document.createElement("button");
       button.type = "button";
@@ -2714,8 +3133,8 @@ function renderCustomerDriverPreferences() {
       button.dataset.driverId = driverId;
       button.textContent = labelText;
       button.setAttribute("aria-label", action === "remove"
-        ? `Remove ${driver?.displayName || "this driver profile"} from favorites`
-        : `${labelText} ${driver?.displayName || "this driver profile"} in favorites`);
+        ? t(`Remove ${driver?.displayName || "this driver profile"} from favorites`, `Quitar a ${driver?.displayName || t("this driver profile", "este perfil de conductor")} de favoritos`)
+        : t(`${labelText} ${driver?.displayName || "this driver profile"} in favorites`, `${labelText} ${driver?.displayName || t("this driver profile", "este perfil de conductor")} en favoritos`));
       button.disabled = isSavingCustomerFavorites || !navigator.onLine || disabled;
       actions.append(button);
     }
@@ -2733,18 +3152,18 @@ function openCustomerDriverProfile(driverId) {
   selectedCustomerProfileId = driver.id;
   $("#customer-driver-profile-heading").textContent = driver.displayName;
   const rating = driver.rating?.count > 0 && Number.isFinite(driver.rating.average)
-    ? `${driver.rating.average.toFixed(1)} out of 5 from ${driver.rating.count} ${driver.rating.count === 1 ? "rating" : "ratings"}`
-    : "No passenger ratings yet";
+    ? t(`${driver.rating.average.toFixed(1)} out of 5 from ${driver.rating.count} ${driver.rating.count === 1 ? t("rating", "calificación") : t("ratings", "calificaciones")}`, `${driver.rating.average.toFixed(1)} de 5 de parte de ${driver.rating.count} ${driver.rating.count === 1 ? t("rating", "calificación") : t("ratings", "calificaciones")}`)
+    : t("No passenger ratings yet", "Aún no hay calificaciones de pasajeros");
   text("#customer-driver-profile-rating", rating);
   const vehicle = [driver.vehicle?.color, driver.vehicle?.make, driver.vehicle?.model]
     .filter((part) => typeof part === "string" && part.trim())
     .join(" ");
-  text("#customer-driver-profile-vehicle", vehicle || "Vehicle details not provided");
-  text("#customer-driver-profile-hometown", driver.hometown || "Not provided");
+  text("#customer-driver-profile-vehicle", vehicle || t("Vehicle details not provided", "Datos del vehículo no proporcionados"));
+  text("#customer-driver-profile-hometown", driver.hometown || t("Not provided", "No proporcionado"));
   text("#customer-driver-profile-languages", Array.isArray(driver.languages) && driver.languages.length
     ? driver.languages.join(", ")
-    : "Not provided");
-  text("#customer-driver-profile-story", driver.drivingStory || "No driving story shared.");
+    : t("Not provided", "No proporcionado"));
+  text("#customer-driver-profile-story", driver.drivingStory || t("No driving story shared.", "No se compartió una historia de conducción."));
   hidden("#customer-driver-profile-photo-note", driver.hasPhoto !== true);
   updateCustomerDriverProfileDialog();
   if (!dialog.open) dialog.showModal();
@@ -2758,15 +3177,15 @@ function updateCustomerDriverProfileDialog() {
   const favoriteButton = $("#customer-driver-profile-favorite");
   selectButton.disabled = !isCustomerMode() || !navigator.onLine || driver.available === false;
   selectButton.textContent = preferredDriverId === driver.id
-    ? "Requested first for this ride"
-    : driver.available === false ? "Unavailable for this pickup" : "Request this driver first";
+    ? t("Requested first for this ride", "Solicitado primero para este viaje")
+    : driver.available === false ? t("Unavailable for this pickup", "No disponible para esta recogida") : t("Request this driver first", "Solicitar primero a este conductor");
   selectButton.setAttribute("aria-pressed", String(preferredDriverId === driver.id));
   favoriteButton.disabled = isSavingCustomerFavorites || !navigator.onLine ||
     (!driver.isFavorite && customerFavoriteIds.length >= 20);
-  favoriteButton.textContent = driver.isFavorite ? "Remove from favorites" : "Add to favorites";
+  favoriteButton.textContent = driver.isFavorite ? t("Remove from favorites", "Quitar de favoritos") : t("Add to favorites", "Añadir a favoritos");
   text("#customer-driver-profile-selection-note", preferredDriverId === driver.id
-    ? "This driver is selected to receive your request first. If they cannot accept, dispatch continues through your ordered favorites and other eligible drivers."
-    : "A selected driver receives your request first. Dispatch continues through your ordered favorites and other eligible drivers if needed.");
+    ? t("This driver is selected to receive your request first. If they cannot accept, dispatch continues through your ordered favorites and other eligible drivers.", "Este conductor está seleccionado para recibir primero tu solicitud. Si no puede aceptar, el despacho continúa con tus favoritos en orden y otros conductores elegibles.")
+    : t("A selected driver receives your request first. Dispatch continues through your ordered favorites and other eligible drivers if needed.", "Un conductor seleccionado recibe primero tu solicitud. El despacho continúa con tus favoritos en orden y otros conductores elegibles si es necesario."));
   hidden("#customer-driver-profile-selection-note", false);
 }
 
@@ -2777,7 +3196,7 @@ async function saveCustomerFavoriteIds(nextIds) {
   isSavingCustomerFavorites = true;
   hidden("#customer-favorites-error", true);
   hidden("#customer-favorites-status", false);
-  text("#customer-favorites-status", "Saving favorites…");
+  text("#customer-favorites-status", t("Saving favorites…", "Guardando favoritos…"));
   renderCustomerDriverPreferences();
   try {
     const saved = await bookingApi.updateCustomerFavorites({ driverIds: nextIds });
@@ -2785,11 +3204,11 @@ async function saveCustomerFavoriteIds(nextIds) {
     customerFavoriteIds = saved.driverIds;
     updateCustomerDriverFavoriteMetadata();
     renderCustomerDriverPreferences();
-    text("#customer-favorites-status", "Favorites saved.");
+    text("#customer-favorites-status", t("Favorites saved.", "Favoritos guardados."));
   } catch (error) {
     if (sequence !== sessionSequence || userId !== sessionUserId) return;
     hidden("#customer-favorites-error", false);
-    text("#customer-favorites-error", errorMessage(error, "We couldn’t save your favorites. Try again."));
+    text("#customer-favorites-error", errorMessage(error, t("We couldn’t save your favorites. Try again.", "No pudimos guardar tus favoritos. Inténtalo de nuevo.")));
   } finally {
     if (sequence === sessionSequence && userId === sessionUserId) {
       isSavingCustomerFavorites = false;
@@ -2804,7 +3223,7 @@ function changeCustomerFavorite(driverId, action) {
     if (index >= 0) return;
     if (customerFavoriteIds.length >= 20) {
       hidden("#customer-favorites-error", false);
-      text("#customer-favorites-error", "You can save up to 20 favorite drivers.");
+      text("#customer-favorites-error", t("You can save up to 20 favorite drivers.", "Puedes guardar hasta 20 conductores favoritos."));
       return;
     }
     void saveCustomerFavoriteIds([...customerFavoriteIds, driverId]);
@@ -2842,8 +3261,8 @@ async function loadCustomerDriverPreferences(pickupAt) {
   hidden("#customer-favorites-error", true);
   hidden("#customer-favorites-status", true);
   text(".customer-driver-preferences > .input-hint", currentTrip?.recurrence
-    ? "A selected driver is first, followed by your favorites in order, then other eligible drivers. Availability is checked for each pickup."
-    : "Choose a driver to receive your request first. If they cannot accept, dispatch tries your favorites in order, then other eligible drivers. Selection is not a guarantee.");
+    ? t("A selected driver is first, followed by your favorites in order, then other eligible drivers. Availability is checked for each pickup.", "Un conductor seleccionado va primero, luego tus favoritos en orden y después otros conductores elegibles. La disponibilidad se revisa para cada recogida.")
+    : t("Choose a driver to receive your request first. If they cannot accept, dispatch tries your favorites in order, then other eligible drivers. Selection is not a guarantee.", "Elige un conductor para que reciba primero tu solicitud. Si no puede aceptar, el despacho intenta con tus favoritos en orden y luego con otros conductores elegibles. La selección no es una garantía."));
   $("#customer-driver-options").hidden = true;
   try {
     const [directory, favorites] = await Promise.all([
@@ -2859,7 +3278,7 @@ async function loadCustomerDriverPreferences(pickupAt) {
   } catch (error) {
     if (sequence !== customerPreferenceRequestSequence) return;
     hidden("#customer-drivers-error", false);
-    text("#customer-drivers-error", errorMessage(error, "Driver preferences are unavailable. You can still request this ride without a preference."));
+    text("#customer-drivers-error", errorMessage(error, t("Driver preferences are unavailable. You can still request this ride without a preference.", "Las preferencias de conductor no están disponibles. Aún puedes solicitar este viaje sin preferencia.")));
     hidden("#customer-drivers-retry", false);
   } finally {
     if (sequence === customerPreferenceRequestSequence) hidden("#customer-drivers-loading", true);
@@ -2879,10 +3298,10 @@ function createIdempotencyKey() {
 async function requestRide() {
   if (!isCustomerMode()) {
     if (signedInRole === "driver") {
-      setFormError(rideFormError, "Switch to Customer mode before requesting a ride.");
+      setFormError(rideFormError, t("Switch to Customer mode before requesting a ride.", "Cambia al modo pasajero antes de solicitar un viaje."));
       return;
     }
-    showAuthView("Sign in to request this ride.");
+    showAuthView(t("Sign in to request this ride.", "Inicia sesión para solicitar este viaje."));
     showAuthTab("login");
     return;
   }
@@ -2890,7 +3309,7 @@ async function requestRide() {
     syncRequiredNotificationsGate();
     const accepted = await requestRequiredNotifications();
     if (!accepted) {
-      setFormError(rideFormError, "Enable notifications to request a ride and receive pickup fee approvals and driver updates.");
+      setFormError(rideFormError, t("Enable notifications to request a ride and receive pickup fee approvals and driver updates.", "Activa las notificaciones para solicitar un viaje y recibir aprobaciones de cargos de recogida y novedades del conductor."));
       $("#notifications-required-button")?.focus();
       return;
     }
@@ -2900,23 +3319,23 @@ async function requestRide() {
     return;
   }
   if (!currentQuote.id || !quoteAllowsBooking(currentQuote) || !Number.isFinite(currentQuote.fare?.total) || hasUnpricedStops(currentQuote)) {
-    setFormError(rideFormError, "Get an authenticated, fully priced estimate before requesting this ride.");
+    setFormError(rideFormError, t("Get an authenticated, fully priced estimate before requesting this ride.", "Obtén un estimado autenticado y con precio completo antes de solicitar este viaje."));
     return;
   }
   if (!bookingRequestsEnabled || !stripePaymentsOpen()) {
-    setFormError(rideFormError, "Ride requests and card payments are closed while launch checks are incomplete.");
+    setFormError(rideFormError, t("Ride requests and card payments are closed while launch checks are incomplete.", "Las solicitudes de viaje y los pagos con tarjeta están cerrados mientras faltan controles de lanzamiento."));
     return;
   }
   const paymentMethod = updatePaymentMethodCopy();
   if (paymentMethod !== "card" || $("#repeat-weekly-toggle").checked) {
-    setFormError(rideFormError, "Only single rides with in-app card authorization are supported.");
+    setFormError(rideFormError, t("Only single rides with in-app card authorization are supported.", "Solo se admiten viajes individuales con autorización de tarjeta dentro de la app."));
     paymentMethodSelect.focus();
     return;
   }
   if (preferredDriverId) {
     const selectedDriver = customerDrivers.find((driver) => driver.id === preferredDriverId);
     if (!selectedDriver || selectedDriver.available === false) {
-      setFormError(rideFormError, "Refresh the driver list or clear the preferred driver before requesting this ride.");
+      setFormError(rideFormError, t("Refresh the driver list or clear the preferred driver before requesting this ride.", "Actualiza la lista de conductores o borra el conductor preferido antes de solicitar este viaje."));
       $("#customer-driver-options input[name='requestedDriverId']:not(:disabled)")?.focus();
       return;
     }
@@ -2925,8 +3344,8 @@ async function requestRide() {
 
   isRequestingBooking = true;
   requestRideButton.disabled = true;
-  requestRideButton.textContent = paymentMethod === "card" ? "Preparing card authorization…" : "Sending request…";
-  bookingStatusMessage.textContent = "Sending your ride request…";
+  requestRideButton.textContent = paymentMethod === "card" ? t("Preparing card authorization…", "Preparando autorización de tarjeta…") : t("Sending request…", "Enviando solicitud…");
+  bookingStatusMessage.textContent = t("Sending your ride request…", "Enviando tu solicitud de viaje…");
   bookingIdempotencyKey ||= createIdempotencyKey();
 
   try {
@@ -2937,15 +3356,16 @@ async function requestRide() {
       requestedDriverId: preferredDriverId,
     });
     const booking = result?.booking ?? result;
-    if (!booking?.id) throw new Error("The ride request could not be confirmed. Please try again.");
+    if (!booking?.id) throw new Error(t("The ride request could not be confirmed. Please try again.", "No se pudo confirmar la solicitud de viaje. Inténtalo de nuevo."));
     bookingIdempotencyKey = null;
     renderBookingStatus(booking, { focus: true });
+    trackFunnelEvent("ride_requested");
     await loadHistory({ quiet: true });
     if (paymentMethod === "card") {
       await startCheckout({ bookingId: booking.id, button: payForPendingRideButton, feedback: $("#pending-checkout-feedback") });
     }
   } catch (error) {
-    bookingStatusMessage.textContent = errorMessage(error, "We couldn’t send your request. Please try again.");
+    bookingStatusMessage.textContent = errorMessage(error, t("We couldn’t send your request. Please try again.", "No pudimos enviar tu solicitud. Inténtalo de nuevo."));
     requestRideButton.disabled = false;
   } finally {
     isRequestingBooking = false;
@@ -2959,7 +3379,7 @@ async function requestRecurringRides() {
   if (!weeklyBookingsEnabled || !plan || button.disabled || button.hidden || isRequestingBooking || !navigator.onLine) return;
   if (!currentQuote?.id || Date.parse(currentQuote.expiresAt) <= Date.now()) return setQuoteExpired();
   const count = plan.occurrences.length;
-  if (!window.confirm(`Save ${count} pickup(s) at ${plan.pickupTime} Eastern for ${formatCurrency(currentQuote.fare.total)} each? Authorize each ride separately in ride history.`)) return;
+  if (!window.confirm(t(`Save ${count} pickup(s) at ${plan.pickupTime} Eastern for ${formatCurrency(currentQuote.fare.total)} each? Authorize each ride separately in ride history.`, `¿Guardar ${count} recogida(s) a las ${plan.pickupTime} (hora del Este) por ${formatCurrency(currentQuote.fare.total)} cada una? Autoriza cada viaje por separado en el historial de viajes.`))) return;
   const quote = currentQuote;
   bookingIdempotencyKey ||= createIdempotencyKey();
   isRequestingBooking = true;
@@ -2975,12 +3395,12 @@ async function requestRecurringRides() {
       bookingIdempotencyKey = null;
       bookingStatus.hidden = false;
       hidden("#recurring-booking-state", false);
-      text("#recurring-booking-message", `${bookings.length} pickup(s) saved. Open ride history to authorize each ride before a driver can accept it.`);
+      text("#recurring-booking-message", t(`${bookings.length} pickup(s) saved. Open ride history to authorize each ride before a driver can accept it.`, `${bookings.length} recogida(s) guardada(s). Abre el historial de viajes para autorizar cada viaje antes de que un conductor lo acepte.`));
       bookingStatus.focus();
     }
     await loadHistory({ quiet: true });
   } catch (error) {
-    if (currentQuote === quote) setFormError(rideFormError, errorMessage(error, "Check ride history before retrying."));
+    if (currentQuote === quote) setFormError(rideFormError, errorMessage(error, t("Check ride history before retrying.", "Revisa el historial de viajes antes de reintentar.")));
   } finally {
     isRequestingBooking = false;
     if (currentQuote) updateQuoteActions(currentQuote);
@@ -2997,14 +3417,14 @@ function cancellationTerms(booking, driver = false) {
   const refundCents = cents - feeCents;
   const fee = formatCurrency(feeCents / 100, "USD");
   const refund = formatCurrency(refundCents / 100, "USD");
-  const message = driver ? `Cancel this ride and refund the passenger ${refund}?`
+  const message = driver ? t(`Cancel this ride and refund the passenger ${refund}?`, `¿Cancelar este viaje y reembolsar ${refund} al pasajero?`)
     : feeCents === 0
       ? booking.driverOnOtherRideAt
-        ? `Your driver is currently finishing another ride. Cancel for free? Your refund will be ${refund}.`
-        : `Cancel for free? Your refund will be ${refund}.`
+        ? t(`Your driver is currently finishing another ride. Cancel for free? Your refund will be ${refund}.`, `Tu conductor está terminando otro viaje. ¿Cancelar sin costo? Tu reembolso será ${refund}.`)
+        : t(`Cancel for free? Your refund will be ${refund}.`, `¿Cancelar sin costo? Tu reembolso será ${refund}.`)
       : refundCents > 0
-        ? `Your driver has left for pickup. Cancel for a 50% fee of ${fee}? Your refund will be ${refund}.`
-        : `Your driver has already arrived. Cancelling now charges the full fare (${fee}) with no refund. Cancel anyway?`;
+        ? t(`Your driver has left for pickup. Cancel for a 50% fee of ${fee}? Your refund will be ${refund}.`, `Tu conductor salió a la recogida. ¿Cancelar con un cargo del 50% de ${fee}? Tu reembolso será ${refund}.`)
+        : t(`Your driver has already arrived. Cancelling now charges the full fare (${fee}) with no refund. Cancel anyway?`, `Tu conductor ya llegó. Cancelar ahora cobra la tarifa completa (${fee}) sin reembolso. ¿Cancelar de todos modos?`);
   return { message, expectedStatus: status, feeCents, refundCents };
 }
 
@@ -3023,10 +3443,10 @@ async function cancelAcceptedRide(booking, driver, button) {
       await loadHistory({ quiet: true });
     }
     output.textContent = terms.refundCents > 0
-      ? "Ride cancelled. Refund requested. Your bank may take time to post it."
-      : "Ride cancelled. Full fare charged because the driver had already arrived.";
+      ? t("Ride cancelled. Refund requested. Your bank may take time to post it.", "Viaje cancelado. Reembolso solicitado. Tu banco puede tardar en reflejarlo.")
+      : t("Ride cancelled. Full fare charged because the driver had already arrived.", "Viaje cancelado. Se cobró la tarifa completa porque el conductor ya había llegado.");
   } catch (error) {
-    output.textContent = errorMessage(error, "Review the latest ride status before trying again.");
+    output.textContent = errorMessage(error, t("Review the latest ride status before trying again.", "Revisa el estado más reciente del viaje antes de intentarlo de nuevo."));
     button.disabled = false;
   }
 }
@@ -3036,14 +3456,14 @@ async function cancelRide() {
   if (!currentBooking?.id || isCancellingBooking || !navigator.onLine) return;
   isCancellingBooking = true;
   cancelRideButton.disabled = true;
-  bookingStatusMessage.textContent = "Cancelling the ride request…";
+  bookingStatusMessage.textContent = t("Cancelling the ride request…", "Cancelando la solicitud de viaje…");
   try {
     const result = await bookingApi.cancelBooking({ bookingId: currentBooking.id });
     const booking = result?.booking ?? result;
     renderBookingStatus(booking, { focus: true });
     await loadHistory({ quiet: true });
   } catch (error) {
-    bookingStatusMessage.textContent = errorMessage(error, "We couldn’t cancel this request. Refresh its status and try again.");
+    bookingStatusMessage.textContent = errorMessage(error, t("We couldn’t cancel this request. Refresh its status and try again.", "No pudimos cancelar esta solicitud. Actualiza su estado e inténtalo de nuevo."));
     cancelRideButton.disabled = false;
   } finally {
     isCancellingBooking = false;
@@ -3068,44 +3488,44 @@ function hasPendingHistoryRide() {
 
 function historyStatus(status, driverOnOtherRideAt = null) {
   const normalized = String(status || "").toLowerCase();
-  if (normalized === "assigned" && driverOnOtherRideAt) return "Driver finishing another ride";
+  if (normalized === "assigned" && driverOnOtherRideAt) return t("Driver finishing another ride", "El conductor termina otro viaje");
   const labels = {
-    pending: "Waiting for a driver",
-    accepted: "Accepted",
-    assigned: "Driver assigned",
-    driver_en_route: "Driver on the way",
-    arrived: "Driver has arrived",
-    in_progress: "Ride in progress",
-    completed: "Ride completed",
-    declined: "Not accepted",
-    cancelled: "Cancelled",
+    pending: t("Waiting for a driver", "Esperando a un conductor"),
+    accepted: t("Accepted", "Aceptado"),
+    assigned: t("Driver assigned", "Conductor asignado"),
+    driver_en_route: t("Driver on the way", "Conductor en camino"),
+    arrived: t("Driver has arrived", "El conductor llegó"),
+    in_progress: t("Ride in progress", "Viaje en curso"),
+    completed: t("Ride completed", "Viaje completado"),
+    declined: t("Not accepted", "No aceptado"),
+    cancelled: t("Cancelled", "Cancelado"),
   };
-  return labels[normalized] || "Request status unavailable";
+  return labels[normalized] || t("Request status unavailable", "Estado de la solicitud no disponible");
 }
 
 function historyPaymentCopy(booking) {
   const method = booking?.paymentMethod;
   const status = String(booking?.paymentStatus || "").toLowerCase();
-  if (!method) return "Payment method unavailable";
-  if (method === "card" && !stripePaymentsEnabled) return "Card authorization is not set up in this preview";
-  return `${paymentMethodLabels[method] || "Payment"} · ${paymentStatusCopy(status, method, booking?.status)}`;
+  if (!method) return t("Payment method unavailable", "Método de pago no disponible");
+  if (method === "card" && !stripePaymentsEnabled) return t("Card authorization is not set up in this preview", "La autorización de tarjeta no está configurada en esta vista previa");
+  return `${paymentMethodLabels[method] || t("Payment", "Pago")} · ${paymentStatusCopy(status, method, booking?.status)}`;
 }
 
 function lifecycleStatusLabel(status, driverOnOtherRideAt = null) {
   const normalized = String(status || "").toLowerCase();
-  if (normalized === "assigned" && driverOnOtherRideAt) return "Driver is finishing another ride";
+  if (normalized === "assigned" && driverOnOtherRideAt) return t("Driver is finishing another ride", "El conductor está terminando otro viaje");
   const labels = {
-    pending: "Waiting for a driver",
-    assigned: "Driver assigned",
-    accepted: "Driver assigned",
-    driver_en_route: "Driver is on the way",
-    arrived: "Driver has arrived",
-    in_progress: "Ride in progress",
-    completed: "Ride completed",
-    cancelled: "Ride cancelled",
-    declined: "No driver accepted this ride",
+    pending: t("Waiting for a driver", "Esperando a un conductor"),
+    assigned: t("Driver assigned", "Conductor asignado"),
+    accepted: t("Driver assigned", "Conductor asignado"),
+    driver_en_route: t("Driver is on the way", "El conductor va en camino"),
+    arrived: t("Driver has arrived", "El conductor llegó"),
+    in_progress: t("Ride in progress", "Viaje en curso"),
+    completed: t("Ride completed", "Viaje completado"),
+    cancelled: t("Ride cancelled", "Viaje cancelado"),
+    declined: t("No driver accepted this ride", "Ningún conductor aceptó este viaje"),
   };
-  return labels[normalized] || "Ride status unavailable";
+  return labels[normalized] || t("Ride status unavailable", "Estado del viaje no disponible");
 }
 
 function isActiveRide(booking) {
@@ -3113,21 +3533,21 @@ function isActiveRide(booking) {
 }
 
 function formatTrackingDistance(value) {
-  if (!Number.isFinite(value) || value < 0) return "Waiting for the driver’s first location.";
+  if (!Number.isFinite(value) || value < 0) return t("Waiting for the driver’s first location.", "Esperando la primera ubicación del conductor.");
   const miles = value / 1609.344;
-  return miles < 0.1 ? "Less than 0.1 mi" : `${miles.toFixed(1)} mi`;
+  return miles < 0.1 ? t("Less than 0.1 mi", "Menos de 0.1 mi") : `${miles.toFixed(1)} mi`;
 }
 
 function formatTrackingEta(seconds) {
-  if (!Number.isFinite(seconds) || seconds < 0) return "Waiting for an updated arrival estimate.";
-  if (seconds < 30) return "Arriving now";
+  if (!Number.isFinite(seconds) || seconds < 0) return t("Waiting for an updated arrival estimate.", "Esperando un estimado de llegada actualizado.");
+  if (seconds < 30) return t("Arriving now", "Llegando ahora");
   const minutes = Math.max(1, Math.ceil(seconds / 60));
   const arrival = new Date(Date.now() + seconds * 1000);
-  const clock = new Intl.DateTimeFormat(undefined, {
+  const clock = new Intl.DateTimeFormat(appLocale(), {
     hour: "numeric",
     minute: "2-digit",
   }).format(arrival);
-  return `About ${minutes} min · around ${clock}`;
+  return t(`About ${minutes} min · around ${clock}`, `Aproximadamente ${minutes} min · alrededor de ${clock}`);
 }
 
 function setTrackingState(state, message = "") {
@@ -3144,22 +3564,22 @@ function renderRideActivity(items, bookingId) {
   list.replaceChildren();
   const activity = Array.isArray(items) ? items : [];
   const titles = {
-    pending: "Ride request sent",
-    assigned: "Driver assigned",
-    accepted: "Driver assigned",
-    driver_en_route: "Driver is on the way",
-    arrived: "Driver arrived",
-    in_progress: "Ride started",
-    completed: "Ride completed",
-    cancelled: "Ride cancelled",
-    declined: "Ride was not accepted",
+    pending: t("Ride request sent", "Solicitud de viaje enviada"),
+    assigned: t("Driver assigned", "Conductor asignado"),
+    accepted: t("Driver assigned", "Conductor asignado"),
+    driver_en_route: t("Driver is on the way", "El conductor va en camino"),
+    arrived: t("Driver arrived", "El conductor llegó"),
+    in_progress: t("Ride started", "Viaje iniciado"),
+    completed: t("Ride completed", "Viaje completado"),
+    cancelled: t("Ride cancelled", "Viaje cancelado"),
+    declined: t("Ride was not accepted", "El viaje no fue aceptado"),
   };
   const typeTitles = {
-    ride_requested: "Ride request sent",
-    driver_assigned: "Driver assigned",
-    status_changed: "Ride status updated",
-    dispatch_updated: "Dispatch update",
-    support_created: "Support request received",
+    ride_requested: t("Ride request sent", "Solicitud de viaje enviada"),
+    driver_assigned: t("Driver assigned", "Conductor asignado"),
+    status_changed: t("Ride status updated", "Estado del viaje actualizado"),
+    dispatch_updated: t("Dispatch update", "Actualización del despacho"),
+    support_created: t("Support request received", "Solicitud de soporte recibida"),
   };
   for (const item of activity) {
     if (!item || typeof item !== "object") continue;
@@ -3169,23 +3589,23 @@ function renderRideActivity(items, bookingId) {
     const row = fragment.querySelector("li");
     row.dataset.bookingId = bookingId;
     fragment.querySelector("[data-ride-activity-title]").textContent =
-      typeTitles[type] || titles[status] || "Ride update";
+      typeTitles[type] || titles[status] || t("Ride update", "Actualización del viaje");
     fragment.querySelector("[data-ride-activity-description]").textContent =
       type === "dispatch_updated" && typeof item.message === "string"
         ? item.message
-        : status ? lifecycleStatusLabel(status) : "Your ride activity was updated.";
+        : status ? lifecycleStatusLabel(status) : t("Your ride activity was updated.", "Tu actividad de viajes se actualizó.");
     const time = fragment.querySelector("[data-ride-activity-time]");
     const date = new Date(item.createdAt);
     time.dateTime = Number.isFinite(date.getTime()) ? date.toISOString() : "";
     time.textContent = Number.isFinite(date.getTime())
-      ? new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }).format(date)
-      : "Time unavailable";
+      ? new Intl.DateTimeFormat(appLocale(), { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }).format(date)
+      : t("Time unavailable", "Hora no disponible");
     list.append(fragment);
   }
   const hasActivity = list.childElementCount > 0;
   list.hidden = !hasActivity;
   hidden("#ride-activity-empty", hasActivity);
-  if (!hasActivity) text("#ride-activity-empty", "No ride updates yet.");
+  if (!hasActivity) text("#ride-activity-empty", t("No ride updates yet.", "Aún no hay novedades del viaje."));
   hidden("#ride-activity-error", true);
   hidden("#ride-activity-loading", true);
 }
@@ -3197,7 +3617,7 @@ function renderTrackingMap(booking, tracking) {
   mapLoading.hidden = false;
   mapStatus.hidden = true;
   if (!trackingRouteMap) {
-    mapStatus.textContent = "Map unavailable. Ride status and estimated arrival are still shown above.";
+    mapStatus.textContent = t("Map unavailable. Ride status and estimated arrival are still shown above.", "Mapa no disponible. El estado del viaje y la llegada estimada se muestran arriba.");
     mapStatus.hidden = false;
     mapLoading.hidden = true;
     return;
@@ -3213,7 +3633,7 @@ function renderTrackingMap(booking, tracking) {
     }
     if (!geometry || typeof geometry !== "object") {
       trackingRouteMap.clearRoute();
-      mapStatus.textContent = "A route map is not available for this ride. Status and estimated arrival remain available.";
+      mapStatus.textContent = t("A route map is not available for this ride. Status and estimated arrival remain available.", "No hay un mapa de ruta disponible para este viaje. El estado y la llegada estimada siguen disponibles.");
       mapStatus.hidden = false;
       return;
     }
@@ -3228,12 +3648,12 @@ function renderTrackingMap(booking, tracking) {
       mapStatus.hidden = true;
     } else {
       trackingRouteMap.clearDriverLocation();
-      mapStatus.textContent = "The route is shown. Waiting for the driver’s first location update.";
+      mapStatus.textContent = t("The route is shown. Waiting for the driver’s first location update.", "La ruta está visible. Esperando la primera actualización de ubicación del conductor.");
       mapStatus.hidden = false;
     }
   } catch {
     trackingRouteMap.clearRoute();
-    mapStatus.textContent = "Map unavailable. Ride status and estimated arrival are still shown above.";
+    mapStatus.textContent = t("Map unavailable. Ride status and estimated arrival are still shown above.", "Mapa no disponible. El estado del viaje y la llegada estimada se muestran arriba.");
     mapStatus.hidden = false;
   } finally {
     mapLoading.hidden = true;
@@ -3249,32 +3669,472 @@ function renderRideTracking(tracking, booking) {
   const updated = $("#ride-tracking-content-updated");
   updated.dateTime = hasRecordedDate ? recordedDate.toISOString() : "";
   updated.textContent = hasRecordedDate
-    ? new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }).format(recordedDate)
-    : "No driver location yet";
+    ? new Intl.DateTimeFormat(appLocale(), { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }).format(recordedDate)
+    : t("No driver location yet", "Aún no hay ubicación del conductor");
   text("#ride-tracking-status", lifecycleStatusLabel(status, booking.driverOnOtherRideAt));
   displayTravelTime($("#tracking-meter"), booking);
   renderTrackingPickupFee(booking);
   maybeNotifyPickupFee(booking);
-  text("#ride-tracking-route", `${booking.pickupLabel || "Pickup"} → ${booking.destinationLabel || "Destination"}`);
+  text("#ride-tracking-route", `${booking.pickupLabel || t("Pickup", "Recogida")} → ${booking.destinationLabel || t("Destination", "Destino")}`);
   const pickupTime = $("#ride-tracking-pickup-time");
   const pickupDate = new Date(tracking?.pickupAt || booking.pickupAt || "");
   pickupTime.dateTime = Number.isFinite(pickupDate.getTime()) ? pickupDate.toISOString() : "";
-  pickupTime.textContent = Number.isFinite(pickupDate.getTime()) ? formatPickupTime(pickupDate) : "Pickup time unavailable";
+  pickupTime.textContent = Number.isFinite(pickupDate.getTime()) ? formatPickupTime(pickupDate) : t("Pickup time unavailable", "Hora de recogida no disponible");
   text("#ride-tracking-distance", formatTrackingDistance(tracking?.distanceMeters));
   text("#ride-tracking-eta", formatTrackingEta(tracking?.etaSeconds));
-  text("#ride-tracking-driver", tracking?.driverName || (booking.driverId ? "Assigned driver" : "Not assigned"));
+  text("#ride-tracking-driver", tracking?.driverName || (booking.driverId ? t("Assigned driver", "Conductor asignado") : t("Not assigned", "Sin asignar")));
   $("#ride-tracking-content").dataset.bookingId = booking.id;
   $("#ride-tracking-content").hidden = false;
   const routeLabel = $("#ride-tracking-selected-route");
-  routeLabel.textContent = `${booking.pickupLabel || "Pickup"} → ${booking.destinationLabel || "Destination"}`;
+  routeLabel.textContent = `${booking.pickupLabel || t("Pickup", "Recogida")} → ${booking.destinationLabel || t("Destination", "Destino")}`;
   renderTrackingMap(booking, tracking);
   renderRideActivity(tracking?.activity, booking.id);
+  renderPassengerRideSafety(booking.id, status);
+  renderPassengerQuickMessages(booking.id, status);
+  if (activeRideStatuses.has(status)) void loadQuickMessages(booking.id);
   const stale = hasRecordedDate && Date.now() - recordedDate.getTime() > 90_000;
   hidden("#ride-tracking-stale", !stale);
   if (stale) {
     const staleTime = $("#ride-tracking-last-updated");
     staleTime.dateTime = recordedDate.toISOString();
     staleTime.textContent = updated.textContent;
+  }
+}
+
+function renderPassengerRideSafety(bookingId, statusOverride = "") {
+  const section = $("#ride-tracking-safety");
+  if (!section) return;
+  const booking = historyBookings.get(bookingId);
+  const trackingStatus = cachedTrackingByBooking.get(bookingId)?.tracking?.status;
+  const status = String(statusOverride || trackingStatus || booking?.status || "").toLowerCase();
+  const active = activeRideStatuses.has(status);
+  section.hidden = !active;
+  if (!active) {
+    if (shareTripButton) shareTripButton.hidden = true;
+    hidden("#share-trip-status", true);
+    return;
+  }
+  const cached = passengerSafetyByBooking.get(bookingId);
+  const codeEl = $("#ride-boarding-code");
+  const helpEl = $("#ride-boarding-code-help");
+  if (cached?.safety) {
+    codeEl.textContent = cached.safety.boardingCode;
+    helpEl.textContent = t("Show this code to your driver before boarding.", "Muestra este código a tu conductor antes de subir.");
+    shareTripButton.hidden = false;
+    shareTripButton.disabled = !navigator.onLine;
+  } else if (cached?.error) {
+    codeEl.textContent = "—";
+    helpEl.textContent = t("Boarding code unavailable. Refresh status to try again.", "Código de abordaje no disponible. Actualiza el estado para intentarlo de nuevo.");
+    shareTripButton.hidden = true;
+  } else if (!navigator.onLine) {
+    codeEl.textContent = "—";
+    helpEl.textContent = t("Connect to the internet to load the boarding code.", "Conéctate a internet para cargar el código de abordaje.");
+    shareTripButton.hidden = true;
+  } else {
+    codeEl.textContent = "••••";
+    helpEl.textContent = t("Loading boarding code…", "Cargando código de abordaje…");
+    shareTripButton.hidden = true;
+  }
+  hidden("#ride-safety-error", true);
+}
+
+async function loadPassengerRideSafety(bookingId, { force = false } = {}) {
+  if (!bookingApi || !bookingId || passengerSafetyRequests.has(bookingId) || !navigator.onLine) return;
+  const cached = passengerSafetyByBooking.get(bookingId);
+  if (cached?.safety && !force && Date.parse(cached.safety.shareExpiresAt) > Date.now() + 60_000) {
+    renderPassengerRideSafety(bookingId);
+    return;
+  }
+  if (cached?.error && !force && Date.now() - cached.failedAt < 10_000) return;
+  passengerSafetyRequests.add(bookingId);
+  try {
+    const result = await bookingApi.getBookingSafety({ bookingId });
+    passengerSafetyByBooking.set(bookingId, { safety: result.safety, fetchedAt: Date.now() });
+  } catch (error) {
+    if (!cached?.safety) {
+      passengerSafetyByBooking.set(bookingId, {
+        error: errorMessage(error, t("Boarding code unavailable. Refresh status to try again.", "Código de abordaje no disponible. Actualiza el estado para intentarlo de nuevo.")),
+        failedAt: Date.now(),
+      });
+    }
+  } finally {
+    passengerSafetyRequests.delete(bookingId);
+    if (selectedTrackingBookingId === bookingId) renderPassengerRideSafety(bookingId);
+  }
+}
+
+async function shareCurrentTrip() {
+  const bookingId = selectedTrackingBookingId;
+  const cached = passengerSafetyByBooking.get(bookingId);
+  if (!cached?.safety) return;
+  const statusEl = $("#share-trip-status");
+  statusEl.hidden = true;
+  statusEl.textContent = "";
+  const setStatus = (message) => {
+    statusEl.textContent = message;
+    statusEl.hidden = !message;
+  };
+  try {
+    if (typeof navigator.share === "function") {
+      await navigator.share({
+        title: t("Follow my Steadlane ride", "Sigue mi viaje de Steadlane"),
+        text: t("Follow my Steadlane ride with this private link.", "Sigue mi viaje de Steadlane con este enlace privado."),
+        url: cached.safety.shareUrl,
+      });
+      setStatus(t("Trip link shared.", "Enlace del viaje compartido."));
+    } else if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(cached.safety.shareUrl);
+      setStatus(t("Trip link copied. Send it to someone you trust.", "Enlace del viaje copiado. Envíalo a alguien de confianza."));
+    } else {
+      const opened = window.open(cached.safety.shareUrl, "_blank", "noopener");
+      setStatus(opened ? t("Trip link opened in a new tab.", "Enlace del viaje abierto en una pestaña nueva.") : t("We couldn’t share the trip link. Copy the link from the browser.", "No pudimos compartir el enlace del viaje. Copia el enlace desde el navegador."));
+    }
+  } catch (error) {
+    if (error?.name === "AbortError") return;
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(cached.safety.shareUrl);
+        setStatus(t("Trip link copied. Send it to someone you trust.", "Enlace del viaje copiado. Envíalo a alguien de confianza."));
+        return;
+      }
+    } catch {
+      // Show the original share error below.
+    }
+    setStatus(errorMessage(error, t("We couldn’t share the trip link. Try again.", "No pudimos compartir el enlace del viaje. Inténtalo de nuevo.")));
+  }
+}
+
+function driverSafetyIsActive(status) {
+  return ["accepted", "assigned", "driver_en_route", "arrived", "in_progress"].includes(String(status || "").toLowerCase());
+}
+
+function renderDriverRideSafety(bookingId, status = "") {
+  const row = document.querySelector(`#driver-list [data-driver-request][data-booking-id="${bookingId}"]`);
+  if (!row) return;
+  const section = row.querySelector("[data-driver-safety]");
+  if (!section) return;
+  const booking = currentDriverBookings.find((item) => item.id === bookingId);
+  const active = driverSafetyIsActive(status || booking?.status);
+  section.hidden = !active;
+  if (!active) return;
+  let cached = driverSafetyByBooking.get(bookingId);
+  if (cached?.error && Date.now() - cached.failedAt > 15_000) {
+    driverSafetyByBooking.delete(bookingId);
+    cached = null;
+  }
+  const codeEl = row.querySelector("[data-driver-boarding-code]");
+  const errorEl = row.querySelector("[data-driver-safety-error]");
+  if (cached?.safety) {
+    codeEl.textContent = cached.safety.boardingCode;
+    errorEl.hidden = true;
+    errorEl.textContent = "";
+  } else if (cached?.error) {
+    codeEl.textContent = "—";
+    errorEl.textContent = cached.error;
+    errorEl.hidden = false;
+  } else {
+    codeEl.textContent = "••••";
+    errorEl.hidden = true;
+    errorEl.textContent = "";
+    if (!driverSafetyRequests.has(bookingId) && navigator.onLine && bookingApi) void loadDriverRideSafety(bookingId);
+  }
+}
+
+async function loadDriverRideSafety(bookingId) {
+  if (!bookingApi || !bookingId || driverSafetyRequests.has(bookingId) || !navigator.onLine) return;
+  driverSafetyRequests.add(bookingId);
+  try {
+    const result = await bookingApi.getBookingSafety({ bookingId });
+    driverSafetyByBooking.set(bookingId, { safety: result.safety, fetchedAt: Date.now() });
+  } catch (error) {
+    driverSafetyByBooking.set(bookingId, {
+      error: errorMessage(error, t("Boarding code unavailable. Refresh requests to try again.", "Código de abordaje no disponible. Actualiza las solicitudes para intentarlo de nuevo.")),
+      failedAt: Date.now(),
+    });
+  } finally {
+    driverSafetyRequests.delete(bookingId);
+    const row = document.querySelector(`#driver-list [data-driver-request][data-booking-id="${bookingId}"]`);
+    if (row) renderDriverRideSafety(bookingId, row.dataset.bookingStatus);
+  }
+}
+
+function quickMessageState(bookingId) {
+  let state = quickMessagesByBooking.get(bookingId);
+  if (!state) {
+    state = {
+      messages: [],
+      loaded: false,
+      loading: false,
+      loadError: "",
+      sendError: "",
+      status: "",
+      lastAttemptAt: 0,
+      unavailable: false,
+    };
+    quickMessagesByBooking.set(bookingId, state);
+  }
+  return state;
+}
+
+function mergeQuickMessages(existing, incoming) {
+  const byId = new Map();
+  for (const message of [...(existing || []), ...(incoming || [])]) {
+    if (!message || typeof message.id !== "string") continue;
+    byId.set(message.id, message);
+  }
+  return [...byId.values()]
+    .sort((left, right) => {
+      const timeDifference = Date.parse(left.createdAt) - Date.parse(right.createdAt);
+      return timeDifference !== 0 ? timeDifference : String(left.id).localeCompare(String(right.id));
+    })
+    .slice(-50);
+}
+
+function quickMessageSenderLabel(senderRole, viewerRole) {
+  if (senderRole === viewerRole) return t("You", "Tú");
+  return viewerRole === "passenger" ? t("Driver", "Conductor") : t("Rider", "Pasajero");
+}
+
+function formatQuickMessageTime(value) {
+  const date = new Date(value);
+  if (!Number.isFinite(date.getTime())) return "";
+  return new Intl.DateTimeFormat(appLocale(), { hour: "numeric", minute: "2-digit" }).format(date);
+}
+
+function renderQuickMessageItems(list, messages, viewerRole) {
+  const signature = `${viewerRole}|${messages.map((message) => `${message.id}:${message.templateKey}:${message.senderRole}:${message.createdAt}`).join("|")}`;
+  list.hidden = messages.length === 0;
+  if (list.dataset.messageSignature === signature) return;
+  const previousTop = list.scrollTop;
+  const previousHeight = list.scrollHeight;
+  const nearBottom = previousHeight === 0 || previousHeight - previousTop - list.clientHeight < 32;
+  list.dataset.messageSignature = signature;
+  list.replaceChildren();
+  for (const message of messages) {
+    const item = document.createElement("li");
+    item.className = "quick-message-item";
+    if (message.senderRole === viewerRole) item.classList.add("quick-message-item--own");
+    item.dataset.messageId = message.id;
+    const meta = document.createElement("p");
+    meta.className = "quick-message-item__meta";
+    const sender = document.createElement("span");
+    sender.textContent = quickMessageSenderLabel(message.senderRole, viewerRole);
+    const time = document.createElement("time");
+    time.dateTime = message.createdAt;
+    time.textContent = formatQuickMessageTime(message.createdAt);
+    meta.append(sender, time);
+    const body = document.createElement("p");
+    body.className = "quick-message-item__text";
+    body.textContent = localizedQuickMessageText(message.templateKey);
+    item.append(meta, body);
+    list.append(item);
+  }
+  if (messages.length) list.scrollTop = nearBottom ? list.scrollHeight : previousTop;
+}
+
+function quickMessageErrorText(state) {
+  if (state.sendError) return state.sendError;
+  if (state.loadError) return state.loadError;
+  if (!navigator.onLine) {
+    return state.loaded
+      ? t("You’re offline. Messages may be out of date.", "Estás sin conexión. Los mensajes pueden estar desactualizados.")
+      : t("Connect to the internet to load quick messages.", "Conéctate a internet para cargar los mensajes rápidos.");
+  }
+  return "";
+}
+
+function renderPassengerQuickMessages(bookingId, statusOverride = "") {
+  const section = $("#ride-messages-section");
+  if (!section) return;
+  const booking = historyBookings.get(bookingId);
+  const status = String(
+    statusOverride || cachedTrackingByBooking.get(bookingId)?.tracking?.status || booking?.status || "",
+  ).toLowerCase();
+  const visible = rideMessagesEnabled && isCustomerMode() && activeRideStatuses.has(status) &&
+    selectedTrackingBookingId === bookingId;
+  section.hidden = !visible;
+  if (!visible) return;
+  const state = quickMessageState(bookingId);
+  if (state.unavailable) {
+    section.hidden = true;
+    return;
+  }
+  section.dataset.bookingId = bookingId;
+  const errorText = quickMessageErrorText(state);
+  const loading = !state.loaded && !errorText;
+  const retry = $("#ride-messages-retry");
+  const empty = $("#ride-messages-empty");
+  const list = $("#ride-messages-list");
+  const statusEl = $("#ride-messages-status");
+  hidden("#ride-messages-loading", !loading);
+  hidden("#ride-messages-error", !errorText);
+  if (errorText) text("#ride-messages-error", errorText);
+  if (retry) {
+    retry.hidden = !state.loadError || !navigator.onLine || state.loading;
+    retry.disabled = state.loading || !navigator.onLine;
+  }
+  if (empty) empty.hidden = !(state.loaded && state.messages.length === 0 && !loading && !errorText);
+  if (list) renderQuickMessageItems(list, state.messages, "passenger");
+  if (statusEl) {
+    statusEl.textContent = state.status || "";
+    statusEl.hidden = !statusEl.textContent;
+  }
+  const sending = quickMessageSending.has(bookingId);
+  for (const button of section.querySelectorAll("[data-quick-message]")) {
+    button.disabled = sending || !navigator.onLine;
+  }
+}
+
+function renderDriverQuickMessages(bookingId, statusOverride = "") {
+  const row = document.querySelector(`#driver-list [data-driver-request][data-booking-id="${bookingId}"]`);
+  if (!row) return;
+  const section = row.querySelector("[data-driver-messages]");
+  if (!section) return;
+  const booking = currentDriverBookings.find((item) => item.id === bookingId);
+  const status = String(statusOverride || row.dataset.bookingStatus || booking?.status || "").toLowerCase();
+  const visible = rideMessagesEnabled && signedInRole === "driver" && activeRideStatuses.has(status);
+  section.hidden = !visible;
+  if (!visible) return;
+  const state = quickMessageState(bookingId);
+  if (state.unavailable) {
+    section.hidden = true;
+    return;
+  }
+  const errorText = quickMessageErrorText(state);
+  const loading = !state.loaded && !errorText;
+  const errorEl = section.querySelector("[data-driver-messages-error]");
+  const retryEl = section.querySelector("[data-driver-messages-retry]");
+  const list = section.querySelector("[data-driver-messages-list]");
+  const empty = section.querySelector("[data-driver-messages-empty]");
+  const statusEl = section.querySelector("[data-driver-messages-status]");
+  if (errorEl) {
+    errorEl.textContent = errorText;
+    errorEl.hidden = !errorText;
+  }
+  if (retryEl) {
+    retryEl.hidden = !state.loadError || !navigator.onLine || state.loading;
+    retryEl.disabled = state.loading || !navigator.onLine;
+  }
+  if (empty) empty.hidden = !(state.loaded && state.messages.length === 0 && !loading && !errorText);
+  if (list) renderQuickMessageItems(list, state.messages, "driver");
+  if (statusEl) {
+    statusEl.textContent = loading ? t("Loading messages…", "Cargando mensajes…") : state.status || "";
+    statusEl.hidden = !statusEl.textContent;
+  }
+  const sending = quickMessageSending.has(bookingId);
+  for (const button of section.querySelectorAll("[data-quick-message]")) {
+    button.disabled = sending || !navigator.onLine;
+  }
+}
+
+function renderQuickMessagesForBooking(bookingId) {
+  if (!bookingId) return;
+  renderPassengerQuickMessages(bookingId);
+  renderDriverQuickMessages(bookingId);
+}
+
+async function loadQuickMessages(bookingId, { force = false } = {}) {
+  if (!rideMessagesEnabled || !bookingApi || !bookingId) return;
+  const state = quickMessageState(bookingId);
+  if (state.unavailable || quickMessageRequests.has(bookingId)) return;
+  if (!navigator.onLine) {
+    if (force) renderQuickMessagesForBooking(bookingId);
+    return;
+  }
+  if (!force && state.lastAttemptAt && Date.now() - state.lastAttemptAt < 4_500) return;
+  quickMessageRequests.add(bookingId);
+  state.loading = true;
+  state.lastAttemptAt = Date.now();
+  if (force) {
+    state.loadError = "";
+    state.status = "";
+  }
+  renderQuickMessagesForBooking(bookingId);
+  try {
+    const result = await bookingApi.getQuickMessages({ bookingId });
+    state.messages = mergeQuickMessages(state.messages, result.messages);
+    state.loaded = true;
+    state.loadError = "";
+  } catch (error) {
+    if (error?.code === "booking_access_denied" || error?.code === "booking_not_found") {
+      state.unavailable = true;
+      state.loadError = "";
+      state.loaded = true;
+    } else {
+      state.loadError = error?.code === "ride_messages_not_enabled"
+        ? t("Quick messages are not available right now.", "Los mensajes rápidos no están disponibles en este momento.")
+        : errorMessage(error, t("We couldn’t load messages. Try again.", "No pudimos cargar los mensajes. Inténtalo de nuevo."));
+    }
+  } finally {
+    state.loading = false;
+    quickMessageRequests.delete(bookingId);
+    renderQuickMessagesForBooking(bookingId);
+  }
+}
+
+async function sendQuickMessage(bookingId, templateKey) {
+  if (
+    !rideMessagesEnabled || !bookingApi || !bookingId || !QUICK_MESSAGE_TEMPLATE_SET.has(templateKey) ||
+    quickMessageSending.has(bookingId) || !navigator.onLine
+  ) return;
+  const state = quickMessageState(bookingId);
+  if (state.unavailable) return;
+  quickMessageSending.add(bookingId);
+  state.sendError = "";
+  state.status = t("Sending message…", "Enviando mensaje…");
+  renderQuickMessagesForBooking(bookingId);
+  try {
+    const result = await bookingApi.sendQuickMessage({
+      bookingId,
+      templateKey,
+      clientMessageId: createIdempotencyKey(),
+    });
+    if (!result?.message || typeof result.message.id !== "string") {
+      throw new Error(t("The quick message could not be confirmed.", "No se pudo confirmar el mensaje rápido."));
+    }
+    state.messages = mergeQuickMessages(state.messages, [result.message]);
+    state.loaded = true;
+    state.loadError = "";
+    state.status = t("Message sent.", "Mensaje enviado.");
+  } catch (error) {
+    state.sendError = error?.code === "message_rate_limited"
+      ? t("You’re sending messages too quickly. Wait a minute and try again.", "Estás enviando mensajes demasiado rápido. Espera un minuto e inténtalo de nuevo.")
+      : error?.code === "quick_message_unavailable"
+        ? t("Quick messages are available only while the ride is active.", "Los mensajes rápidos solo están disponibles mientras el viaje está activo.")
+        : error?.code === "ride_messages_not_enabled"
+          ? t("Quick messages are not available right now.", "Los mensajes rápidos no están disponibles en este momento.")
+          : errorMessage(error, t("We couldn’t send your message. Try again.", "No pudimos enviar tu mensaje. Inténtalo de nuevo."));
+    state.status = "";
+  } finally {
+    quickMessageSending.delete(bookingId);
+    renderQuickMessagesForBooking(bookingId);
+  }
+}
+
+function refreshVisibleQuickMessages({ load = true } = {}) {
+  if (!rideMessagesEnabled) return;
+  const canLoad = load && navigator.onLine && !document.hidden && Boolean(bookingApi);
+  if (!passengerView.hidden && isCustomerMode() && selectedTrackingBookingId) {
+    const bookingId = selectedTrackingBookingId;
+    const booking = historyBookings.get(bookingId);
+    const status = String(
+      cachedTrackingByBooking.get(bookingId)?.tracking?.status || booking?.status || "",
+    ).toLowerCase();
+    if (activeRideStatuses.has(status)) {
+      renderPassengerQuickMessages(bookingId, status);
+      if (canLoad && !$("#passenger-history-panel").hidden) void loadQuickMessages(bookingId);
+    } else {
+      const section = $("#ride-messages-section");
+      if (section) section.hidden = true;
+    }
+  }
+  if (!driverView.hidden && signedInRole === "driver") {
+    for (const booking of currentDriverBookings) {
+      const status = String(booking?.status || "").toLowerCase();
+      if (!activeRideStatuses.has(status)) continue;
+      renderDriverQuickMessages(booking.id, status);
+      if (canLoad) void loadQuickMessages(booking.id);
+    }
   }
 }
 
@@ -3285,9 +4145,9 @@ function syncActiveRideSelection(bookings) {
   const selectedRoute = $("#ride-tracking-selected-route");
   if (select) {
     const previousSelection = selectedTrackingBookingId;
-    select.replaceChildren(new Option("Choose an active ride", ""));
+    select.replaceChildren(new Option(t("Choose an active ride", "Elige un viaje activo"), ""));
     for (const booking of activeBookings) {
-      const label = `${booking.pickupLabel || "Pickup"} → ${booking.destinationLabel || "Destination"}`;
+      const label = `${booking.pickupLabel || t("Pickup", "Recogida")} → ${booking.destinationLabel || t("Destination", "Destino")}`;
       select.add(new Option(label, booking.id));
     }
     const stillActive = activeBookings.some((booking) => booking.id === previousSelection);
@@ -3309,17 +4169,19 @@ function syncActiveRideSelection(bookings) {
     hidden("#ride-activity-empty", true);
     hidden("#ride-activity-loading", true);
     hidden("#ride-activity-error", true);
+    const rideMessagesSection = $("#ride-messages-section");
+    if (rideMessagesSection) rideMessagesSection.hidden = true;
     return;
   }
   const booking = activeBookings.find((item) => item.id === selectedTrackingBookingId);
   if (booking && selectedRoute && activeBookings.length === 1) {
-    selectedRoute.textContent = `${booking.pickupLabel || "Pickup"} → ${booking.destinationLabel || "Destination"}`;
+    selectedRoute.textContent = `${booking.pickupLabel || t("Pickup", "Recogida")} → ${booking.destinationLabel || t("Destination", "Destino")}`;
     selectedRoute.hidden = false;
   }
   if (driverTrackingEnabled && booking && !passengerView.hidden && !$("#passenger-history-panel").hidden) {
     void loadSelectedRideTracking();
   } else if (!driverTrackingEnabled) {
-    setTrackingState("disabled", "Live ride tracking is disabled until its launch gates pass.");
+    setTrackingState("disabled", t("Live ride tracking is disabled until its launch gates pass.", "El seguimiento del viaje en vivo está desactivado hasta que se cumplan los requisitos de lanzamiento."));
   }
 }
 
@@ -3361,17 +4223,17 @@ function syncRideAlertsControl() {
   const enabled = areRideAlertsEnabled();
   button.setAttribute("aria-pressed", String(enabled));
   if (Notification.permission === "denied") {
-    button.textContent = "Ride alerts blocked";
+    button.textContent = t("Ride alerts blocked", "Alertas de viaje bloqueadas");
     button.disabled = true;
-    statusEl.textContent = "Allow notifications in your browser settings to get on-the-way and arrival alerts.";
+    statusEl.textContent = t("Allow notifications in your browser settings to get on-the-way and arrival alerts.", "Permite las notificaciones en la configuración del navegador para recibir alertas cuando el conductor vaya en camino y llegue.");
     statusEl.hidden = false;
   } else if (enabled) {
-    button.textContent = "Ride alerts on";
+    button.textContent = t("Ride alerts on", "Alertas de viaje activadas");
     button.disabled = false;
-    statusEl.textContent = "You’ll be notified when your driver is on the way and when they arrive.";
+    statusEl.textContent = t("You’ll be notified when your driver is on the way and when they arrive.", "Recibirás notificaciones cuando tu conductor vaya en camino y cuando llegue.");
     statusEl.hidden = false;
   } else {
-    button.textContent = "Turn on ride alerts";
+    button.textContent = t("Turn on ride alerts", "Activar alertas de viaje");
     button.disabled = false;
     statusEl.hidden = true;
   }
@@ -3402,15 +4264,15 @@ function maybeNotifyRideStatus(bookingId, tracking) {
   rideAlertStatusByBooking.set(bookingId, status);
   if (previous === status || !areRideAlertsEnabled()) return;
 
-  const title = status === "arrived" ? "Your driver has arrived" : "Your driver is on the way";
+  const title = status === "arrived" ? t("Your driver has arrived", "Tu conductor llegó") : t("Your driver is on the way", "Tu conductor va en camino");
   const etaMinutes = Number.isFinite(tracking?.etaSeconds) && tracking.etaSeconds > 0
     ? Math.ceil(tracking.etaSeconds / 60)
     : null;
   const body = status === "arrived"
-    ? "Meet your driver at the pickup point."
+    ? t("Meet your driver at the pickup point.", "Encuentra a tu conductor en el punto de recogida.")
     : etaMinutes
-      ? `About ${etaMinutes} min to pickup.`
-      : "Open Steadlane for the live map.";
+      ? t(`About ${etaMinutes} min to pickup.`, `Aproximadamente ${etaMinutes} min hasta la recogida.`)
+      : t("Open Steadlane for the live map.", "Abre Steadlane para ver el mapa en vivo.");
   const options = {
     body,
     tag: `steadlane-ride-${bookingId}`,
@@ -3531,7 +4393,7 @@ function syncRequiredNotificationsGate() {
     banner.hidden = true;
     button.hidden = false;
     button.disabled = false;
-    button.textContent = "Enable notifications";
+    button.textContent = t("Enable notifications", "Activar notificaciones");
     statusEl.hidden = true;
     statusEl.textContent = "";
     return;
@@ -3539,7 +4401,7 @@ function syncRequiredNotificationsGate() {
   if (isIosNonStandalone()) {
     banner.hidden = false;
     button.hidden = true;
-    statusEl.textContent = "On iPhone, tap Share → Add to Home Screen, then open Steadlane from your Home Screen to enable ride notifications.";
+    statusEl.textContent = t("On iPhone, tap Share → Add to Home Screen, then open Steadlane from your Home Screen to enable ride notifications.", "En iPhone, toca Compartir → Agregar a pantalla de inicio y luego abre Steadlane desde tu pantalla de inicio para activar las notificaciones de viaje.");
     statusEl.hidden = false;
     return;
   }
@@ -3554,12 +4416,12 @@ function syncRequiredNotificationsGate() {
   }
   banner.hidden = false;
   if (Notification.permission === "denied") {
-    button.textContent = "Notifications blocked";
+    button.textContent = t("Notifications blocked", "Notificaciones bloqueadas");
     button.disabled = true;
-    statusEl.textContent = "Allow notifications in your browser settings and reload the page to continue.";
+    statusEl.textContent = t("Allow notifications in your browser settings and reload the page to continue.", "Permite las notificaciones en la configuración del navegador y recarga la página para continuar.");
     statusEl.hidden = false;
   } else {
-    button.textContent = "Enable notifications";
+    button.textContent = t("Enable notifications", "Activar notificaciones");
     button.disabled = false;
     statusEl.hidden = true;
   }
@@ -3609,17 +4471,17 @@ function renderTrackingPickupFee(booking) {
   const rateLabel = formatCurrency(rate, booking.currency || "USD");
   box.hidden = false;
   if (status === "completed") {
-    copy.textContent = `Pickup distance fee: ${feeLabel} (${milesLabel} mi at ${rateLabel}/mi).`;
+    copy.textContent = t(`Pickup distance fee: ${feeLabel} (${milesLabel} mi at ${rateLabel}/mi).`, `Cargo por distancia de recogida: ${feeLabel} (${milesLabel} mi a ${rateLabel}/mi).`);
     button.hidden = true;
   } else if (approved) {
-    copy.textContent = `Pickup distance fee approved: ${feeLabel} (${milesLabel} mi at ${rateLabel}/mi), added if the ride is completed.`;
+    copy.textContent = t(`Pickup distance fee approved: ${feeLabel} (${milesLabel} mi at ${rateLabel}/mi), added if the ride is completed.`, `Cargo por distancia de recogida aprobado: ${feeLabel} (${milesLabel} mi a ${rateLabel}/mi), se agrega si el viaje se completa.`);
     button.hidden = true;
   } else {
-    copy.textContent = `Approve the ${feeLabel} pickup distance fee (${milesLabel} mi at ${rateLabel}/mi) before your ride begins. It is only added if the ride is completed.`;
+    copy.textContent = t(`Approve the ${feeLabel} pickup distance fee (${milesLabel} mi at ${rateLabel}/mi) before your ride begins. It is only added if the ride is completed.`, `Aprueba el cargo de distancia de recogida de ${feeLabel} (${milesLabel} mi a ${rateLabel}/mi) antes de que empiece tu viaje. Solo se agrega si el viaje se completa.`);
     button.hidden = !["assigned", "driver_en_route", "arrived"].includes(status);
     button.disabled = !navigator.onLine;
     button.dataset.bookingId = booking.id;
-    button.textContent = `Approve pickup fee (${feeLabel})`;
+    button.textContent = t(`Approve pickup fee (${feeLabel})`, `Aprobar cargo de recogida (${feeLabel})`);
   }
 }
 
@@ -3637,8 +4499,8 @@ function maybeNotifyPickupFee(booking) {
   const feeLabel = formatCurrency(feeCents / 100, booking.currency || "USD");
   const rateLabel = formatCurrency(rate, booking.currency || "USD");
   sendRideNotification(
-    "Pickup distance fee approval needed",
-    `Approve the ${feeLabel} (${miles.toFixed(2)} mi at ${rateLabel}/mi) pickup distance fee before your ride starts.`,
+    t("Pickup distance fee approval needed", "Se necesita aprobar el cargo por distancia de recogida"),
+    t(`Approve the ${feeLabel} (${miles.toFixed(2)} mi at ${rateLabel}/mi) pickup distance fee before your ride starts.`, `Aprueba el cargo de distancia de recogida de ${feeLabel} (${miles.toFixed(2)} mi a ${rateLabel}/mi) antes de que empiece tu viaje.`),
     `steadlane-pickup-fee-${booking.id}`,
   );
 }
@@ -3656,7 +4518,7 @@ async function approveTrackingPickupFee(button) {
     await loadSelectedRideTracking({ quiet: true });
     await loadHistory({ quiet: true });
   } catch (error) {
-    text("#ride-tracking-pickup-fee-copy", errorMessage(error, "Could not approve the pickup fee. Refresh and try again."));
+    text("#ride-tracking-pickup-fee-copy", errorMessage(error, t("Could not approve the pickup fee. Refresh and try again.", "No se pudo aprobar el cargo de recogida. Actualiza e inténtalo de nuevo.")));
     button.disabled = false;
   }
 }
@@ -3681,10 +4543,11 @@ async function loadSelectedRideTracking({ quiet = false } = {}) {
     const result = await bookingApi.getBookingTracking({ bookingId });
     if (sequence !== trackingRequestSequence || selectedTrackingBookingId !== bookingId) return;
     const tracking = result?.tracking;
-    if (!tracking || tracking.bookingId !== bookingId) throw new Error("The ride status response did not match the selected ride.");
+    if (!tracking || tracking.bookingId !== bookingId) throw new Error(t("The ride status response did not match the selected ride.", "La respuesta del estado del viaje no coincidió con el viaje seleccionado."));
     cachedTrackingByBooking.set(bookingId, { tracking, fetchedAt: Date.now() });
     setTrackingState("");
     renderRideTracking(tracking, booking);
+    void loadPassengerRideSafety(bookingId, { force: !quiet });
     maybeNotifyRideStatus(bookingId, tracking);
   } catch (error) {
     if (sequence !== trackingRequestSequence || selectedTrackingBookingId !== bookingId) return;
@@ -3697,14 +4560,14 @@ async function loadSelectedRideTracking({ quiet = false } = {}) {
       const date = new Date(lastUpdatedValue);
       lastUpdated.dateTime = Number.isFinite(date.getTime()) ? date.toISOString() : "";
       lastUpdated.textContent = Number.isFinite(date.getTime())
-        ? new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" }).format(date)
-        : "a previous update";
+        ? new Intl.DateTimeFormat(appLocale(), { hour: "numeric", minute: "2-digit" }).format(date)
+        : t("a previous update", "una actualización anterior");
     } else {
-      setTrackingState("error", errorMessage(error, "We couldn’t load your ride status. Try again."));
+      setTrackingState("error", errorMessage(error, t("We couldn’t load your ride status. Try again.", "No pudimos cargar el estado de tu viaje. Inténtalo de nuevo.")));
       hidden("#ride-activity-loading", true);
       hidden("#ride-activity-empty", true);
       hidden("#ride-activity-error", false);
-      text("#ride-activity-error", errorMessage(error, "We couldn’t load ride activity. Try again."));
+      text("#ride-activity-error", errorMessage(error, t("We couldn’t load ride activity. Try again.", "No pudimos cargar la actividad del viaje. Inténtalo de nuevo.")));
     }
   } finally {
     if (trackingBookingInFlight === bookingId) {
@@ -3717,22 +4580,22 @@ function syncSupportRideOptions(bookings) {
   const select = $("#support-ride");
   if (!select) return;
   const previous = select.value;
-  select.replaceChildren(new Option("All account messages", ""));
+  select.replaceChildren(new Option(t("All account messages", "Todos los mensajes de la cuenta"), ""));
   for (const booking of bookings) {
     const date = new Date(booking.pickupAt || "");
-    const time = Number.isFinite(date.getTime()) ? formatPickupTime(date) : "Time unavailable";
-    select.add(new Option(`${booking.pickupLabel || "Pickup"} → ${booking.destinationLabel || "Destination"} · ${time}`, booking.id));
+    const time = Number.isFinite(date.getTime()) ? formatPickupTime(date) : t("Time unavailable", "Hora no disponible");
+    select.add(new Option(`${booking.pickupLabel || t("Pickup", "Recogida")} → ${booking.destinationLabel || t("Destination", "Destino")} · ${time}`, booking.id));
   }
   select.value = bookings.some((booking) => booking.id === previous) ? previous : "";
 }
 
 function supportStatusLabel(status) {
   const labels = {
-    new: "Received",
-    in_review: "Under review",
-    resolved: "Resolved",
+    new: t("Received", "Recibido"),
+    in_review: t("Under review", "En revisión"),
+    resolved: t("Resolved", "Resuelto"),
   };
-  return labels[String(status || "").toLowerCase()] || "Status unavailable";
+  return labels[String(status || "").toLowerCase()] || t("Status unavailable", "Estado no disponible");
 }
 
 function renderSupportHistoryTickets(tickets, bookingId) {
@@ -3745,28 +4608,28 @@ function renderSupportHistoryTickets(tickets, bookingId) {
     const row = fragment.querySelector("li");
     row.dataset.bookingId = ticket.bookingId || "";
     const category = String(ticket.category || "other");
-    const label = { safety: "Safety", ride: "Ride", payment: "Payment", account: "Account", other: "Other" }[category] || "Support";
+    const label = { safety: t("Safety", "Seguridad"), ride: t("Ride", "Viaje"), payment: t("Payment", "Pago"), account: t("Account", "Cuenta"), other: t("Other", "Otro") }[category] || t("Support", "Soporte");
     const message = typeof ticket.message === "string" ? ticket.message.trim() : "";
     fragment.querySelector("[data-support-history-subject]").textContent = message
       ? `${label}: ${message.slice(0, 160)}${message.length > 160 ? "…" : ""}`
-      : `${label} support request`;
+      : t(`${label} support request`, `Solicitud de soporte: ${label}`);
     fragment.querySelector("[data-support-history-status]").textContent = supportStatusLabel(ticket.status);
     const time = fragment.querySelector("[data-support-history-time]");
     const date = new Date(ticket.createdAt);
     time.dateTime = Number.isFinite(date.getTime()) ? date.toISOString() : "";
     time.textContent = Number.isFinite(date.getTime())
-      ? new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }).format(date)
-      : "Time unavailable";
+      ? new Intl.DateTimeFormat(appLocale(), { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }).format(date)
+      : t("Time unavailable", "Hora no disponible");
     list.append(fragment);
   }
   const hasTickets = list.childElementCount > 0;
   list.hidden = !hasTickets;
   hidden("#support-history-empty", hasTickets);
-  if (!hasTickets) text("#support-history-empty", "No support messages for this selection.");
+  if (!hasTickets) text("#support-history-empty", t("No support messages for this selection.", "No hay mensajes de soporte para esta selección."));
   hidden("#support-history-selection-prompt", false);
   text("#support-history-selection-prompt", bookingId
-    ? "Support messages for this ride."
-    : "Support messages for your account and all rides.");
+    ? t("Support messages for this ride.", "Mensajes de soporte de este viaje.")
+    : t("Support messages for your account and all rides.", "Mensajes de soporte de tu cuenta y todos los viajes."));
   hidden("#support-history-loading", true);
   hidden("#support-history-error", true);
   return hasTickets;
@@ -3785,7 +4648,8 @@ async function loadSupportHistory({ quiet = false } = {}) {
     hidden("#support-history-list", true);
     hidden("#support-history-retry-button", true);
     hidden("#support-history-selection-prompt", true);
-    hidden("#support-disabled", false);
+    hidden("#support-disabled", true);
+    syncSupportContactFallback();
     return;
   }
   if (!bookingApi || !navigator.onLine) {
@@ -3799,7 +4663,7 @@ async function loadSupportHistory({ quiet = false } = {}) {
       const time = $("#support-history-last-updated");
       const date = new Date(cached.fetchedAt);
       time.dateTime = date.toISOString();
-      time.textContent = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" }).format(date);
+      time.textContent = new Intl.DateTimeFormat(appLocale(), { hour: "numeric", minute: "2-digit" }).format(date);
       hidden("#support-history-error", true);
     } else {
       $("#support-history-list").replaceChildren();
@@ -3808,13 +4672,13 @@ async function loadSupportHistory({ quiet = false } = {}) {
       hidden("#support-history-stale", true);
       hidden("#support-history-error", false);
       text("#support-history-error", !navigator.onLine
-        ? "Connect to the internet to load support activity."
-        : "Support activity is not configured yet.");
+        ? t("Connect to the internet to load support activity.", "Conéctate a internet para cargar la actividad de soporte.")
+        : t("Support activity is not configured yet.", "La actividad de soporte aún no está configurada."));
     }
     hidden("#support-history-selection-prompt", false);
     text("#support-history-selection-prompt", bookingId
-      ? "Support messages for this ride."
-      : "Support messages for your account and all rides.");
+      ? t("Support messages for this ride.", "Mensajes de soporte de este viaje.")
+      : t("Support messages for your account and all rides.", "Mensajes de soporte de tu cuenta y todos los viajes."));
     hidden("#support-history-retry-button", navigator.onLine && !bookingApi);
     return;
   }
@@ -3828,7 +4692,7 @@ async function loadSupportHistory({ quiet = false } = {}) {
     const time = $("#support-history-last-updated");
     const date = new Date(cached.fetchedAt);
     time.dateTime = date.toISOString();
-    time.textContent = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" }).format(date);
+    time.textContent = new Intl.DateTimeFormat(appLocale(), { hour: "numeric", minute: "2-digit" }).format(date);
     hidden("#support-history-stale", !quiet);
   } else if (!quiet) {
     hidden("#support-history-loading", false);
@@ -3840,7 +4704,7 @@ async function loadSupportHistory({ quiet = false } = {}) {
     const result = await bookingApi.listSupportTickets({ bookingId: bookingId || undefined });
     if (sequence !== supportRequestSequence || cacheKey !== (($("#support-ride").value || null) || "account")) return;
     const tickets = Array.isArray(result?.tickets) ? result.tickets : Array.isArray(result) ? result : null;
-    if (!tickets) throw new Error("The service returned an invalid support history.");
+    if (!tickets) throw new Error(t("The service returned an invalid support history.", "El servicio devolvió un historial de soporte no válido."));
     cachedSupportBySelection.set(cacheKey, { tickets, fetchedAt: Date.now() });
     renderSupportHistoryTickets(tickets, bookingId);
     hidden("#support-history-error", true);
@@ -3855,10 +4719,10 @@ async function loadSupportHistory({ quiet = false } = {}) {
       const time = $("#support-history-last-updated");
       const date = new Date(cached.fetchedAt);
       time.dateTime = date.toISOString();
-      time.textContent = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" }).format(date);
+      time.textContent = new Intl.DateTimeFormat(appLocale(), { hour: "numeric", minute: "2-digit" }).format(date);
     } else {
       hidden("#support-history-error", false);
-      text("#support-history-error", errorMessage(error, "We couldn’t load support activity. Try again."));
+      text("#support-history-error", errorMessage(error, t("We couldn’t load support activity. Try again.", "No pudimos cargar la actividad de soporte. Inténtalo de nuevo.")));
     }
     hidden("#support-history-retry-button", false);
   } finally {
@@ -3875,15 +4739,15 @@ async function submitSupportRequest() {
   const category = $("#support-category").value;
   const message = messageInput.value.trim();
   if (!message) {
-    messageInput.setCustomValidity("Enter a support message.");
+    messageInput.setCustomValidity(t("Enter a support message.", "Escribe un mensaje de soporte."));
     form.reportValidity();
     return;
   }
   messageInput.setCustomValidity("");
   if (!form.reportValidity()) return;
-  const routedMessage = category === "safety" ? `Safety concern: ${message}` : message;
+  const routedMessage = category === "safety" ? t(`Safety concern: ${message}`, `Motivo de seguridad: ${message}`) : message;
   if (routedMessage.length > 2000) {
-    setFormError($("#support-submit-error"), "Keep your message to 2,000 characters or fewer, including the safety label.");
+    setFormError($("#support-submit-error"), t("Keep your message to 2,000 characters or fewer, including the safety label.", "Usa un mensaje de 2,000 caracteres o menos, incluida la etiqueta de seguridad."));
     return;
   }
   isSubmittingSupport = true;
@@ -3898,7 +4762,7 @@ async function submitSupportRequest() {
     const result = await submitSupportAssistantMessage({ preventDefault() {} });
     if (!result?.conversationId) {
       const assistantError = $("#support-assistant-submit-error").textContent;
-      throw new Error(assistantError || "The support message was not confirmed.");
+      throw new Error(assistantError || t("The support message was not confirmed.", "No se confirmó el mensaje de soporte."));
     }
     const selectedRide = $("#support-ride").value;
     form.reset();
@@ -3908,7 +4772,7 @@ async function submitSupportRequest() {
     text("#support-submit-status", supportAlertStatusMessage(result.alertDeliveryStatus));
     await loadSupportHistory({ quiet: true });
   } catch (error) {
-    setFormError($("#support-submit-error"), errorMessage(error, "We couldn’t send your support request. Try again."));
+    setFormError($("#support-submit-error"), errorMessage(error, t("We couldn’t send your support request. Try again.", "No pudimos enviar tu solicitud de soporte. Inténtalo de nuevo.")));
   } finally {
     hidden("#support-submit-loading", true);
     isSubmittingSupport = false;
@@ -3920,8 +4784,26 @@ function supportAssistantOpen() {
   return supportTicketsEnabled && supportAssistantEnabled && isCustomerMode();
 }
 
+function syncSupportContactFallback() {
+  const showFallback = isCustomerMode() && !supportTicketsEnabled;
+  hidden("#support-contact-fallback", !showFallback);
+  const intro = $("#support-intro-copy");
+  if (intro) intro.textContent = showFallback ? SUPPORT_CLOSED_INTRO_COPY : SUPPORT_INTRO_COPY;
+  for (const selector of [".support-assistant", "#support-history-section", ".support-form-section"]) {
+    const section = document.querySelector(selector);
+    if (section) section.hidden = showFallback;
+  }
+  if (showFallback) {
+    hidden("#support-assistant-form", true);
+    hidden("#support-assistant-new", true);
+    hidden("#support-history-loading", true);
+    hidden("#support-history-error", true);
+  }
+}
+
 function setSupportAssistantGateState() {
   const open = supportAssistantOpen();
+  syncSupportContactFallback();
   hidden("#support-assistant-disabled", open);
   hidden("#support-assistant-form", !open || supportConversationStatus === "resolved");
   hidden("#support-assistant-new", !open || supportConversationStatus !== "resolved");
@@ -3930,21 +4812,21 @@ function setSupportAssistantGateState() {
   const message = $("#support-assistant-message").value.trim();
   const canRetryAlert = pendingSupportAssistantMessage?.message === message &&
     ["pending", "not_configured", "failed", "unknown"].includes(pendingSupportAssistantDeliveryStatus);
-  $("#support-assistant-send").textContent = canRetryAlert ? "Retry owner alert" : "Send message";
+  $("#support-assistant-send").textContent = canRetryAlert ? t("Retry owner alert", "Reintentar alerta al propietario") : t("Send message", "Enviar mensaje");
   $("#support-assistant-send").disabled = !open || !navigator.onLine || isSubmittingAssistantMessage;
 }
 
 function supportAlertStatusMessage(status) {
   const messages = {
-    accepted: "Your message was saved. Resend accepted the owner alert email for sending; delivery is not confirmed.",
-    already_accepted: "Your message was saved. Resend had already accepted the owner alert email for sending; delivery is not confirmed.",
-    pending: "Your message was saved. Its owner alert is queued for sending; email acceptance is not confirmed yet. Retry the same message to check again.",
-    not_configured: "Your message was saved, but owner alert email is not configured. You can retry the same message later; do not assume the owner has seen it.",
-    failed: "Your message was saved, but email acceptance could not be confirmed. Retry the same message; do not assume the owner has seen it.",
-    unknown: "Your message was saved, but email acceptance could not be confirmed. Retry the same message; do not assume the owner has seen it.",
-    not_required: "Your message was saved. No owner alert was needed for this reply.",
+    accepted: t("Your message was saved. Resend accepted the owner alert email for sending; delivery is not confirmed.", "Tu mensaje se guardó. Resend aceptó el correo de alerta al propietario para enviarlo; la entrega no está confirmada."),
+    already_accepted: t("Your message was saved. Resend had already accepted the owner alert email for sending; delivery is not confirmed.", "Tu mensaje se guardó. Resend ya había aceptado el correo de alerta al propietario para enviarlo; la entrega no está confirmada."),
+    pending: t("Your message was saved. Its owner alert is queued for sending; email acceptance is not confirmed yet. Retry the same message to check again.", "Tu mensaje se guardó. Su alerta al propietario está en cola para enviarse; la aceptación del correo aún no se confirma. Reintenta el mismo mensaje para revisar de nuevo."),
+    not_configured: t("Your message was saved, but owner alert email is not configured. You can retry the same message later; do not assume the owner has seen it.", "Tu mensaje se guardó, pero el correo de alerta al propietario no está configurado. Puedes reintentar el mismo mensaje más tarde; no supongas que el propietario lo vio."),
+    failed: t("Your message was saved, but email acceptance could not be confirmed. Retry the same message; do not assume the owner has seen it.", "Tu mensaje se guardó, pero no se pudo confirmar la aceptación del correo. Reintenta el mismo mensaje; no supongas que el propietario lo vio."),
+    unknown: t("Your message was saved, but email acceptance could not be confirmed. Retry the same message; do not assume the owner has seen it.", "Tu mensaje se guardó, pero no se pudo confirmar la aceptación del correo. Reintenta el mismo mensaje; no supongas que el propietario lo vio."),
+    not_required: t("Your message was saved. No owner alert was needed for this reply.", "Tu mensaje se guardó. No se necesitó alerta al propietario para esta respuesta."),
   };
-  return messages[status] || "Your message was saved, but owner email acceptance could not be confirmed.";
+  return messages[status] || t("Your message was saved, but owner email acceptance could not be confirmed.", "Tu mensaje se guardó, pero no se pudo confirmar la aceptación del correo al propietario.");
 }
 
 function renderSupportAssistantMessages(messages = supportConversationMessages) {
@@ -3958,14 +4840,14 @@ function renderSupportAssistantMessages(messages = supportConversationMessages) 
     const item = document.createElement("li");
     item.className = "support-assistant__message support-assistant__message--" + message.sender;
     const sender = document.createElement("strong");
-    sender.textContent = message.sender === "user" ? "You" : message.sender === "owner" ? "Steadlane owner" : "Steadlane";
+    sender.textContent = message.sender === "user" ? t("You", "Tú") : message.sender === "owner" ? t("Steadlane owner", "Propietario de Steadlane") : "Steadlane";
     const content = document.createElement("p");
     content.textContent = message.message;
     item.append(sender, content);
     if (typeof message.createdAt === "string" && Number.isFinite(Date.parse(message.createdAt))) {
       const time = document.createElement("time");
       time.dateTime = new Date(message.createdAt).toISOString();
-      time.textContent = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })
+      time.textContent = new Intl.DateTimeFormat(appLocale(), { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })
         .format(new Date(message.createdAt));
       item.append(time);
     }
@@ -4022,7 +4904,7 @@ async function loadSupportAssistantConversation({ quiet = false } = {}) {
   if (!bookingApi || !navigator.onLine || isLoadingAssistantConversation) {
     if (!navigator.onLine && !quiet) {
       hidden("#support-assistant-error", false);
-      text("#support-assistant-error", "Connect to the internet to load your support conversation.");
+      text("#support-assistant-error", t("Connect to the internet to load your support conversation.", "Conéctate a internet para cargar tu conversación de soporte."));
       hidden("#support-assistant-retry", false);
     }
     return;
@@ -4035,7 +4917,7 @@ async function loadSupportAssistantConversation({ quiet = false } = {}) {
     if (sequence !== supportConversationRequestSequence || !isCustomerMode()) return;
     const conversation = result?.conversation;
     if (!conversation || conversation.id !== conversationId || !Array.isArray(conversation.messages)) {
-      throw new Error("The support conversation returned incomplete details.");
+      throw new Error(t("The support conversation returned incomplete details.", "La conversación de soporte devolvió datos incompletos."));
     }
     supportConversationStatus = ["open", "escalated", "resolved"].includes(conversation.status)
       ? conversation.status
@@ -4045,13 +4927,13 @@ async function loadSupportAssistantConversation({ quiet = false } = {}) {
     const requiresHumanReview = conversation.escalated === true || supportConversationStatus === "escalated";
     hidden("#support-assistant-escalation", !requiresHumanReview);
     if (requiresHumanReview) {
-      text("#support-assistant-escalation", "This conversation is waiting for human review. Email acceptance is not shown in this history.");
+      text("#support-assistant-escalation", t("This conversation is waiting for human review. Email acceptance is not shown in this history.", "Esta conversación espera revisión humana. La aceptación del correo no se muestra en este historial."));
     }
     setSupportAssistantGateState();
   } catch (error) {
     if (sequence !== supportConversationRequestSequence) return;
     hidden("#support-assistant-error", false);
-    text("#support-assistant-error", errorMessage(error, "We couldn’t load your support conversation. Try again."));
+    text("#support-assistant-error", errorMessage(error, t("We couldn’t load your support conversation. Try again.", "No pudimos cargar tu conversación de soporte. Inténtalo de nuevo.")));
     hidden("#support-assistant-retry", false);
   } finally {
     if (sequence === supportConversationRequestSequence) {
@@ -4072,7 +4954,7 @@ async function submitSupportAssistantMessage(event) {
   ) return;
   if (!message || message.length > 2000 || !form.reportValidity()) {
     if (!message) {
-      input.setCustomValidity("Enter a support message.");
+      input.setCustomValidity(t("Enter a support message.", "Escribe un mensaje de soporte."));
       form.reportValidity();
     }
     return;
@@ -4082,7 +4964,7 @@ async function submitSupportAssistantMessage(event) {
   setSupportAssistantGateState();
   hidden("#support-assistant-submit-error", true);
   hidden("#support-assistant-submit-status", false);
-  text("#support-assistant-submit-status", "Sending your private support message…");
+  text("#support-assistant-submit-status", t("Sending your private support message…", "Enviando tu mensaje privado de soporte…"));
   const submit = $("#support-assistant-send");
   submit.disabled = true;
   if (!pendingSupportAssistantMessage || pendingSupportAssistantMessage.message !== message) {
@@ -4098,7 +4980,7 @@ async function submitSupportAssistantMessage(event) {
       messageId,
     });
     if (!isUuidValue(result?.conversationId)) {
-      throw new Error("The support message was not confirmed. Try again.");
+      throw new Error(t("The support message was not confirmed. Try again.", "No se confirmó el mensaje de soporte. Inténtalo de nuevo."));
     }
     saveSupportConversationId(result.conversationId);
     const now = new Date().toISOString();
@@ -4121,11 +5003,11 @@ async function submitSupportAssistantMessage(event) {
     if (result.escalated === true) supportConversationStatus = "escalated";
     if (result.emergency === true) {
       hidden("#support-assistant-escalation", false);
-      text("#support-assistant-escalation", "This may involve immediate danger. Call 911 now. Support messages are not an emergency service.");
+      text("#support-assistant-escalation", t("This may involve immediate danger. Call 911 now. Support messages are not an emergency service.", "Esto puede implicar peligro inmediato. Llama al 911 ahora. Los mensajes de soporte no son un servicio de emergencias."));
     } else {
       hidden("#support-assistant-escalation", result.escalated !== true);
       if (result.escalated === true) {
-        text("#support-assistant-escalation", "This conversation is waiting for human review. Check the message status below for owner email acceptance.");
+        text("#support-assistant-escalation", t("This conversation is waiting for human review. Check the message status below for owner email acceptance.", "Esta conversación espera revisión humana. Revisa el estado del mensaje abajo para ver si se aceptó el correo al propietario."));
       }
     }
     renderSupportAssistantMessages();
@@ -4143,7 +5025,7 @@ async function submitSupportAssistantMessage(event) {
     return result;
   } catch (error) {
     hidden("#support-assistant-submit-error", false);
-    text("#support-assistant-submit-error", errorMessage(error, "We couldn’t send your message. Try again."));
+    text("#support-assistant-submit-error", errorMessage(error, t("We couldn’t send your message. Try again.", "No pudimos enviar tu mensaje. Inténtalo de nuevo.")));
     hidden("#support-assistant-submit-status", true);
     return null;
   } finally {
@@ -4164,7 +5046,7 @@ function inputFocus(selector) {
 }
 
 function supportMessageLabel(status) {
-  return status === "resolved" ? "Resolved" : status === "escalated" ? "Escalated" : "Open";
+  return status === "resolved" ? t("Resolved", "Resuelto") : status === "escalated" ? t("Escalated", "Escalado") : t("Open", "Abierto");
 }
 
 function renderOwnerSupportMessages(messages) {
@@ -4178,7 +5060,7 @@ function renderOwnerSupportMessages(messages) {
     const item = document.createElement("li");
     item.className = "support-assistant__message support-assistant__message--" + message.sender;
     const sender = document.createElement("strong");
-    sender.textContent = message.sender === "user" ? "Rider" : message.sender === "owner" ? "Steadlane owner" : "Steadlane";
+    sender.textContent = message.sender === "user" ? t("Rider", "Pasajero") : message.sender === "owner" ? t("Steadlane owner", "Propietario de Steadlane") : "Steadlane";
     const content = document.createElement("p");
     content.textContent = message.message;
     item.append(sender, content);
@@ -4186,7 +5068,7 @@ function renderOwnerSupportMessages(messages) {
     if (Number.isFinite(date.getTime())) {
       const time = document.createElement("time");
       time.dateTime = date.toISOString();
-      time.textContent = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }).format(date);
+      time.textContent = new Intl.DateTimeFormat(appLocale(), { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }).format(date);
       item.append(time);
     }
     list.append(item);
@@ -4209,15 +5091,15 @@ function renderOwnerSupportQueue(conversations, { append = false } = {}) {
     const fragment = template.content.cloneNode(true);
     const row = fragment.querySelector("li");
     row.dataset.conversationId = conversation.id;
-    fragment.querySelector("[data-owner-support-name]").textContent = conversation.user?.fullName || "Rider";
-    fragment.querySelector("[data-owner-support-email]").textContent = conversation.user?.email || "Email unavailable";
+    fragment.querySelector("[data-owner-support-name]").textContent = conversation.user?.fullName || t("Rider", "Pasajero");
+    fragment.querySelector("[data-owner-support-email]").textContent = conversation.user?.email || t("Email unavailable", "Correo no disponible");
     fragment.querySelector("[data-owner-support-state]").textContent =
-      conversation.status === "escalated" ? "Escalated for owner review" : "Open";
+      conversation.status === "escalated" ? t("Escalated for owner review", "Escalado para revisión del propietario") : t("Open", "Abierto");
     const updated = new Date(conversation.lastActivityAt || conversation.updatedAt || conversation.createdAt);
     const time = fragment.querySelector("[data-owner-support-updated]");
-    time.textContent = "Last message " + (Number.isFinite(updated.getTime())
-      ? new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }).format(updated)
-      : "time unavailable");
+    time.textContent = t("Last message ", "Último mensaje ") + (Number.isFinite(updated.getTime())
+      ? new Intl.DateTimeFormat(appLocale(), { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }).format(updated)
+      : t("time unavailable", "hora no disponible"));
     const openButton = fragment.querySelector("[data-owner-support-open]");
     openButton.dataset.conversationId = conversation.id;
     list.append(fragment);
@@ -4236,8 +5118,8 @@ async function loadOwnerSupportQueue({ append = false } = {}) {
     hidden("#owner-support-empty", true);
     hidden("#owner-support-error", false);
     text("#owner-support-error", !navigator.onLine
-      ? "Connect to the internet to load support conversations."
-      : "The support service is unavailable. Try again later.");
+      ? t("Connect to the internet to load support conversations.", "Conéctate a internet para cargar las conversaciones de soporte.")
+      : t("The support service is unavailable. Try again later.", "El servicio de soporte no está disponible. Inténtalo más tarde."));
     return;
   }
   const sequence = ++ownerSupportRequestSequence;
@@ -4254,7 +5136,7 @@ async function loadOwnerSupportQueue({ append = false } = {}) {
     });
     if (sequence !== ownerSupportRequestSequence || !pricingAdmin) return;
     const conversations = Array.isArray(result?.conversations) ? result.conversations : null;
-    if (!conversations) throw new Error("The support queue returned an invalid response.");
+    if (!conversations) throw new Error(t("The support queue returned an invalid response.", "La cola de soporte devolvió una respuesta no válida."));
     ownerSupportNextCursor = result.nextCursor || null;
     const unresolved = conversations.filter((conversation) => conversation.status !== "resolved");
     ownerSupportConversations = append ? [...ownerSupportConversations, ...unresolved] : unresolved;
@@ -4264,7 +5146,7 @@ async function loadOwnerSupportQueue({ append = false } = {}) {
   } catch (error) {
     if (sequence !== ownerSupportRequestSequence) return;
     hidden("#owner-support-error", false);
-    text("#owner-support-error", errorMessage(error, "We couldn’t load the support queue. Try again."));
+    text("#owner-support-error", errorMessage(error, t("We couldn’t load the support queue. Try again.", "No pudimos cargar la cola de soporte. Inténtalo de nuevo.")));
     hidden("#owner-support-load-more", append ? !ownerSupportNextCursor : true);
   } finally {
     if (sequence === ownerSupportRequestSequence) {
@@ -4282,8 +5164,8 @@ async function loadOwnerSupportConversation(conversationId) {
     hidden("#owner-support-dialog-loading", true);
     hidden("#owner-support-dialog-error", false);
     text("#owner-support-dialog-error", !navigator.onLine
-      ? "Connect to the internet to load this support conversation."
-      : "The support service is unavailable. Try again later.");
+      ? t("Connect to the internet to load this support conversation.", "Conéctate a internet para cargar esta conversación de soporte.")
+      : t("The support service is unavailable. Try again later.", "El servicio de soporte no está disponible. Inténtalo más tarde."));
     hidden("#owner-support-dialog-retry", false);
     if (!$("#owner-support-dialog").open) $("#owner-support-dialog").showModal();
     return;
@@ -4302,10 +5184,10 @@ async function loadOwnerSupportConversation(conversationId) {
     if (sequence !== ownerSupportConversationSequence || activeOwnerSupportConversationId !== conversationId || !pricingAdmin) return;
     const conversation = result?.conversation;
     if (!conversation || conversation.id !== conversationId || !Array.isArray(conversation.messages)) {
-      throw new Error("The support conversation returned incomplete details.");
+      throw new Error(t("The support conversation returned incomplete details.", "La conversación de soporte devolvió datos incompletos."));
     }
     const user = conversation.user || {};
-    text("#owner-support-dialog-user", [user.fullName, user.email].filter(Boolean).join(" · ") || "Rider details unavailable");
+    text("#owner-support-dialog-user", [user.fullName, user.email].filter(Boolean).join(" · ") || t("Rider details unavailable", "Datos del pasajero no disponibles"));
     renderOwnerSupportMessages(conversation.messages);
     hidden("#owner-support-dialog-error", true);
     hidden("#owner-support-dialog-retry", true);
@@ -4314,12 +5196,12 @@ async function loadOwnerSupportConversation(conversationId) {
     $("#owner-support-resolve").hidden = resolved;
     if (resolved) {
       hidden("#owner-support-dialog-status", false);
-      text("#owner-support-dialog-status", "This conversation is resolved.");
+      text("#owner-support-dialog-status", t("This conversation is resolved.", "Esta conversación está resuelta."));
     }
   } catch (error) {
     if (sequence !== ownerSupportConversationSequence || activeOwnerSupportConversationId !== conversationId) return;
     hidden("#owner-support-dialog-error", false);
-    text("#owner-support-dialog-error", errorMessage(error, "We couldn’t load this support conversation."));
+    text("#owner-support-dialog-error", errorMessage(error, t("We couldn’t load this support conversation.", "No pudimos cargar esta conversación de soporte.")));
     hidden("#owner-support-dialog-retry", false);
   } finally {
     if (sequence === ownerSupportConversationSequence) {
@@ -4340,18 +5222,18 @@ async function replyToOwnerSupportConversation(event) {
   $("#owner-support-send-reply").disabled = true;
   hidden("#owner-support-reply-error", true);
   hidden("#owner-support-reply-status", false);
-  text("#owner-support-reply-status", "Sending reply…");
+  text("#owner-support-reply-status", t("Sending reply…", "Enviando respuesta…"));
   try {
     await bookingApi.replyAdminSupportConversation({ conversationId, message });
     form.reset();
     await loadOwnerSupportConversation(conversationId);
     hidden("#owner-support-reply-status", false);
-    text("#owner-support-reply-status", "Reply sent.");
+    text("#owner-support-reply-status", t("Reply sent.", "Respuesta enviada."));
     ownerSupportNextCursor = null;
     await loadOwnerSupportQueue();
   } catch (error) {
     hidden("#owner-support-reply-error", false);
-    text("#owner-support-reply-error", errorMessage(error, "We couldn’t send the reply. Try again."));
+    text("#owner-support-reply-error", errorMessage(error, t("We couldn’t send the reply. Try again.", "No pudimos enviar la respuesta. Inténtalo de nuevo.")));
   } finally {
     isSubmittingOwnerSupportReply = false;
     $("#owner-support-send-reply").disabled = !navigator.onLine;
@@ -4366,7 +5248,7 @@ async function resolveOwnerSupportConversation() {
   try {
     await bookingApi.setAdminSupportConversationStatus({ conversationId, status: "resolved" });
     hidden("#owner-support-dialog-status", false);
-    text("#owner-support-dialog-status", "Conversation resolved.");
+    text("#owner-support-dialog-status", t("Conversation resolved.", "Conversación resuelta."));
     $("#owner-support-reply-form").hidden = true;
     $("#owner-support-resolve").hidden = true;
     ownerSupportConversations = ownerSupportConversations.filter((item) => item.id !== conversationId);
@@ -4374,7 +5256,7 @@ async function resolveOwnerSupportConversation() {
     await loadOwnerSupportQueue();
   } catch (error) {
     hidden("#owner-support-dialog-error", false);
-    text("#owner-support-dialog-error", errorMessage(error, "We couldn’t resolve the conversation."));
+    text("#owner-support-dialog-error", errorMessage(error, t("We couldn’t resolve the conversation.", "No pudimos resolver la conversación.")));
   } finally {
     $("#owner-support-resolve").disabled = !navigator.onLine;
   }
@@ -4396,12 +5278,12 @@ function renderDriverFeedback(items, { append = false } = {}) {
     const fragment = template.content.cloneNode(true);
     const row = fragment.querySelector("li");
     row.dataset.bookingId = item.bookingId;
-    fragment.querySelector("[data-driver-feedback-rating]").textContent = item.stars + " out of 5 stars";
-    fragment.querySelector("[data-driver-feedback-comment]").textContent = item.comment || "No written comment.";
+    fragment.querySelector("[data-driver-feedback-rating]").textContent = item.stars + t(" out of 5 stars", " de 5 estrellas");
+    fragment.querySelector("[data-driver-feedback-comment]").textContent = item.comment || t("No written comment.", "Sin comentario escrito.");
     const time = fragment.querySelector("[data-driver-feedback-time]");
     const date = new Date(item.createdAt);
     time.dateTime = date.toISOString();
-    time.textContent = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", year: "numeric" }).format(date);
+    time.textContent = new Intl.DateTimeFormat(appLocale(), { month: "short", day: "numeric", year: "numeric" }).format(date);
     list.append(fragment);
     existing.add(item.bookingId);
   }
@@ -4410,8 +5292,8 @@ function renderDriverFeedback(items, { append = false } = {}) {
   hidden("#driver-feedback-empty", hasItems);
   hidden("#driver-feedback-load-more", !driverFeedbackCursor);
   text("#driver-feedback-summary", hasItems
-    ? "Passenger comments are private to you. Ratings also contribute to the public driver average."
-    : "Passenger comments are private to you. Ratings also contribute to the public driver average.");
+    ? t("Passenger comments are private to you. Ratings also contribute to the public driver average.", "Los comentarios de pasajeros son privados para ti. Las calificaciones también suman al promedio público del conductor.")
+    : t("Passenger comments are private to you. Ratings also contribute to the public driver average.", "Los comentarios de pasajeros son privados para ti. Las calificaciones también suman al promedio público del conductor."));
 }
 
 async function loadDriverFeedback({ append = false } = {}) {
@@ -4443,7 +5325,7 @@ async function loadDriverFeedback({ append = false } = {}) {
   try {
     const result = await bookingApi.getDriverFeedback({ cursor: append ? driverFeedbackCursor : null });
     if (sequence !== driverFeedbackRequestSequence || signedInRole !== "driver" || driverView.hidden) return;
-    if (!Array.isArray(result?.feedback)) throw new Error("The feedback service returned an invalid list.");
+    if (!Array.isArray(result?.feedback)) throw new Error(t("The feedback service returned an invalid list.", "El servicio de comentarios devolvió una lista no válida."));
     if (!append) driverFeedbackItems.length = 0;
     const known = new Set(driverFeedbackItems.map((entry) => entry.bookingId));
     for (const item of result.feedback) {
@@ -4458,7 +5340,7 @@ async function loadDriverFeedback({ append = false } = {}) {
   } catch (error) {
     if (sequence !== driverFeedbackRequestSequence) return;
     hidden("#driver-feedback-error", false);
-    text("#driver-feedback-error", errorMessage(error, "We couldn’t load passenger feedback. Try again."));
+    text("#driver-feedback-error", errorMessage(error, t("We couldn’t load passenger feedback. Try again.", "No pudimos cargar los comentarios de pasajeros. Inténtalo de nuevo.")));
   } finally {
     if (sequence === driverFeedbackRequestSequence) {
       isLoadingDriverFeedback = false;
@@ -4482,22 +5364,22 @@ function clearDriverFeedbackState() {
 
 function driverEarningsPaymentLabel(status) {
   const labels = {
-    method_required: "Payment method needed",
-    paid: "Stripe payment confirmed",
-    received: "Legacy off-app payment recorded",
-    due_on_arrival: "Legacy payment state needs review",
-    authorization_pending: "Card authorization pending",
-    authorized: "Card hold; not charged",
-    capture_pending: "Card charge processing",
-    capture_failed: "Card charge failed",
-    authorization_failed: "Card authorization failed",
-    authorization_expired: "Card authorization expired",
-    reconciliation_required: "Payment needs review",
-    cancelled: "Payment cancelled",
-    partially_refunded: "Partially refunded",
-    refunded: "Refunded",
+    method_required: t("Payment method needed", "Se necesita un método de pago"),
+    paid: t("Stripe payment confirmed", "Pago de Stripe confirmado"),
+    received: t("Legacy off-app payment recorded", "Pago anterior fuera de la app registrado"),
+    due_on_arrival: t("Legacy payment state needs review", "El estado del pago anterior necesita revisión"),
+    authorization_pending: t("Card authorization pending", "Autorización de tarjeta pendiente"),
+    authorized: t("Card hold; not charged", "Retención de tarjeta; sin cobro"),
+    capture_pending: t("Card charge processing", "Cobro a la tarjeta en proceso"),
+    capture_failed: t("Card charge failed", "Falló el cobro a la tarjeta"),
+    authorization_failed: t("Card authorization failed", "Falló la autorización de tarjeta"),
+    authorization_expired: t("Card authorization expired", "Autorización de tarjeta vencida"),
+    reconciliation_required: t("Payment needs review", "El pago necesita revisión"),
+    cancelled: t("Payment cancelled", "Pago cancelado"),
+    partially_refunded: t("Partially refunded", "Reembolsado parcialmente"),
+    refunded: t("Refunded", "Reembolsado"),
   };
-  return labels[String(status || "").toLowerCase()] || "Payment status unavailable";
+  return labels[String(status || "").toLowerCase()] || t("Payment status unavailable", "Estado del pago no disponible");
 }
 
 function renderDriverEarnings(result, fetchedAt = Date.now()) {
@@ -4508,13 +5390,28 @@ function renderDriverEarnings(result, fetchedAt = Date.now()) {
     summary.provisional !== true ||
     !Number.isSafeInteger(summary.grossCompletedFareCents) || summary.grossCompletedFareCents < 0 ||
     !Number.isSafeInteger(summary.completedRideCount) || summary.completedRideCount < 0
-  ) throw new Error("The earnings response is incomplete.");
+  ) throw new Error(t("The earnings response is incomplete.", "La respuesta de ganancias está incompleta."));
   const currency = /^[A-Z]{3}$/.test(summary.currency) ? summary.currency : "USD";
-  text("#driver-earnings-description", summary.description || "Amounts are provisional gross fares, not take-home pay or a payout.");
+  text("#driver-earnings-description", summary.description || t("Amounts are provisional gross fares, not take-home pay or a payout.", "Los importes son tarifas brutas provisionales, no ingresos netos ni un pago."));
   text("#driver-earnings-gross", formatCurrency(summary.grossCompletedFareCents / 100, currency));
-  text("#driver-earnings-period", "All completed rides");
+  text("#driver-earnings-period", t("All completed rides", "Todos los viajes completados"));
   text("#driver-earnings-completed-ride-count", String(summary.completedRideCount));
+  const tips = result.transferredTips;
+  if (tips?.summary) {
+    hidden("#driver-earnings-tips-row", false);
+    text("#driver-earnings-tips", formatCurrency(tips.summary.transferredTipCents / 100, tips.summary.currency));
+    hidden("#driver-earnings-tips-note", false);
+    text("#driver-earnings-tips-note", t(`${tips.summary.tipCount} confirmed Stripe tip ${tips.summary.tipCount === 1 ? t("transfer", "transferencia") : t("transfers", "transferencias")} sent to your connected payout account. Bank payout timing is separate.`, `${tips.summary.tipCount} propina confirmada de Stripe por ${tips.summary.tipCount === 1 ? t("transfer", "transferencia") : t("transfers", "transferencias")} enviada a tu cuenta de depósito conectada. El tiempo de depósito bancario es aparte.`));
+  } else {
+    hidden("#driver-earnings-tips-row", true);
+    hidden("#driver-earnings-tips-note", true);
+  }
   hidden("#driver-earnings-summary", false);
+  const downloadButton = $("#driver-earnings-download");
+  if (downloadButton) {
+    downloadButton.hidden = false;
+    downloadButton.disabled = !navigator.onLine || !driverEarningsHasStatementData(result);
+  }
   const list = $("#driver-earnings-activity-list");
   const template = $("#driver-earnings-activity-item-template");
   list.replaceChildren();
@@ -4525,11 +5422,11 @@ function renderDriverEarnings(result, fetchedAt = Date.now()) {
     ) continue;
     const fragment = template.content.cloneNode(true);
     fragment.querySelector("li").dataset.bookingId = row.bookingId;
-    fragment.querySelector("[data-driver-earnings-route]").textContent = `${row.pickupLabel || "Pickup"} → ${row.destinationLabel || "Destination"}`;
+    fragment.querySelector("[data-driver-earnings-route]").textContent = `${row.pickupLabel || t("Pickup", "Recogida")} → ${row.destinationLabel || t("Destination", "Destino")}`;
     const time = fragment.querySelector("[data-driver-earnings-time]");
     const date = new Date(row.completedAt);
     time.dateTime = Number.isFinite(date.getTime()) ? date.toISOString() : "";
-    time.textContent = Number.isFinite(date.getTime()) ? formatPickupTime(date) : "Completion time unavailable";
+    time.textContent = Number.isFinite(date.getTime()) ? formatPickupTime(date) : t("Completion time unavailable", "Hora de finalización no disponible");
     const rowCurrency = /^[A-Z]{3}$/.test(row.currency) ? row.currency : currency;
     fragment.querySelector("[data-driver-earnings-gross]").textContent = formatCurrency(row.grossFareCents / 100, rowCurrency);
     fragment.querySelector("[data-driver-earnings-payment-status]").textContent = driverEarningsPaymentLabel(row.paymentStatus);
@@ -4545,15 +5442,15 @@ function renderDriverEarnings(result, fetchedAt = Date.now()) {
   hidden("#driver-earnings-activity-error", true);
   if (!hasRows) {
     text("#driver-earnings-activity-empty", summary.completedRideCount > 0
-      ? "Completed fare total is available, but ride details were not returned."
-      : "No completed rides in this period.");
+      ? t("Completed fare total is available, but ride details were not returned.", "El total de tarifas completadas está disponible, pero no se devolvieron los detalles de los viajes.")
+      : t("No completed rides in this period.", "No hay viajes completados en este período."));
   }
   const updated = $("#driver-earnings-last-updated");
   const date = new Date(fetchedAt);
   updated.dateTime = Number.isFinite(date.getTime()) ? date.toISOString() : "";
   updated.textContent = Number.isFinite(date.getTime())
-    ? new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" }).format(date)
-    : "Time unavailable";
+    ? new Intl.DateTimeFormat(appLocale(), { hour: "numeric", minute: "2-digit" }).format(date)
+    : t("Time unavailable", "Hora no disponible");
 }
 
 async function loadDriverEarnings({ quiet = false } = {}) {
@@ -4567,11 +5464,16 @@ async function loadDriverEarnings({ quiet = false } = {}) {
     hidden("#driver-earnings-disabled", false);
     hidden("#driver-earnings-summary", true);
     hidden("#driver-earnings-activity-list", true);
+    hidden("#driver-earnings-download", true);
+    hidden("#driver-earnings-tips-row", true);
+    hidden("#driver-earnings-tips-note", true);
     return;
   }
   if (!bookingApi || isLoadingDriverEarnings || !navigator.onLine) return;
   const hasCached = Boolean(cachedDriverEarnings);
   isLoadingDriverEarnings = true;
+  const downloadButton = $("#driver-earnings-download");
+  if (downloadButton) downloadButton.disabled = true;
   hidden("#driver-earnings-disabled", true);
   hidden("#driver-earnings-stale", true);
   hidden("#driver-earnings-activity-stale", true);
@@ -4592,7 +5494,7 @@ async function loadDriverEarnings({ quiet = false } = {}) {
       const date = new Date(cachedDriverEarnings.fetchedAt);
       const staleTime = $("#driver-earnings-last-updated");
       staleTime.dateTime = date.toISOString();
-      staleTime.textContent = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" }).format(date);
+      staleTime.textContent = new Intl.DateTimeFormat(appLocale(), { hour: "numeric", minute: "2-digit" }).format(date);
       const activityTime = $("#driver-earnings-activity-last-updated");
       activityTime.dateTime = date.toISOString();
       activityTime.textContent = staleTime.textContent;
@@ -4601,11 +5503,243 @@ async function loadDriverEarnings({ quiet = false } = {}) {
     } else {
       hidden("#driver-earnings-loading", true);
       hidden("#driver-earnings-error", false);
-      text("#driver-earnings-error", errorMessage(error, "We couldn’t load gross earnings. Try again."));
+      text("#driver-earnings-error", errorMessage(error, t("We couldn’t load gross earnings. Try again.", "No pudimos cargar las ganancias brutas. Inténtalo de nuevo.")));
     }
   } finally {
     hidden("#driver-earnings-loading", true);
     isLoadingDriverEarnings = false;
+  }
+}
+
+function downloadTextFile(filename, content, mimeType) {
+  if (typeof URL.createObjectURL !== "function") throw new Error(t("This browser cannot download files.", "Este navegador no puede descargar archivos."));
+  const url = URL.createObjectURL(new Blob([content], { type: mimeType }));
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = filename;
+  link.rel = "noopener";
+  document.body.append(link);
+  link.click();
+  link.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function csvCell(value) {
+  let text = value === null || value === undefined ? "" : String(value);
+  if (/^[=+\-@\t\r]/.test(text)) text = `'${text}`;
+  return `"${text.replace(/"/g, '""')}"`;
+}
+
+function csvRow(values) {
+  return values.map((value) => (value && typeof value === "object" && "raw" in value ? value.raw : csvCell(value))).join(",");
+}
+
+function driverEarningsHasStatementData(result) {
+  return Boolean(result?.summary && (
+    (result.activity?.length || 0) > 0 ||
+    result.summary.completedRideCount > 0 ||
+    (result.transferredTips?.summary?.tipCount || 0) > 0
+  ));
+}
+
+function downloadDriverEarningsCsv() {
+  const result = cachedDriverEarnings?.result;
+  const summary = result?.summary;
+  const rows = result?.activity;
+  if (!summary || !Array.isArray(rows)) return;
+  const raw = (value) => ({ raw: value });
+  const lines = [
+    csvRow([t("Record", "Registro"), t("Booking ID", "ID de reserva"), t("Completed at", "Completado el"), t("Pickup", "Recogida"), t("Destination", "Destino"), t("Gross fare (USD)", "Tarifa bruta (USD)"), t("Payment status", "Estado del pago")]),
+    csvRow([
+      t("Summary", "Resumen"), "", "", t(`Completed rides: ${summary.completedRideCount}`, `Viajes completados: ${summary.completedRideCount}`), "",
+      raw((summary.grossCompletedFareCents / 100).toFixed(2)), summary.description || t("Provisional gross fares.", "Tarifas brutas provisionales."),
+    ]),
+  ];
+  for (const row of rows) {
+    if (!row || typeof row.bookingId !== "string" || !Number.isSafeInteger(row.grossFareCents)) continue;
+    lines.push(csvRow([
+      t("Completed ride", "Viaje completado"),
+      row.bookingId,
+      row.completedAt || "",
+      row.pickupLabel || "",
+      row.destinationLabel || "",
+      raw((row.grossFareCents / 100).toFixed(2)),
+      driverEarningsPaymentLabel(row.paymentStatus),
+    ]));
+  }
+  const tips = result.transferredTips;
+  if (tips?.summary) {
+    lines.push(csvRow([
+      t("Tip summary", "Resumen de propinas"), "", "", t(`Confirmed tip transfers: ${tips.summary.tipCount}`, `Transferencias de propinas confirmadas: ${tips.summary.tipCount}`), "",
+      raw((tips.summary.transferredTipCents / 100).toFixed(2)), t("Confirmed Stripe transfers to your connected payout account.", "Transferencias confirmadas de Stripe a tu cuenta de depósito conectada."),
+    ]));
+    for (const tip of tips.activity || []) {
+      if (!tip || typeof tip.bookingId !== "string" || !Number.isSafeInteger(tip.amountCents)) continue;
+      lines.push(csvRow([
+        t("Tip transfer", "Transferencia de propina"), tip.bookingId, tip.transferredAt || "", "", "",
+        raw((tip.amountCents / 100).toFixed(2)), t("Transferred", "Transferido"),
+      ]));
+    }
+  }
+  downloadTextFile(
+    `steadlane-driver-statement-${toEasternDateInput(new Date())}.csv`,
+    `\uFEFF${lines.join("\r\n")}\r\n`,
+    "text/csv;charset=utf-8",
+  );
+}
+
+function formatOwnerOperationsTime(value) {
+  const date = new Date(value || "");
+  if (!Number.isFinite(date.getTime())) return t("Time unavailable", "Hora no disponible");
+  return new Intl.DateTimeFormat(appLocale(), { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }).format(date);
+}
+
+function formatOwnerOperationsAmount(row) {
+  if (!Number.isSafeInteger(row?.amountCents)) return t("Amount unavailable", "Monto no disponible");
+  return formatCurrency(row.amountCents / 100, row.currency || "USD");
+}
+
+function renderOwnerOperationsList(listSelector, emptySelector, rows, describe) {
+  const list = $(listSelector);
+  const empty = $(emptySelector);
+  if (!list) return;
+  list.replaceChildren();
+  for (const row of rows) {
+    const item = document.createElement("li");
+    item.className = "owner-operations__item";
+    const line = document.createElement("p");
+    line.textContent = describe(row);
+    item.append(line);
+    list.append(item);
+  }
+  list.hidden = rows.length === 0;
+  if (empty) empty.hidden = rows.length > 0;
+}
+
+function updateOwnerOperationsControls() {
+  const busy = isLoadingOwnerOperations || isRetryingOwnerOperation;
+  const refresh = $("#owner-operations-refresh");
+  if (refresh) refresh.disabled = !pricingAdmin || !navigator.onLine || busy;
+  for (const button of $$("[data-owner-ops-retry]")) {
+    button.disabled = !pricingAdmin || !navigator.onLine || busy;
+  }
+}
+
+function renderOwnerOperations(operations) {
+  const counts = operations.counts;
+  text("#owner-ops-count-active-rides", String(counts.activeRides));
+  text("#owner-ops-count-pending-requests", String(counts.pendingRequests));
+  text("#owner-ops-count-payment-review", String(counts.paymentReview));
+  text("#owner-ops-count-failed-extra-time", String(counts.failedExtraTime));
+  text("#owner-ops-count-tip-reconciliations", String(counts.tipReconciliations));
+  const generated = $("#owner-operations-generated");
+  if (generated) {
+    const date = new Date(operations.generatedAt);
+    generated.dateTime = Number.isFinite(date.getTime()) ? date.toISOString() : "";
+    generated.textContent = formatOwnerOperationsTime(operations.generatedAt);
+  }
+  renderOwnerOperationsList("#owner-ops-active-list", "#owner-ops-active-empty", operations.activeRides, (row) =>
+    t(`${row.pickupLabel || "Pickup"} → ${row.destinationLabel || "Destination"} · ${row.status || "status unavailable"} · ${formatOwnerOperationsTime(row.pickupAt)} · Payment: ${row.paymentStatus || t("unavailable", "no disponible")}${row.paymentMethod ? ` (${row.paymentMethod})` : ""}`, `${row.pickupLabel || t("Pickup", "Recogida")} → ${row.destinationLabel || t("Destination", "Destino")} · ${row.status || t("status unavailable", "estado no disponible")} · ${formatOwnerOperationsTime(row.pickupAt)} · Pago: ${row.paymentStatus || t("unavailable", "no disponible")}${row.paymentMethod ? ` (${row.paymentMethod})` : ""}`));
+  renderOwnerOperationsList("#owner-ops-pending-list", "#owner-ops-pending-empty", operations.pendingRequests, (row) =>
+    t(`${row.pickupLabel || "Pickup"} → ${row.destinationLabel || "Destination"} · ${formatOwnerOperationsTime(row.pickupAt)} · Payment: ${row.paymentStatus || t("unavailable", "no disponible")} · Dispatch: ${row.dispatchStatus || t("unavailable", "no disponible")}`, `${row.pickupLabel || t("Pickup", "Recogida")} → ${row.destinationLabel || t("Destination", "Destino")} · ${formatOwnerOperationsTime(row.pickupAt)} · Pago: ${row.paymentStatus || t("unavailable", "no disponible")} · Despacho: ${row.dispatchStatus || t("unavailable", "no disponible")}`));
+  renderOwnerOperationsList("#owner-ops-payment-review-list", "#owner-ops-payment-review-empty", operations.paymentReview, (row) =>
+    t(`${row.label || row.kind || "Payment review"} · ${row.kind || t("review", "revisión")} · ${formatOwnerOperationsAmount(row)} · Booking ${row.bookingId} · ${formatOwnerOperationsTime(row.createdAt)}`, `${row.label || row.kind || t("Payment review", "Revisión de pagos")} · ${row.kind || t("review", "revisión")} · ${formatOwnerOperationsAmount(row)} · Reserva ${row.bookingId} · ${formatOwnerOperationsTime(row.createdAt)}`));
+  renderOwnerOperationsList("#owner-ops-failed-extra-list", "#owner-ops-failed-extra-empty", operations.failedExtraTime, (row) =>
+    t(`${row.label || "Failed extra-time charge"} · ${formatOwnerOperationsAmount(row)} · Booking ${row.bookingId} · ${formatOwnerOperationsTime(row.createdAt)}`, `${row.label || t("Failed extra-time charge", "Cargo de tiempo extra fallido")} · ${formatOwnerOperationsAmount(row)} · Reserva ${row.bookingId} · ${formatOwnerOperationsTime(row.createdAt)}`));
+  renderOwnerOperationsList("#owner-ops-tip-list", "#owner-ops-tip-empty", operations.tipReconciliations, (row) =>
+    t(`${formatOwnerOperationsAmount(row)} · ${row.status || "status unavailable"} · Booking ${row.bookingId} · ${formatOwnerOperationsTime(row.createdAt)}`, `${formatOwnerOperationsAmount(row)} · ${row.status || t("status unavailable", "estado no disponible")} · Reserva ${row.bookingId} · ${formatOwnerOperationsTime(row.createdAt)}`));
+  const total = Object.values(counts).reduce((sum, value) => sum + value, 0);
+  hidden("#owner-operations-empty", total > 0);
+}
+
+function resetOwnerOperations() {
+  isLoadingOwnerOperations = false;
+  isRetryingOwnerOperation = false;
+  if (ownerOperationsManager) ownerOperationsManager.open = false;
+  for (const listSelector of ["#owner-ops-active-list", "#owner-ops-pending-list", "#owner-ops-payment-review-list", "#owner-ops-failed-extra-list", "#owner-ops-tip-list"]) {
+    $(listSelector)?.replaceChildren();
+  }
+  for (const selector of [
+    "#owner-operations-loading", "#owner-operations-error", "#owner-operations-status", "#owner-operations-empty",
+    "#owner-operations-retry-error", "#owner-operations-retry-status",
+  ]) hidden(selector, true);
+  for (const selector of [
+    "#owner-ops-active-empty", "#owner-ops-pending-empty", "#owner-ops-payment-review-empty",
+    "#owner-ops-failed-extra-empty", "#owner-ops-tip-empty",
+  ]) hidden(selector, true);
+  text("#owner-operations-generated", t("not yet", "aún no"));
+  for (const selector of [
+    "#owner-ops-count-active-rides", "#owner-ops-count-pending-requests", "#owner-ops-count-payment-review",
+    "#owner-ops-count-failed-extra-time", "#owner-ops-count-tip-reconciliations",
+  ]) text(selector, "0");
+  updateOwnerOperationsControls();
+}
+
+async function loadOwnerOperations({ quiet = false } = {}) {
+  if (!pricingAdmin || !bookingApi || !navigator.onLine || isLoadingOwnerOperations) return;
+  isLoadingOwnerOperations = true;
+  updateOwnerOperationsControls();
+  if (!quiet) {
+    hidden("#owner-operations-loading", false);
+    hidden("#owner-operations-error", true);
+  }
+  try {
+    const result = await bookingApi.getAdminOperations();
+    if (!pricingAdmin) return;
+    renderOwnerOperations(result.operations);
+    hidden("#owner-operations-error", true);
+  } catch (error) {
+    hidden("#owner-operations-error", false);
+    text("#owner-operations-error", errorMessage(error, t("We couldn’t load the operations overview. Try again.", "No pudimos cargar el resumen de operaciones. Inténtalo de nuevo.")));
+  } finally {
+    isLoadingOwnerOperations = false;
+    hidden("#owner-operations-loading", true);
+    updateOwnerOperationsControls();
+  }
+}
+
+async function retryOwnerOperation(button) {
+  const job = button?.dataset.ownerOpsRetry;
+  if (!["card_releases", "tip_transfers", "refunds"].includes(job) || !pricingAdmin || !bookingApi || !navigator.onLine || isRetryingOwnerOperation) return;
+  const labels = { card_releases: t("Card hold release retry", "Reintento de liberación de retención de tarjeta"), tip_transfers: t("Tip transfer retry", "Reintento de transferencia de propina"), refunds: t("Refund retry", "Reintento de reembolso") };
+  isRetryingOwnerOperation = true;
+  updateOwnerOperationsControls();
+  hidden("#owner-operations-retry-error", true);
+  hidden("#owner-operations-retry-status", false);
+  text("#owner-operations-retry-status", t(`Running ${labels[job].toLowerCase()}…`, `Ejecutando ${labels[job].toLowerCase()}…`));
+  try {
+    await bookingApi.retryAdminOperation({ job });
+    text("#owner-operations-retry-status", t(`${labels[job]} finished. The overview is refreshing.`, `${labels[job]} terminó. El resumen se está actualizando.`));
+    await loadOwnerOperations({ quiet: true });
+  } catch (error) {
+    hidden("#owner-operations-retry-status", true);
+    hidden("#owner-operations-retry-error", false);
+    text("#owner-operations-retry-error", errorMessage(error, t("The retry job could not run. Try again.", "La tarea de reintento no se pudo ejecutar. Inténtalo de nuevo.")));
+  } finally {
+    isRetryingOwnerOperation = false;
+    updateOwnerOperationsControls();
+  }
+}
+
+async function downloadAccountData() {
+  if (isExportingAccount || !bookingApi || !navigator.onLine) return;
+  const button = $("#account-export-button");
+  isExportingAccount = true;
+  if (button) button.disabled = true;
+  hidden("#account-export-error", true);
+  hidden("#account-export-status", false);
+  text("#account-export-status", t("Preparing your data download…", "Preparando la descarga de tus datos…"));
+  try {
+    const data = await bookingApi.getAccountExport();
+    downloadTextFile("steadlane-data-export.json", JSON.stringify(data, null, 2), "application/json");
+    text("#account-export-status", t("Your data download is ready. Check your browser downloads.", "La descarga de tus datos está lista. Revisa las descargas de tu navegador."));
+  } catch (error) {
+    hidden("#account-export-status", true);
+    hidden("#account-export-error", false);
+    text("#account-export-error", errorMessage(error, t("We couldn’t prepare your data download. Try again.", "No pudimos preparar la descarga de tus datos. Inténtalo de nuevo.")));
+  } finally {
+    isExportingAccount = false;
+    if (button) button.disabled = !navigator.onLine;
   }
 }
 
@@ -4614,7 +5748,7 @@ async function loadHistory({ quiet = false } = {}) {
     if (!navigator.onLine && !quiet) {
       hidden("#history-loading", true);
       hidden("#history-empty", false);
-      text("#history-empty", "Connect to the internet to load your ride history.");
+      text("#history-empty", t("Connect to the internet to load your ride history.", "Conéctate a internet para cargar tu historial de viajes."));
     }
     return;
   }
@@ -4659,12 +5793,12 @@ async function loadHistory({ quiet = false } = {}) {
     for (const booking of bookings) {
       const template = $("#ride-history-template");
       const fragment = template.content.cloneNode(true);
-      fragment.querySelector("[data-history-pickup]").textContent = booking.pickupLabel || "Pickup unavailable";
-      fragment.querySelector("[data-history-destination]").textContent = booking.destinationLabel || "Destination unavailable";
+      fragment.querySelector("[data-history-pickup]").textContent = booking.pickupLabel || t("Pickup unavailable", "Recogida no disponible");
+      fragment.querySelector("[data-history-destination]").textContent = booking.destinationLabel || t("Destination unavailable", "Destino no disponible");
       const time = fragment.querySelector("[data-history-time]");
       time.dateTime = booking.pickupAt || "";
       time.textContent = formatPickupTime(booking.pickupAt);
-      fragment.querySelector("[data-history-passengers]").textContent = `${booking.passengerCount} ${booking.passengerCount === 1 ? "passenger" : "passengers"}`;
+      fragment.querySelector("[data-history-passengers]").textContent = `${booking.passengerCount} ${booking.passengerCount === 1 ? t("passenger", "pasajero") : t("passengers", "pasajeros")}`;
       fragment.querySelector("[data-history-status]").textContent = historyStatus(booking.status, booking.driverOnOtherRideAt);
       displayTravelTime(fragment.querySelector("[data-travel-meter]"), booking);
       if (currentBooking?.id === booking.id) displayTravelTime($("#booking-meter"), booking);
@@ -4683,13 +5817,22 @@ async function loadHistory({ quiet = false } = {}) {
           typeof booking.destinationLabel === "string" && booking.destinationLabel.trim().length > 0;
         bookAgainButton.hidden = !canBookAgain;
         bookAgainButton.onclick = canBookAgain ? () => bookAgainFromHistory(booking) : null;
-        bookAgainButton.setAttribute("aria-label", `Book again from ${booking.pickupLabel || "pickup"} to ${booking.destinationLabel || "destination"}`);
+        bookAgainButton.setAttribute("aria-label", t(`Book again from ${booking.pickupLabel || "pickup"} to ${booking.destinationLabel || "destination"}`, `Reservar de nuevo de ${booking.pickupLabel || t("Pickup", "Recogida")} a ${booking.destinationLabel || t("Destination", "Destino")}`));
       }
       const receiptButton = fragment.querySelector("[data-history-receipt]");
       const receiptStatus = fragment.querySelector("[data-history-receipt-status]");
       if (receiptButton) {
         receiptButton.hidden = !completed;
         receiptButton.onclick = completed ? () => void copyRideReceipt(booking, receiptStatus) : null;
+      }
+      const emailReceiptButton = fragment.querySelector("[data-history-email-receipt]");
+      if (emailReceiptButton) {
+        emailReceiptButton.hidden = !completed;
+        emailReceiptButton.onclick = completed ? () => void emailRideReceipt(booking, receiptStatus, emailReceiptButton) : null;
+      }
+      if (completed && !trackedCompletedBookingIds.has(booking.id)) {
+        trackedCompletedBookingIds.add(booking.id);
+        trackFunnelEvent("ride_completed");
       }
       const driverDetailsButton = fragment.querySelector("[data-history-driver-details]");
       driverDetailsButton.dataset.bookingId = booking.id;
@@ -4702,8 +5845,8 @@ async function loadHistory({ quiet = false } = {}) {
       if (booking.hasRated === true) {
         ratingStatus.hidden = false;
         ratingStatus.textContent = Number.isInteger(booking.myRatingStars)
-          ? `You rated this ride ${booking.myRatingStars} out of 5 stars. Your comment is visible only to your assigned driver.`
-          : "Your rating was sent. Your comment is visible only to your assigned driver.";
+          ? t(`You rated this ride ${booking.myRatingStars} out of 5 stars. Your comment is visible only to your assigned driver.`, `Calificaste este viaje con ${booking.myRatingStars} de 5 estrellas. Tu comentario solo lo ve tu conductor asignado.`)
+          : t("Your rating was sent. Your comment is visible only to your assigned driver.", "Tu calificación se envió. Tu comentario solo lo ve tu conductor asignado.");
       }
       const tipSection = fragment.querySelector("[data-ride-tip]");
       tipSection.hidden = !driverTipsEnabled || !stripePaymentsOpen() || !completed;
@@ -4718,12 +5861,12 @@ async function loadHistory({ quiet = false } = {}) {
       payButton.disabled = !navigator.onLine || activeCheckoutBookingId === booking.id;
       payButton.textContent = checkoutButtonLabel(booking.paymentStatus);
       payButton.dataset.bookingId = booking.id;
-      payButton.setAttribute("aria-label", `${checkoutButtonLabel(booking.paymentStatus)} for ride to ${booking.destinationLabel || "your destination"}`);
+      payButton.setAttribute("aria-label", t(`${checkoutButtonLabel(booking.paymentStatus)} for ride to ${booking.destinationLabel || "your destination"}`, `${checkoutButtonLabel(booking.paymentStatus)} para el viaje a ${booking.destinationLabel || t("your destination", "tu destino")}`));
       if (cancellationTerms(booking)) {
         const cancel = document.createElement("button");
         cancel.type = "button";
         cancel.className = "button button--quiet";
-        cancel.textContent = "Review cancellation";
+        cancel.textContent = t("Review cancellation", "Revisar cancelación");
         cancel.addEventListener("click", () => cancelAcceptedRide(booking, false, cancel));
         fragment.querySelector("[data-history-cancel-series]").after(cancel);
       }
@@ -4743,7 +5886,7 @@ async function loadHistory({ quiet = false } = {}) {
     hidden("#history-retry-button", true);
     list.hidden = bookings.length === 0;
     hidden("#history-empty", bookings.length > 0);
-    if (!bookings.length) text("#history-empty", "You don’t have any rides yet.");
+    if (!bookings.length) text("#history-empty", t("You don’t have any rides yet.", "Aún no tienes viajes."));
     if (!$("#passenger-support-panel").hidden && selectedSupportRide !== $("#support-ride").value) {
       void loadSupportHistory({ quiet: true });
     }
@@ -4752,44 +5895,78 @@ async function loadHistory({ quiet = false } = {}) {
     hidden("#history-empty", true);
     hidden("#history-error", false);
     hidden("#history-retry-button", false);
-    text("#history-error", errorMessage(error, "We couldn’t load your rides. Try again."));
+    text("#history-error", errorMessage(error, t("We couldn’t load your rides. Try again.", "No pudimos cargar tus viajes. Inténtalo de nuevo.")));
   } finally {
     isLoadingHistory = false;
   }
 }
 
-async function copyRideReceipt(booking, statusEl) {
-  const lines = [
-    "Steadlane Ride Receipt",
-    `Ride ID: ${booking.id}`,
-    `Date: ${formatPickupTime(booking.pickupAt)}`,
-    `From: ${booking.pickupLabel || "Pickup"}`,
-    `To: ${booking.destinationLabel || "Destination"}`,
-    `Passengers: ${booking.passengerCount}`,
-    booking.driverName ? `Driver: ${booking.driverName}` : null,
-    `Original fare: ${formatCurrency(booking.fareTotal, booking.currency)}`,
+function rideReceiptText(booking) {
+  return [
+    t("Steadlane Ride Receipt", "Recibo de viaje de Steadlane"),
+    t(`Ride ID: ${booking.id}`, `ID de viaje: ${booking.id}`),
+    t(`Date: ${formatPickupTime(booking.pickupAt)}`, `Fecha: ${formatPickupTime(booking.pickupAt)}`),
+    t(`From: ${booking.pickupLabel || "Pickup"}`, `Desde: ${booking.pickupLabel || t("Pickup", "Recogida")}`),
+    t(`To: ${booking.destinationLabel || "Destination"}`, `Hasta: ${booking.destinationLabel || t("Destination", "Destino")}`),
+    t(`Passengers: ${booking.passengerCount}`, `Pasajeros: ${booking.passengerCount}`),
+    booking.driverName ? t(`Driver: ${booking.driverName}`, `Conductor: ${booking.driverName}`) : null,
+    t(`Original fare: ${formatCurrency(booking.fareTotal, booking.currency)}`, `Tarifa original: ${formatCurrency(booking.fareTotal, booking.currency)}`),
     ...(booking.extraTime && booking.status === "completed" ? [
-      `Extra travel after grace: ${elapsedLabel(booking.extraSeconds)} at $0.30/min · ${formatCurrency(booking.extraCents / 100, booking.currency)}`,
-      `Fare with extra time: ${formatCurrency(booking.fareTotal + booking.extraCents / 100, booking.currency)}`,
-      `Extra payment: ${booking.extraRefund ? "Refunded " + formatCurrency(booking.extraRefund / 100, booking.currency) : booking.extraPaidAt ? "Paid" : booking.extraCents ? "Outstanding" : "None"}`,
+      t(`Extra travel after grace: ${elapsedLabel(booking.extraSeconds)} at $0.30/min · ${formatCurrency(booking.extraCents / 100, booking.currency)}`, `Recorrido extra después de la cortesía: ${elapsedLabel(booking.extraSeconds)} a $0.30/min · ${formatCurrency(booking.extraCents / 100, booking.currency)}`),
+      t(`Fare with extra time: ${formatCurrency(booking.fareTotal + booking.extraCents / 100, booking.currency)}`, `Tarifa con tiempo extra: ${formatCurrency(booking.fareTotal + booking.extraCents / 100, booking.currency)}`),
+      t(`Extra payment: ${booking.extraRefund ? "Refunded " + formatCurrency(booking.extraRefund / 100, booking.currency) : booking.extraPaidAt ? "Paid" : booking.extraCents ? "Outstanding" : "None"}`, `Pago extra: ${booking.extraRefund ? t("Refunded ", "Reembolsado ") + formatCurrency(booking.extraRefund / 100, booking.currency) : booking.extraPaidAt ? t("Paid", "Pagado") : booking.extraCents ? t("Outstanding", "Pendiente") : t("None", "Ninguno")}`),
     ] : []),
-    `Payment: ${historyPaymentCopy(booking)}`,
-  ].filter(Boolean);
-  const textReceipt = lines.join("\n");
+    t(`Payment: ${historyPaymentCopy(booking)}`, `Pago: ${historyPaymentCopy(booking)}`),
+  ].filter(Boolean).join("\n");
+}
+
+async function copyRideReceipt(booking, statusEl) {
+  const textReceipt = rideReceiptText(booking);
   try {
     await navigator.clipboard.writeText(textReceipt);
     if (statusEl) {
       statusEl.hidden = false;
-      statusEl.textContent = "Receipt copied.";
+      statusEl.textContent = t("Receipt copied.", "Recibo copiado.");
     }
   } catch {
     const opened = openReceiptFallback(textReceipt);
     if (statusEl) {
       statusEl.hidden = false;
       statusEl.textContent = opened
-        ? "Copy failed. Copy the receipt text from the receipt window."
-        : "Copy failed. Your browser could not open the receipt window.";
+        ? t("Copy failed. Copy the receipt text from the receipt window.", "No se pudo copiar. Copia el texto del recibo desde la ventana del recibo.")
+        : t("Copy failed. Your browser could not open the receipt window.", "No se pudo copiar. Tu navegador no pudo abrir la ventana del recibo.");
     }
+  }
+}
+
+async function emailRideReceipt(booking, statusEl, button) {
+  if (!booking?.id || !bookingApi || button?.disabled || !navigator.onLine) return;
+  if (button) button.disabled = true;
+  if (statusEl) {
+    statusEl.hidden = false;
+    statusEl.textContent = t("Sending your receipt by email…", "Enviando tu recibo por correo…");
+  }
+  try {
+    await bookingApi.emailBookingReceipt({ bookingId: booking.id });
+    if (statusEl) {
+      statusEl.hidden = false;
+      statusEl.textContent = t("Receipt sent to the email address on your account.", "Recibo enviado a la dirección de correo de tu cuenta.");
+    }
+  } catch (error) {
+    if (error?.code === "email_not_configured" || error?.status === 503) {
+      const opened = openReceiptFallback(rideReceiptText(booking));
+      if (statusEl) {
+        statusEl.hidden = false;
+        statusEl.textContent = opened
+          ? t("Email is not set up yet. Copy or save your receipt from this window.", "El correo aún no está configurado. Copia o guarda tu recibo desde esta ventana.")
+          : t("Email is not set up yet. Use Copy receipt instead.", "El correo aún no está configurado. Usa Copiar recibo en su lugar.");
+      }
+    } else if (statusEl) {
+      statusEl.hidden = false;
+      statusEl.textContent = errorMessage(error, t("We couldn’t email your receipt. Try Copy receipt instead.", "No pudimos enviar tu recibo por correo. Prueba Copiar recibo en su lugar."));
+    }
+  } finally {
+    if (button) button.disabled = !navigator.onLine;
   }
 }
 
@@ -4845,6 +6022,7 @@ function applyRebookPlace(kind, label) {
   input.removeAttribute("aria-invalid");
   clearAutocomplete(kind);
   selectedPlaces[kind] = { placeId: null, label: cleanLabel, latitude: null, longitude: null, savedRebook: true };
+  syncCvgPickupHint();
   return true;
 }
 
@@ -4855,7 +6033,7 @@ function bookAgainFromHistory(booking) {
   if (!pickupLabel || !destinationLabel) {
     showPassengerPanel("booking");
     syncNavigationUrl({ push: true, clearHash: true });
-    routeStatus.textContent = "This ride has no saved pickup or destination. Enter the addresses above.";
+    routeStatus.textContent = t("This ride has no saved pickup or destination. Enter the addresses above.", "Este viaje no tiene recogida ni destino guardados. Escribe las direcciones arriba.");
     pickupInput.focus();
     return;
   }
@@ -4887,11 +6065,11 @@ function bookAgainFromHistory(booking) {
   if (Number.isInteger(booking.passengerCount)) {
     passengersInput.value = String(Math.max(1, Math.min(6, booking.passengerCount)));
   }
-  invalidateRouteAndQuote("Route pre-filled from a past ride. Choose a pickup time and get a fresh fare estimate.");
+  invalidateRouteAndQuote(t("Route pre-filled from a past ride. Choose a pickup time and get a fresh fare estimate.", "Ruta completada desde un viaje anterior. Elige una hora de recogida y obtén un estimado de tarifa nuevo."));
   showPassengerPanel("booking");
   syncNavigationUrl({ push: true, clearHash: true });
   pickupTimeInput.focus();
-  routeStatus.textContent = "Past ride loaded. Choose a pickup time and check the updated fare estimate.";
+  routeStatus.textContent = t("Past ride loaded. Choose a pickup time and check the updated fare estimate.", "Viaje anterior cargado. Elige una hora de recogida y revisa el estimado de tarifa actualizado.");
 }
 
 async function handleCancelSeries(event) {
@@ -4902,14 +6080,14 @@ async function handleCancelSeries(event) {
   const feedback = button.parentElement.querySelector("[data-history-series-feedback]");
   if (feedback) {
     feedback.hidden = false;
-    feedback.textContent = "Cancelling remaining weekly requests…";
+    feedback.textContent = t("Cancelling remaining weekly requests…", "Cancelando las solicitudes semanales restantes…");
   }
   try {
     await bookingApi.cancelRecurringBooking({ seriesId });
-    if (feedback) feedback.textContent = "Remaining weekly requests cancelled.";
+    if (feedback) feedback.textContent = t("Remaining weekly requests cancelled.", "Se cancelaron las solicitudes semanales restantes.");
     await loadHistory({ quiet: true });
   } catch (error) {
-    if (feedback) feedback.textContent = errorMessage(error, "We couldn’t cancel the remaining weekly requests. Refresh and try again.");
+    if (feedback) feedback.textContent = errorMessage(error, t("We couldn’t cancel the remaining weekly requests. Refresh and try again.", "No pudimos cancelar las solicitudes semanales restantes. Actualiza e inténtalo de nuevo."));
     button.disabled = false;
   }
 }
@@ -4962,19 +6140,19 @@ async function loadAssignedDriverProfile(bookingId) {
       !profile || typeof profile !== "object" ||
       typeof profile.displayName !== "string" ||
       !vehicle || typeof vehicle !== "object"
-    ) throw new Error("Assigned driver details are incomplete.");
+    ) throw new Error(t("Assigned driver details are incomplete.", "Los datos del conductor asignado están incompletos."));
     text("#assigned-driver-dialog-name", profile.displayName);
     text("#assigned-driver-dialog-vehicle", [vehicle.color, vehicle.make, vehicle.model]
       .filter((part) => typeof part === "string" && part.trim())
-      .join(" ") || "Vehicle details unavailable");
+      .join(" ") || t("Vehicle details unavailable", "Datos del vehículo no disponibles"));
     text("#assigned-driver-dialog-plate", typeof profile.licensePlate === "string" && profile.licensePlate.trim()
-      ? "License plate: " + profile.licensePlate
-      : "License plate unavailable");
-    text("#assigned-driver-dialog-hometown", profile.hometown || "Not provided");
+      ? t("License plate: ", "Placa: ") + profile.licensePlate
+      : t("License plate unavailable", "Placa no disponible"));
+    text("#assigned-driver-dialog-hometown", profile.hometown || t("Not provided", "No proporcionado"));
     text("#assigned-driver-dialog-languages", Array.isArray(profile.languages) && profile.languages.length
       ? profile.languages.join(", ")
-      : "Not provided");
-    text("#assigned-driver-dialog-story", profile.drivingStory || "No driving story shared.");
+      : t("Not provided", "No proporcionado"));
+    text("#assigned-driver-dialog-story", profile.drivingStory || t("No driving story shared.", "No se compartió una historia de conducción."));
     if (typeof profile.photoUrl === "string" && supabaseProjectUrl) {
       let photoUrl;
       try {
@@ -4985,7 +6163,7 @@ async function loadAssignedDriverProfile(bookingId) {
       if (photoUrl?.protocol === "https:" && photoUrl.origin === new URL(supabaseProjectUrl).origin) {
         const photo = $("#assigned-driver-dialog-photo");
         photo.src = photoUrl.href;
-        photo.alt = "Photo of " + profile.displayName;
+        photo.alt = t("Photo of ", "Foto de ") + profile.displayName;
         photo.hidden = false;
       }
     }
@@ -4996,7 +6174,7 @@ async function loadAssignedDriverProfile(bookingId) {
     if (sequence !== assignedDriverRequestSequence || activeAssignedDriverBookingId !== bookingId) return;
     hidden("#assigned-driver-dialog-loading", true);
     hidden("#assigned-driver-dialog-error", false);
-    text("#assigned-driver-dialog-error", errorMessage(error, "We couldn’t load the assigned driver details."));
+    text("#assigned-driver-dialog-error", errorMessage(error, t("We couldn’t load the assigned driver details.", "No pudimos cargar los datos del conductor asignado.")));
     hidden("#assigned-driver-dialog-retry", false);
   }
 }
@@ -5020,14 +6198,14 @@ async function submitRideRatingForm(event) {
   const status = form.querySelector("[data-rating-status]");
   if (!starsInput || !Number.isInteger(Number(starsInput.value)) || Number(starsInput.value) < 1 || Number(starsInput.value) > 5) {
     error.hidden = false;
-    error.textContent = "Choose a rating from one to five stars.";
+    error.textContent = t("Choose a rating from one to five stars.", "Elige una calificación de una a cinco estrellas.");
     form.querySelector("input[name='stars']")?.focus();
     return;
   }
   const comment = commentInput.value.trim();
   if (comment.length > 1000) {
     error.hidden = false;
-    error.textContent = "Keep your private comment to 1,000 characters or fewer.";
+    error.textContent = t("Keep your private comment to 1,000 characters or fewer.", "Usa un comentario privado de 1,000 caracteres o menos.");
     commentInput.focus();
     return;
   }
@@ -5035,7 +6213,7 @@ async function submitRideRatingForm(event) {
   submit.disabled = true;
   error.hidden = true;
   status.hidden = false;
-  status.textContent = "Sending your private rating…";
+  status.textContent = t("Sending your private rating…", "Enviando tu calificación privada…");
   try {
     const result = await bookingApi.submitRideRating({
       bookingId,
@@ -5043,16 +6221,16 @@ async function submitRideRatingForm(event) {
       comment,
     });
     if (!result?.rating || !Number.isInteger(result.rating.stars)) {
-      throw new Error("The rating could not be confirmed.");
+      throw new Error(t("The rating could not be confirmed.", "No se pudo confirmar la calificación."));
     }
     booking.hasRated = true;
     booking.myRatingStars = result.rating.stars;
-    status.textContent = "Rating sent. Your score contributes to the public average; only your assigned driver can see your comment.";
+    status.textContent = t("Rating sent. Your score contributes to the public average; only your assigned driver can see your comment.", "Calificación enviada. Tu puntaje suma al promedio público; solo tu conductor asignado puede ver tu comentario.");
     form.hidden = true;
     await loadHistory({ quiet: true });
   } catch (requestError) {
     error.hidden = false;
-    error.textContent = errorMessage(requestError, "We couldn’t send your rating. Try again.");
+    error.textContent = errorMessage(requestError, t("We couldn’t send your rating. Try again.", "No pudimos enviar tu calificación. Inténtalo de nuevo."));
     status.hidden = true;
     submit.disabled = false;
   }
@@ -5062,26 +6240,26 @@ function rideTipCopy(tip) {
   const status = String(tip?.status || "").toLowerCase();
   if (status === "transferred") {
     const amountCopy = Number.isSafeInteger(tip.amountCents) && tip.amountCents >= 0
-      ? "Tip of " + formatCurrency(tip.amountCents / 100) + " was transferred. "
-      : "Your tip was transferred. ";
-    return amountCopy + "The full tip amount goes to your driver.";
+      ? t("Tip of ", "Propina de ") + formatCurrency(tip.amountCents / 100) + t(" was transferred. ", " fue transferida. ")
+      : t("Your tip was transferred. ", "Tu propina fue transferida. ");
+    return amountCopy + t("The full tip amount goes to your driver.", "El monto completo de la propina va a tu conductor.");
   }
   if (status === "transfer_pending") {
-    return "Stripe confirmed the tip. The full amount is being transferred to your driver.";
+    return t("Stripe confirmed the tip. The full amount is being transferred to your driver.", "Stripe confirmó la propina. El monto completo se está transfiriendo a tu conductor.");
   }
   if (status === "pending") {
-    return "This tip payment is still pending. Continue with the same card form or refresh its status.";
+    return t("This tip payment is still pending. Continue with the same card form or refresh its status.", "Este pago de propina sigue pendiente. Continúa con el mismo formulario de tarjeta o actualiza su estado.");
   }
   if (status === "failed") {
-    return "Stripe did not complete the previous tip. You can try a new tip amount.";
+    return t("Stripe did not complete the previous tip. You can try a new tip amount.", "Stripe no completó la propina anterior. Puedes intentar con un monto de propina nuevo.");
   }
   if (status === "refunded") {
-    return "This tip was refunded. No additional tip was submitted.";
+    return t("This tip was refunded. No additional tip was submitted.", "Esta propina fue reembolsada. No se envió una propina adicional.");
   }
   if (status === "reconciliation_required") {
-    return "This tip needs review. Do not pay again; contact Steadlane support.";
+    return t("This tip needs review. Do not pay again; contact Steadlane support.", "Esta propina necesita revisión. No pagues de nuevo; contacta al soporte de Steadlane.");
   }
-  return "Tip status is unavailable. Refresh before trying another payment.";
+  return t("Tip status is unavailable. Refresh before trying another payment.", "El estado de la propina no está disponible. Actualiza antes de intentar otro pago.");
 }
 
 function renderRideTipState(bookingId, tip) {
@@ -5110,9 +6288,9 @@ function renderRideTipState(bookingId, tip) {
   const canResume = normalized === "pending";
   const canRefresh = ["transfer_pending", "refunded", "reconciliation_required"].includes(normalized);
   openButton.hidden = !canRetry && !canResume && !canRefresh;
-  openButton.textContent = canRetry ? "Try another tip"
-    : canResume ? "Continue tip payment"
-      : "Refresh tip status";
+  openButton.textContent = canRetry ? t("Try another tip", "Intentar con otra propina")
+    : canResume ? t("Continue tip payment", "Continuar pago de propina")
+      : t("Refresh tip status", "Actualizar estado de la propina");
   openButton.dataset.tipRefreshOnly = String(canRefresh);
 }
 
@@ -5137,7 +6315,7 @@ async function refreshRideTip(bookingId, { quiet = false } = {}) {
     if (item && !quiet) {
       const output = item.querySelector("[data-tip-error]");
       output.hidden = false;
-      output.textContent = errorMessage(error, "We couldn’t check tip status. Refresh and try again.");
+      output.textContent = errorMessage(error, t("We couldn’t check tip status. Refresh and try again.", "No pudimos revisar el estado de la propina. Actualiza e inténtalo de nuevo."));
     }
     return null;
   }
@@ -5176,14 +6354,14 @@ async function openRideTip(button) {
     button.disabled = true;
     error.hidden = true;
     status.hidden = false;
-    status.textContent = "Opening the same pending Stripe test payment…";
+    status.textContent = t("Opening the same pending Stripe test payment…", "Abriendo el mismo pago de prueba pendiente de Stripe…");
     submit.disabled = true;
     try {
       await openTipCardForm({ bookingId, amountCents: knownTip.amountCents, submit, status, error });
     } catch (requestError) {
       activeCheckoutBookingId = null;
       error.hidden = false;
-      error.textContent = errorMessage(requestError, "We couldn’t reopen the pending tip form. Refresh tip status before trying again.");
+      error.textContent = errorMessage(requestError, t("We couldn’t reopen the pending tip form. Refresh tip status before trying again.", "No pudimos reabrir el formulario de propina pendiente. Actualiza el estado de la propina antes de intentarlo de nuevo."));
       status.hidden = true;
       submit.disabled = false;
     } finally {
@@ -5196,7 +6374,7 @@ async function openRideTip(button) {
   tipRequestInFlight.add(bookingId);
   error.hidden = true;
   status.hidden = false;
-  status.textContent = "Checking whether a tip was already sent…";
+  status.textContent = t("Checking whether a tip was already sent…", "Revisando si ya se envió una propina…");
   try {
     const existing = await bookingApi.getBookingTip({ bookingId });
     tipStatusByBooking.set(bookingId, existing?.tip ?? null);
@@ -5215,7 +6393,7 @@ async function openRideTip(button) {
   } catch (requestError) {
     status.hidden = true;
     error.hidden = false;
-    error.textContent = errorMessage(requestError, "We couldn’t check tip status. Try again.");
+    error.textContent = errorMessage(requestError, t("We couldn’t check tip status. Try again.", "No pudimos revisar el estado de la propina. Inténtalo de nuevo."));
   } finally {
     tipRequestInFlight.delete(bookingId);
     button.disabled = false;
@@ -5224,12 +6402,12 @@ async function openRideTip(button) {
 
 async function openTipCardForm({ bookingId, amountCents, submit, status, error }) {
   if (!stripePaymentsOpen() || !driverTipsEnabled || !isCustomerMode()) {
-    throw new Error("Tips are not available until test-mode card payments are configured.");
+    throw new Error(t("Tips are not available until test-mode card payments are configured.", "Las propinas no están disponibles hasta que se configuren los pagos con tarjeta en modo de prueba."));
   }
   const result = await bookingApi.createTipPaymentIntent({ bookingId, amountCents });
   const payment = result?.payment;
   if (!validateCardPayment(payment, amountCents) || !isUuidValue(payment.tipId)) {
-    throw new Error("This tip is not confirmed to be a Stripe test payment. No card form was opened.");
+    throw new Error(t("This tip is not confirmed to be a Stripe test payment. No card form was opened.", "No se confirma que esta propina sea un pago de prueba de Stripe. No se abrió ningún formulario de tarjeta."));
   }
   activeCheckoutBookingId = bookingId;
   await mountEmbeddedPayment({
@@ -5272,13 +6450,13 @@ async function submitRideTipForm(event) {
   submit.disabled = true;
   error.hidden = true;
   status.hidden = false;
-  status.textContent = "Opening Stripe’s test card form…";
+  status.textContent = t("Opening Stripe’s test card form…", "Abriendo el formulario de tarjeta de prueba de Stripe…");
   try {
     await openTipCardForm({ bookingId, amountCents, submit, status, error });
   } catch (requestError) {
     activeCheckoutBookingId = null;
     error.hidden = false;
-    error.textContent = errorMessage(requestError, "We couldn’t open the secure tip form. Check tip status before trying again.");
+    error.textContent = errorMessage(requestError, t("We couldn’t open the secure tip form. Check tip status before trying again.", "No pudimos abrir el formulario seguro de propina. Revisa el estado de la propina antes de intentarlo de nuevo."));
     status.hidden = true;
     submit.disabled = false;
   } finally {
@@ -5291,7 +6469,7 @@ async function handleHistoryAction(event) {
   if (driverButton && !driverButton.hidden) {
     const status = driverButton.parentElement.querySelector("[data-history-driver-details-status]");
     status.hidden = false;
-    status.textContent = "Loading assigned driver details…";
+    status.textContent = t("Loading assigned driver details…", "Cargando datos del conductor asignado…");
     driverButton.disabled = true;
     await loadAssignedDriverProfile(driverButton.dataset.bookingId);
     driverButton.disabled = false;
@@ -5316,11 +6494,11 @@ async function handleHistoryAction(event) {
 
 function nextLifecycleLabel(status) {
   return {
-    driver_en_route: "Mark driver on the way",
-    arrived: "Mark arrived",
-    in_progress: "Start ride",
-    completed: "Complete ride",
-  }[status] || "Update ride status";
+    driver_en_route: t("Mark driver on the way", "Marcar conductor en camino"),
+    arrived: t("Mark arrived", "Marcar llegada"),
+    in_progress: t("Start ride", "Iniciar viaje"),
+    completed: t("Complete ride", "Completar viaje"),
+  }[status] || t("Update ride status", "Actualizar estado del viaje");
 }
 
 function updateDriverLocationRow(bookingId, message, error = "") {
@@ -5355,12 +6533,12 @@ async function sendDriverLocation(session) {
     !session.latest || !bookingApi || !driverTrackingEnabled || signedInRole !== "driver"
   ) return;
   if (!navigator.onLine) {
-    updateDriverLocationRow(session.bookingId, "Location sharing is paused while you’re offline. No updates are queued on this device.");
+    updateDriverLocationRow(session.bookingId, t("Location sharing is paused while you’re offline. No updates are queued on this device.", "Compartir la ubicación está en pausa mientras estás sin conexión. No se acumulan actualizaciones en este dispositivo."));
     return;
   }
   const age = Date.now() - session.latest.capturedAt;
   if (age > 30_000) {
-    updateDriverLocationRow(session.bookingId, "Waiting for a fresh location fix.");
+    updateDriverLocationRow(session.bookingId, t("Waiting for a fresh location fix.", "Esperando una lectura de ubicación nueva."));
     return;
   }
   const now = Date.now();
@@ -5379,15 +6557,15 @@ async function sendDriverLocation(session) {
     });
     session.lastSentAt = Date.now();
     if (driverLocationSession === session) {
-      const time = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit", second: "2-digit" }).format(new Date());
-      updateDriverLocationRow(session.bookingId, `Location shared at ${time}. Updates are sent about every 5 seconds while this page stays open.`);
+      const time = new Intl.DateTimeFormat(appLocale(), { hour: "numeric", minute: "2-digit", second: "2-digit" }).format(new Date());
+      updateDriverLocationRow(session.bookingId, t(`Location shared at ${time}. Updates are sent about every 5 seconds while this page stays open.`, `Ubicación compartida a las ${time}. Se envían actualizaciones cada 5 segundos mientras esta página siga abierta.`));
     }
   } catch (error) {
     if (driverLocationSession === session) {
       updateDriverLocationRow(
         session.bookingId,
-        "The latest location could not be shared. The next fresh point will be tried automatically.",
-        errorMessage(error, "We couldn’t share your location. Check the connection and try again."),
+        t("The latest location could not be shared. The next fresh point will be tried automatically.", "No se pudo compartir la ubicación más reciente. El siguiente punto nuevo se intentará automáticamente."),
+        errorMessage(error, t("We couldn’t share your location. Check the connection and try again.", "No pudimos compartir tu ubicación. Revisa la conexión e inténtalo de nuevo.")),
       );
     }
   } finally {
@@ -5397,24 +6575,24 @@ async function sendDriverLocation(session) {
 
 async function clearDriverLocationForRide(bookingId) {
   if (!bookingId || !bookingApi || !driverTrackingEnabled || !navigator.onLine) {
-    updateDriverLocationRow(bookingId, "Sharing stopped on this device. The last shared point could not be cleared while offline.", "Reconnect to clear the last location from the ride.");
+    updateDriverLocationRow(bookingId, t("Sharing stopped on this device. The last shared point could not be cleared while offline.", "Se detuvo el uso compartido en este dispositivo. No se pudo borrar el último punto compartido sin conexión."), t("Reconnect to clear the last location from the ride.", "Vuelve a conectarte para borrar la última ubicación del viaje."));
     return false;
   }
   try {
     await bookingApi.clearDriverLocation({ bookingId });
-    updateDriverLocationRow(bookingId, "Location sharing stopped. The last shared point was cleared.");
+    updateDriverLocationRow(bookingId, t("Location sharing stopped. The last shared point was cleared.", "Se detuvo el uso compartido de ubicación. Se borró el último punto compartido."));
     return true;
   } catch (error) {
     updateDriverLocationRow(
       bookingId,
-      "Sharing stopped on this device. The last shared point could not be cleared yet.",
-      errorMessage(error, "Reconnect and stop sharing again to clear the last location."),
+      t("Sharing stopped on this device. The last shared point could not be cleared yet.", "Se detuvo el uso compartido en este dispositivo. Aún no se pudo borrar el último punto compartido."),
+      errorMessage(error, t("Reconnect and stop sharing again to clear the last location.", "Vuelve a conectarte y detén el uso compartido otra vez para borrar la última ubicación.")),
     );
     return false;
   }
 }
 
-async function stopDriverLocationSharing({ clearRemote = true, message = "Location sharing stopped." } = {}) {
+async function stopDriverLocationSharing({ clearRemote = true, message = t("Location sharing stopped.", "Se detuvo el uso compartido de ubicación.") } = {}) {
   const session = driverLocationSession;
   if (!session) return true;
   driverLocationSession = null;
@@ -5430,15 +6608,15 @@ async function startDriverLocationSharing(bookingId, request) {
     !driverTrackingEnabled || !isActiveRide({ status: request.dataset.bookingStatus })
   ) return;
   if (!navigator.onLine) {
-    updateDriverLocationRow(bookingId, "Connect to the internet before sharing location.");
+    updateDriverLocationRow(bookingId, t("Connect to the internet before sharing location.", "Conéctate a internet antes de compartir tu ubicación."));
     return;
   }
   if (!navigator.geolocation) {
-    updateDriverLocationRow(bookingId, "This browser cannot share location.", "Open Steadlane in a browser with location support.");
+    updateDriverLocationRow(bookingId, t("This browser cannot share location.", "Este navegador no puede compartir la ubicación."), t("Open Steadlane in a browser with location support.", "Abre Steadlane en un navegador compatible con ubicación."));
     return;
   }
   if (driverLocationSession?.bookingId === bookingId) return;
-  if (driverLocationSession) await stopDriverLocationSharing({ clearRemote: true, message: "Location sharing moved to another active ride." });
+  if (driverLocationSession) await stopDriverLocationSharing({ clearRemote: true, message: t("Location sharing moved to another active ride.", "Compartir la ubicación pasó a otro viaje activo.") });
   const session = {
     bookingId,
     watchId: null,
@@ -5449,7 +6627,7 @@ async function startDriverLocationSharing(bookingId, request) {
     lastSentCapturedAt: 0,
   };
   driverLocationSession = session;
-  updateDriverLocationRow(bookingId, "Requesting location permission…");
+  updateDriverLocationRow(bookingId, t("Requesting location permission…", "Solicitando permiso de ubicación…"));
   try {
     session.watchId = navigator.geolocation.watchPosition(
       (position) => {
@@ -5465,12 +6643,12 @@ async function startDriverLocationSharing(bookingId, request) {
       (error) => {
         if (driverLocationSession !== session) return;
         const copy = error.code === error.PERMISSION_DENIED
-          ? "Allow location access in browser settings to share the driver’s approach."
+          ? t("Allow location access in browser settings to share the driver’s approach.", "Permite el acceso a la ubicación en la configuración del navegador para compartir la llegada del conductor.")
           : error.code === error.POSITION_UNAVAILABLE
-            ? "The device could not determine its location. Try again outside or check location services."
-            : "The location request timed out. Try again.";
-        void stopDriverLocationSharing({ clearRemote: true, message: "Location sharing stopped." }).finally(() => {
-          updateDriverLocationRow(bookingId, "Location sharing stopped.", copy);
+            ? t("The device could not determine its location. Try again outside or check location services.", "El dispositivo no pudo determinar su ubicación. Inténtalo al aire libre o revisa los servicios de ubicación.")
+            : t("The location request timed out. Try again.", "La solicitud de ubicación agotó el tiempo de espera. Inténtalo de nuevo.");
+        void stopDriverLocationSharing({ clearRemote: true, message: t("Location sharing stopped.", "Se detuvo el uso compartido de ubicación.") }).finally(() => {
+          updateDriverLocationRow(bookingId, t("Location sharing stopped.", "Se detuvo el uso compartido de ubicación."), copy);
         });
       },
       { enableHighAccuracy: true, maximumAge: 2_000, timeout: 15_000 },
@@ -5478,7 +6656,7 @@ async function startDriverLocationSharing(bookingId, request) {
     session.timer = window.setInterval(() => void sendDriverLocation(session), 5_000);
   } catch {
     driverLocationSession = null;
-    updateDriverLocationRow(bookingId, "Location sharing stopped.", "The browser could not start location updates. Check site permissions and try again.");
+    updateDriverLocationRow(bookingId, t("Location sharing stopped.", "Se detuvo el uso compartido de ubicación."), t("The browser could not start location updates. Check site permissions and try again.", "El navegador no pudo iniciar las actualizaciones de ubicación. Revisa los permisos del sitio e inténtalo de nuevo."));
   }
 }
 
@@ -5499,18 +6677,18 @@ async function handleDriverLifecycle(event) {
   try {
     const result = await bookingApi.updateBookingLifecycle({ bookingId, status });
     const updatedBooking = result?.booking;
-    if (!updatedBooking || updatedBooking.id !== bookingId) throw new Error("The ride status change could not be confirmed.");
+    if (!updatedBooking || updatedBooking.id !== bookingId) throw new Error(t("The ride status change could not be confirmed.", "No se pudo confirmar el cambio de estado del viaje."));
     const finalStatus = String(updatedBooking.status || status).toLowerCase();
-    feedback.textContent = `Ride status updated: ${lifecycleStatusLabel(finalStatus)}.`;
+    feedback.textContent = t(`Ride status updated: ${lifecycleStatusLabel(finalStatus)}.`, `Estado del viaje actualizado: ${lifecycleStatusLabel(finalStatus)}.`);
     feedback.hidden = false;
     request.dataset.bookingStatus = finalStatus;
     if (finalStatus === "completed" && driverLocationSession?.bookingId === bookingId) {
-      await stopDriverLocationSharing({ clearRemote: false, message: "Ride completed. Location sharing stopped and the last point was cleared." });
+      await stopDriverLocationSharing({ clearRemote: false, message: t("Ride completed. Location sharing stopped and the last point was cleared.", "Viaje completado. Se detuvo el uso compartido de ubicación y se borró el último punto.") });
     }
     await loadDriverQueue({ quiet: true });
     if (finalStatus === "completed") void loadDriverEarnings({ quiet: true });
   } catch (error) {
-    errorOutput.textContent = errorMessage(error, "We couldn’t update the ride status. Refresh and try again.");
+    errorOutput.textContent = errorMessage(error, t("We couldn’t update the ride status. Refresh and try again.", "No pudimos actualizar el estado del viaje. Actualiza e inténtalo de nuevo."));
     errorOutput.hidden = false;
     button.disabled = false;
   } finally {
@@ -5532,33 +6710,33 @@ async function handleDriverLocationAction(event) {
 
 function driverStatus(status) {
   const labels = {
-    pending: "New request",
-    accepted: "Accepted by you",
-    assigned: "Accepted by you",
-    driver_en_route: "On the way",
-    arrived: "Arrived at pickup",
-    in_progress: "Ride in progress",
-    completed: "Ride completed",
-    declined: "Declined",
-    cancelled: "Cancelled",
+    pending: t("New request", "Nueva solicitud"),
+    accepted: t("Accepted by you", "Aceptado por ti"),
+    assigned: t("Accepted by you", "Aceptado por ti"),
+    driver_en_route: t("On the way", "En camino"),
+    arrived: t("Arrived at pickup", "Llegó a la recogida"),
+    in_progress: t("Ride in progress", "Viaje en curso"),
+    completed: t("Ride completed", "Viaje completado"),
+    declined: t("Declined", "Rechazada"),
+    cancelled: t("Cancelled", "Cancelado"),
   };
-  return labels[String(status || "").toLowerCase()] || "Status unavailable";
+  return labels[String(status || "").toLowerCase()] || t("Status unavailable", "Estado no disponible");
 }
 
 function driverPaymentCopy(booking) {
   const method = booking?.paymentMethod;
   const status = booking?.paymentStatus;
-  if (status === "reconciliation_required") return "A Stripe payment needs review. Do not collect another payment; contact Steadlane.";
+  if (status === "reconciliation_required") return t("A Stripe payment needs review. Do not collect another payment; contact Steadlane.", "Un pago de Stripe necesita revisión. No cobres otro pago; contacta a Steadlane.");
   if (method === "card") {
-    if (status === "authorized") return "Card hold confirmed. Accepting this ride starts the charge.";
-    if (status === "authorization_pending") return "Complete card authorization so the accepted ride can be charged.";
-    if (["authorization_failed", "authorization_expired"].includes(status)) return "The accepted ride needs a fresh card authorization from the passenger.";
-    if (status === "capture_pending") return "Card charge is processing after acceptance.";
-    if (status === "capture_failed") return "Card charge needs a retry.";
-    if (status === "paid") return "Stripe confirmed the card charge.";
-    return "Card payment status is being checked.";
+    if (status === "authorized") return t("Card hold confirmed. Accepting this ride starts the charge.", "Retención de tarjeta confirmada. Aceptar este viaje inicia el cobro.");
+    if (status === "authorization_pending") return t("Complete card authorization so the accepted ride can be charged.", "Completa la autorización de tarjeta para que se pueda cobrar el viaje aceptado.");
+    if (["authorization_failed", "authorization_expired"].includes(status)) return t("The accepted ride needs a fresh card authorization from the passenger.", "El viaje aceptado necesita una nueva autorización de tarjeta del pasajero.");
+    if (status === "capture_pending") return t("Card charge is processing after acceptance.", "El cobro a la tarjeta se está procesando después de la aceptación.");
+    if (status === "capture_failed") return t("Card charge needs a retry.", "El cobro a la tarjeta necesita reintentarse.");
+    if (status === "paid") return t("Stripe confirmed the card charge.", "Stripe confirmó el cobro a la tarjeta.");
+    return t("Card payment status is being checked.", "Se está revisando el estado del pago con tarjeta.");
   }
-  return "This ride has an unsupported payment method. Do not collect a separate payment; contact Steadlane.";
+  return t("This ride has an unsupported payment method. Do not collect a separate payment; contact Steadlane.", "Este viaje tiene un método de pago no admitido. No cobres un pago separado; contacta a Steadlane.");
 }
 
 function driverActionAllowed(action, request) {
@@ -5581,14 +6759,14 @@ function renderDriverBookings(bookings) {
     request.dataset.paymentMethod = String(booking.paymentMethod || "").toLowerCase();
     request.dataset.paymentStatus = String(booking.paymentStatus || "").toLowerCase();
     fragment.querySelector("[data-request-heading]").textContent =
-      `${booking.pickupLabel || "Pickup"} → ${booking.destinationLabel || "Destination"}`;
+      `${booking.pickupLabel || t("Pickup", "Recogida")} → ${booking.destinationLabel || t("Destination", "Destino")}`;
     fragment.querySelector("[data-request-status]").textContent = driverStatus(booking.status);
-    fragment.querySelector("[data-request-pickup]").textContent = booking.pickupLabel || "Pickup unavailable";
-    fragment.querySelector("[data-request-destination]").textContent = booking.destinationLabel || "Destination unavailable";
+    fragment.querySelector("[data-request-pickup]").textContent = booking.pickupLabel || t("Pickup unavailable", "Recogida no disponible");
+    fragment.querySelector("[data-request-destination]").textContent = booking.destinationLabel || t("Destination unavailable", "Destino no disponible");
     fragment.querySelector("[data-request-time]").textContent = formatPickupTime(booking.pickupAt);
-    fragment.querySelector("[data-request-passengers]").textContent = `${booking.passengerCount} ${booking.passengerCount === 1 ? "passenger" : "passengers"}`;
+    fragment.querySelector("[data-request-passengers]").textContent = `${booking.passengerCount} ${booking.passengerCount === 1 ? t("passenger", "pasajero") : t("passengers", "pasajeros")}`;
     fragment.querySelector("[data-request-route]").textContent =
-      `${Number(booking.distanceMiles).toFixed(1)} mi · ${Math.round(Number(booking.durationMinutes))} min`;
+      t(`${Number(booking.distanceMiles).toFixed(1)} mi · ${Math.round(Number(booking.durationMinutes))} min`, `${Number(booking.distanceMiles).toFixed(1)} mi · ${Math.round(Number(booking.durationMinutes))} min`);
     const routeStatusValue = String(booking.status || "").toLowerCase();
     if (["accepted", "assigned", "driver_en_route", "arrived", "in_progress"].includes(routeStatusValue)) {
       const pickup = !["arrived", "in_progress"].includes(routeStatusValue);
@@ -5601,7 +6779,7 @@ function renderDriverBookings(bookings) {
         link.href = "https://www.google.com/maps/dir/?" + params;
         link.target = "_blank";
         link.rel = "noopener noreferrer";
-        link.textContent = pickup ? "Navigate to pickup in Google Maps" : "Navigate trip in Google Maps";
+        link.textContent = pickup ? t("Navigate to pickup in Google Maps", "Ir a la recogida en Google Maps") : t("Navigate trip in Google Maps", "Ir al viaje en Google Maps");
         request.append(link);
       }
     }
@@ -5614,21 +6792,21 @@ function renderDriverBookings(bookings) {
     const estimate = driverRouteEstimates.get(booking.id);
     roadDistance.textContent = driverRouteEstimatesEnabled && canEstimateRoute
       ? driverRouteEstimateCopy(booking.id, "distance")
-      : "Road estimate unavailable while this feature is off.";
+      : t("Road estimate unavailable while this feature is off.", "El estimado por carretera no está disponible mientras esta función esté desactivada.");
     roadEta.textContent = driverRouteEstimatesEnabled && canEstimateRoute
       ? driverRouteEstimateCopy(booking.id, "eta")
-      : "Road estimate unavailable while this feature is off.";
+      : t("Road estimate unavailable while this feature is off.", "El estimado por carretera no está disponible mientras esta función esté desactivada.");
     estimateButton.hidden = !driverRouteEstimatesEnabled || !canEstimateRoute;
     estimateButton.dataset.bookingId = booking.id;
     estimateButton.disabled = !driverRouteEstimatesEnabled || !canEstimateRoute ||
       !navigator.onLine || !driverDistanceFix || driverRouteEstimateRequests.has(booking.id);
-    estimateButton.textContent = estimate?.route ? "Refresh road estimate" : "Estimate road distance + ETA";
+    estimateButton.textContent = estimate?.route ? t("Refresh road estimate", "Actualizar estimado por carretera") : t("Estimate road distance + ETA", "Estimar distancia por carretera + hora de llegada");
     estimateStatus.hidden = !driverRouteEstimatesEnabled || !canEstimateRoute ||
       (!driverRouteEstimateRequests.has(booking.id) && !estimate?.error && !estimate?.mapError);
     estimateStatus.textContent = estimate?.error ||
-      (estimate?.mapError ? "Road distance and ETA are ready, but the map could not load." :
-        driverRouteEstimateRequests.has(booking.id) ? "Finding road distance and ETA…" :
-          estimate?.route ? "Origin sent once through Steadlane to the routing provider. It is not stored as ride tracking." : "");
+      (estimate?.mapError ? t("Road distance and ETA are ready, but the map could not load.", "La distancia y el tiempo por carretera están listos, pero el mapa no se pudo cargar.") :
+        driverRouteEstimateRequests.has(booking.id) ? t("Finding road distance and ETA…", "Buscando la distancia y el tiempo por carretera…") :
+          estimate?.route ? t("Origin sent once through Steadlane to the routing provider. It is not stored as ride tracking.", "Origen enviado una vez a través de Steadlane al proveedor de rutas. No se guarda como seguimiento del viaje.") : "");
     const mapShell = fragment.querySelector("[data-driver-request-map-shell]");
     const mapElement = fragment.querySelector("[data-driver-offer-route-map]");
     mapShell.hidden = !estimate?.route;
@@ -5639,7 +6817,7 @@ function renderDriverBookings(bookings) {
     const feedback = fragment.querySelector("[data-request-feedback]");
     if (booking.passengerName || booking.passengerPhone) {
       const contact = [booking.passengerName, booking.passengerPhone].filter(Boolean).join(" · ");
-      feedback.textContent = `Passenger contact: ${contact}`;
+      feedback.textContent = t(`Passenger contact: ${contact}`, `Contacto del pasajero: ${contact}`);
       feedback.hidden = false;
     }
 
@@ -5651,7 +6829,7 @@ function renderDriverBookings(bookings) {
       const cancel = document.createElement("button");
       cancel.type = "button";
       cancel.className = "button button--quiet";
-      cancel.textContent = "Cancel and refund passenger";
+      cancel.textContent = t("Cancel and refund passenger", "Cancelar y reembolsar al pasajero");
       cancel.addEventListener("click", () => cancelAcceptedRide(booking, true, cancel));
       fragment.querySelector("[data-driver-lifecycle]").after(cancel);
     }
@@ -5662,22 +6840,22 @@ function renderDriverBookings(bookings) {
     lifecycleButton.dataset.bookingId = booking.id;
     lifecycleButton.textContent = nextStatus
       ? nextStatus === "driver_en_route"
-        ? isOnOtherRide ? "Done with ride — I’m on the way" : "I’m on the way"
+        ? isOnOtherRide ? t("Done with ride — I’m on the way", "Terminé el viaje — voy en camino") : t("I’m on the way", "Voy en camino")
         : nextLifecycleLabel(nextStatus)
-      : "Update ride status";
+      : t("Update ride status", "Actualizar estado del viaje");
     lifecycleButton.hidden = !rideLifecycleEnabled || !nextStatus;
     lifecycleButton.disabled = !navigator.onLine || !rideLifecycleEnabled || !nextStatus;
     if (rideLifecycleEnabled && bookingStatusValue === "assigned") {
       if (isOnOtherRide) {
         const lifecycleFeedback = fragment.querySelector("[data-driver-lifecycle-feedback]");
-        lifecycleFeedback.textContent = "Marked as currently on another ride. The customer was notified and can cancel for free until you tap that you’re on the way.";
+        lifecycleFeedback.textContent = t("Marked as currently on another ride. The customer was notified and can cancel for free until you tap that you’re on the way.", "Marcado como actualmente en otro viaje. Se notificó al cliente y puede cancelar sin costo hasta que toques que vas en camino.");
         lifecycleFeedback.hidden = false;
       } else {
         const busyButton = document.createElement("button");
         busyButton.type = "button";
         busyButton.className = "button button--quiet";
         busyButton.dataset.bookingId = booking.id;
-        busyButton.textContent = "Currently on a ride";
+        busyButton.textContent = t("Currently on a ride", "Actualmente en un viaje");
         busyButton.disabled = !navigator.onLine || !rideLifecycleEnabled;
         busyButton.addEventListener("click", async () => {
           if (busyButton.disabled || !navigator.onLine || !bookingApi) return;
@@ -5688,7 +6866,7 @@ function renderDriverBookings(bookings) {
             await loadDriverQueue({ quiet: true });
           } catch (error) {
             if (errorOutput) {
-              errorOutput.textContent = errorMessage(error, "We couldn’t update your ride status. Refresh and try again.");
+              errorOutput.textContent = errorMessage(error, t("We couldn’t update your ride status. Refresh and try again.", "No pudimos actualizar el estado de tu viaje. Actualiza e inténtalo de nuevo."));
               errorOutput.hidden = false;
             }
             busyButton.disabled = false;
@@ -5699,7 +6877,7 @@ function renderDriverBookings(bookings) {
     }
     if (!rideLifecycleEnabled && isActiveRide(booking)) {
       const lifecycleFeedback = fragment.querySelector("[data-driver-lifecycle-feedback]");
-      lifecycleFeedback.textContent = "Ride status updates are disabled until their launch gates pass.";
+      lifecycleFeedback.textContent = t("Ride status updates are disabled until their launch gates pass.", "Las actualizaciones del estado del viaje están desactivadas hasta que se cumplan los requisitos de lanzamiento.");
       lifecycleFeedback.hidden = false;
     }
 
@@ -5716,14 +6894,17 @@ function renderDriverBookings(bookings) {
     locationStart.disabled = !driverTrackingEnabled || !navigator.onLine;
     locationStop.disabled = !sharing;
     locationStatus.textContent = sharing
-      ? driverLocationSession.displayStatus || "Location sharing is active while this page stays open."
+      ? driverLocationSession.displayStatus || t("Location sharing is active while this page stays open.", "La ubicación se comparte mientras esta página siga abierta.")
       : driverTrackingEnabled
-        ? "Location is not being shared."
-        : "Location sharing is disabled until its launch gates pass.";
+        ? t("Location is not being shared.", "No se está compartiendo la ubicación.")
+        : t("Location sharing is disabled until its launch gates pass.", "Compartir la ubicación está desactivado hasta que se cumplan los requisitos de lanzamiento.");
     const locationError = fragment.querySelector("[data-driver-location-error]");
     locationError.textContent = sharing ? driverLocationSession.displayError || "" : "";
     locationError.hidden = !sharing || !driverLocationSession.displayError;
     list.append(fragment);
+    renderDriverRideSafety(booking.id, routeStatusValue);
+    renderDriverQuickMessages(booking.id, routeStatusValue);
+    if (activeRideStatuses.has(routeStatusValue)) void loadQuickMessages(booking.id);
     if (estimate?.route) {
       try {
         const map = createRouteMap(mapElement);
@@ -5733,12 +6914,12 @@ function renderDriverBookings(bookings) {
           if (current?.route === estimate.route) {
             driverRouteEstimates.set(booking.id, { ...current, mapError: true });
             estimateStatus.hidden = false;
-            estimateStatus.textContent = "Road distance and ETA are ready, but the map could not load.";
+            estimateStatus.textContent = t("Road distance and ETA are ready, but the map could not load.", "La distancia y el tiempo por carretera están listos, pero el mapa no se pudo cargar.");
           }
         });
       } catch {
         estimateStatus.hidden = false;
-        estimateStatus.textContent = "Road distance and ETA are ready, but the map could not load.";
+        estimateStatus.textContent = t("Road distance and ETA are ready, but the map could not load.", "La distancia y el tiempo por carretera están listos, pero el mapa no se pudo cargar.");
       }
     }
   }
@@ -5747,7 +6928,7 @@ function renderDriverBookings(bookings) {
   hidden("#driver-empty", bookings.length > 0);
 }
 
-function clearDriverDistanceFix(message = "Location has not been requested.") {
+function clearDriverDistanceFix(message = t("Location has not been requested.", "No se ha solicitado la ubicación.")) {
   if (driverDistanceExpiryTimer !== null) window.clearTimeout(driverDistanceExpiryTimer);
   driverDistanceExpiryTimer = null;
   driverDistanceFix = null;
@@ -5759,7 +6940,7 @@ function clearDriverDistanceFix(message = "Location has not been requested.") {
   text("#driver-distance-status", message);
   const locationButton = $("#driver-distance-button");
   locationButton.disabled = !driverRouteEstimatesEnabled || !navigator.onLine;
-  locationButton.textContent = "Allow one-time location for route estimates";
+  locationButton.textContent = t("Allow one-time location for route estimates", "Permitir ubicación una vez para estimaciones de ruta");
   if (!driverView.hidden && currentDriverBookings.length) renderDriverBookings(currentDriverBookings);
 }
 
@@ -5771,17 +6952,17 @@ function requestDriverDistanceFix() {
   const button = $("#driver-distance-button");
   const status = $("#driver-distance-status");
   if (!navigator.geolocation) {
-    status.textContent = "This browser does not support a location check.";
+    status.textContent = t("This browser does not support a location check.", "Este navegador no admite la comprobación de ubicación.");
     return;
   }
-  clearDriverDistanceFix("Requesting one current location fix. It stays on this page until you ask for an estimate.");
+  clearDriverDistanceFix(t("Requesting one current location fix. It stays on this page until you ask for an estimate.", "Solicitando una lectura de ubicación actual. Permanece en esta página hasta que pidas un estimado."));
   button.disabled = true;
-  status.textContent = "Requesting one location fix. No coordinates are sent until you request a pickup estimate.";
+  status.textContent = t("Requesting one location fix. No coordinates are sent until you request a pickup estimate.", "Solicitando una lectura de ubicación. No se envían coordenadas hasta que solicites un estimado de recogida.");
   try {
     navigator.geolocation.getCurrentPosition((position) => {
     button.disabled = false;
     if (driverView.hidden || document.hidden || signedInRole !== "driver") {
-      clearDriverDistanceFix("Location fix discarded because the Driver page is no longer open.");
+      clearDriverDistanceFix(t("Location fix discarded because the Driver page is no longer open.", "Se descartó la ubicación porque la página de conductor ya no está abierta."));
       return;
     }
     const latitude = position.coords.latitude;
@@ -5790,46 +6971,46 @@ function requestDriverDistanceFix() {
       !Number.isFinite(latitude) || !Number.isFinite(longitude) ||
       latitude < -90 || latitude > 90 || longitude < -180 || longitude > 180
     ) {
-      status.textContent = "The browser returned an invalid location. Try again.";
+      status.textContent = t("The browser returned an invalid location. Try again.", "El navegador devolvió una ubicación no válida. Inténtalo de nuevo.");
       return;
     }
     if (driverDistanceExpiryTimer !== null) window.clearTimeout(driverDistanceExpiryTimer);
     const capturedAt = Date.now();
     driverDistanceFix = { latitude, longitude, capturedAt };
-    const time = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" }).format(new Date(capturedAt));
-    status.textContent = "One-time fix captured at " + time + ". It stays in page memory for up to five minutes. Requesting an estimate sends the origin once through Steadlane to the routing provider; it is not stored as ride tracking.";
-    button.textContent = "Refresh one-time location";
+    const time = new Intl.DateTimeFormat(appLocale(), { hour: "numeric", minute: "2-digit" }).format(new Date(capturedAt));
+    status.textContent = t("One-time fix captured at ", "Ubicación única capturada a las ") + time + t(". It stays in page memory for up to five minutes. Requesting an estimate sends the origin once through Steadlane to the routing provider; it is not stored as ride tracking.", ". Permanece en la memoria de la página hasta cinco minutos. Al solicitar un estimado, el origen se envía una vez a través de Steadlane al proveedor de rutas; no se guarda como seguimiento del viaje.");
+    button.textContent = t("Refresh one-time location", "Actualizar ubicación por única vez");
     renderDriverBookings(currentDriverBookings);
     driverDistanceExpiryTimer = window.setTimeout(() => {
       if (driverDistanceFix?.capturedAt === capturedAt) {
-        clearDriverDistanceFix("The one-time location fix expired. Allow location again for a new estimate.");
+        clearDriverDistanceFix(t("The one-time location fix expired. Allow location again for a new estimate.", "La lectura de ubicación por única vez venció. Permite la ubicación de nuevo para obtener otro estimado."));
       }
     }, 5 * 60_000);
   }, (error) => {
     button.disabled = false;
     status.textContent = error.code === error.PERMISSION_DENIED
-      ? "Location access was denied. Allow it in browser settings, then try again."
+      ? t("Location access was denied. Allow it in browser settings, then try again.", "Se denegó el acceso a la ubicación. Permítelo en la configuración del navegador e inténtalo de nuevo.")
       : error.code === error.POSITION_UNAVAILABLE
-        ? "The device could not determine its location. Try again outside or check location services."
-        : "The location request timed out. Try again.";
+        ? t("The device could not determine its location. Try again outside or check location services.", "El dispositivo no pudo determinar su ubicación. Inténtalo al aire libre o revisa los servicios de ubicación.")
+        : t("The location request timed out. Try again.", "La solicitud de ubicación agotó el tiempo de espera. Inténtalo de nuevo.");
     }, { enableHighAccuracy: false, maximumAge: 0, timeout: 15_000 });
   } catch {
     button.disabled = false;
-    status.textContent = "The browser could not start a location check. Use a secure page and allow location access, then try again.";
+    status.textContent = t("The browser could not start a location check. Use a secure page and allow location access, then try again.", "El navegador no pudo iniciar una comprobación de ubicación. Usa una página segura, permite el acceso a la ubicación e inténtalo de nuevo.");
   }
 }
 
 function driverRouteEstimateCopy(bookingId, field) {
   if (!driverDistanceFix || Date.now() - driverDistanceFix.capturedAt > 5 * 60_000) {
-    return "Allow one-time location to request a road estimate.";
+    return t("Allow one-time location to request a road estimate.", "Permite la ubicación por única vez para solicitar un estimado por carretera.");
   }
   const estimate = driverRouteEstimates.get(bookingId);
-  if (driverRouteEstimateRequests.has(bookingId)) return "Finding road distance and ETA…";
+  if (driverRouteEstimateRequests.has(bookingId)) return t("Finding road distance and ETA…", "Buscando la distancia y el tiempo por carretera…");
   if (estimate?.error) return estimate.error;
-  if (!estimate?.route) return "Choose Estimate road distance + ETA to request this route.";
+  if (!estimate?.route) return t("Choose Estimate road distance + ETA to request this route.", "Elige Estimar distancia y tiempo por carretera para solicitar esta ruta.");
   const route = estimate.route;
-  if (field === "distance") return (route.distanceMeters / 1609.344).toFixed(1) + " mi by road";
-  return Math.max(1, Math.round(route.durationSeconds / 60)) + " min by road · estimate";
+  if (field === "distance") return (route.distanceMeters / 1609.344).toFixed(1) + t(" mi by road", " mi por carretera");
+  return Math.max(1, Math.round(route.durationSeconds / 60)) + t(" min by road · estimate", " min por carretera · estimado");
 }
 
 async function requestDriverRouteEstimate(button) {
@@ -5844,7 +7025,7 @@ async function requestDriverRouteEstimate(button) {
     driverRouteEstimateRequests.has(bookingId)
   ) return;
   if (!driverDistanceFix || Date.now() - driverDistanceFix.capturedAt > 5 * 60_000) {
-    text("#driver-distance-status", "Allow one-time location before requesting a pickup estimate.");
+    text("#driver-distance-status", t("Allow one-time location before requesting a pickup estimate.", "Permite la ubicación por única vez antes de solicitar un estimado de recogida."));
     $("#driver-distance-button").focus();
     return;
   }
@@ -5853,7 +7034,7 @@ async function requestDriverRouteEstimate(button) {
   driverRouteEstimateRequests.add(bookingId);
   driverRouteEstimates.set(bookingId, null);
   status.hidden = false;
-  status.textContent = "Sending one-time origin to Steadlane and the routing provider for a road route…";
+  status.textContent = t("Sending one-time origin to Steadlane and the routing provider for a road route…", "Enviando el origen por única vez a Steadlane y al proveedor de rutas para calcular una ruta por carretera…");
   renderDriverBookings(currentDriverBookings);
   try {
     const result = await bookingApi.getDriverRouteEstimate({
@@ -5874,11 +7055,11 @@ async function requestDriverRouteEstimate(button) {
         !Number.isFinite(point[0]) || !Number.isFinite(point[1]) ||
         point[0] < -180 || point[0] > 180 || point[1] < -90 || point[1] > 90
       )
-    ) throw new Error("The route service returned an invalid road estimate.");
+    ) throw new Error(t("The route service returned an invalid road estimate.", "El servicio de rutas devolvió un estimado por carretera no válido."));
     driverRouteEstimates.set(bookingId, { route, fetchedAt: Date.now() });
   } catch (error) {
     if (sequence !== driverRouteRequestSequence) return;
-    driverRouteEstimates.set(bookingId, { error: errorMessage(error, "We couldn’t calculate the road estimate. Try again.") });
+    driverRouteEstimates.set(bookingId, { error: errorMessage(error, t("We couldn’t calculate the road estimate. Try again.", "No pudimos calcular el estimado por carretera. Inténtalo de nuevo.")) });
   } finally {
     driverRouteEstimateRequests.delete(bookingId);
     if (sequence === driverRouteRequestSequence) renderDriverBookings(currentDriverBookings);
@@ -5895,7 +7076,7 @@ function showDriverOfferDialog(bookings) {
     const item = document.createElement("li");
     item.dataset.bookingId = booking.id;
     const route = document.createElement("strong");
-    route.textContent = `${booking.pickupLabel || "Pickup"} → ${booking.destinationLabel || "Destination"}`;
+    route.textContent = `${booking.pickupLabel || t("Pickup", "Recogida")} → ${booking.destinationLabel || t("Destination", "Destino")}`;
     const time = document.createElement("span");
     time.textContent = ` · ${formatPickupTime(booking.pickupAt)}`;
     item.append(route, time);
@@ -5917,7 +7098,7 @@ async function loadDriverQueue({ quiet = false } = {}) {
     if (!navigator.onLine && !quiet) {
       hidden("#driver-loading", true);
       hidden("#driver-empty", false);
-      text("#driver-empty", "Connect to the internet to load ride requests.");
+      text("#driver-empty", t("Connect to the internet to load ride requests.", "Conéctate a internet para cargar las solicitudes de viaje."));
     }
     return;
   }
@@ -5956,7 +7137,7 @@ async function loadDriverQueue({ quiet = false } = {}) {
     ) {
       await stopDriverLocationSharing({
         clearRemote: false,
-        message: "Location sharing stopped because this ride is no longer active.",
+        message: t("Location sharing stopped because this ride is no longer active.", "Se detuvo el uso compartido de ubicación porque este viaje ya no está activo."),
       });
     }
     hidden("#driver-loading", true);
@@ -5967,7 +7148,7 @@ async function loadDriverQueue({ quiet = false } = {}) {
     hidden("#driver-empty", true);
     hidden("#driver-error", false);
     hidden("#driver-retry-button", false);
-    text("#driver-error", errorMessage(error, "We couldn’t load requests. Try again."));
+    text("#driver-error", errorMessage(error, t("We couldn’t load requests. Try again.", "No pudimos cargar las solicitudes. Inténtalo de nuevo.")));
   } finally {
     if (requestSequence === driverQueueRequestSequence) isLoadingDriverQueue = false;
   }
@@ -6000,7 +7181,7 @@ async function loadDriverAvailability() {
   try {
     const result = await bookingApi.getDriverAvailability();
     const availability = Array.isArray(result) ? result : result?.availability;
-    if (!Array.isArray(availability)) throw new Error("The availability schedule could not be read.");
+    if (!Array.isArray(availability)) throw new Error(t("The availability schedule could not be read.", "No se pudo leer el horario de disponibilidad."));
     const byDay = new Map(availability.map((item) => [Number(item.dayOfWeek), item]));
     for (let day = 1; day <= 7; day += 1) {
       const row = $(`[data-availability-day="${day}"]`);
@@ -6021,7 +7202,7 @@ async function loadDriverAvailability() {
   } catch (error) {
     hidden("#availability-error", false);
     hidden("#availability-retry-button", false);
-    text("#availability-error", errorMessage(error, "We couldn’t load your availability. Try again."));
+    text("#availability-error", errorMessage(error, t("We couldn’t load your availability. Try again.", "No pudimos cargar tu disponibilidad. Inténtalo de nuevo.")));
   } finally {
     hidden("#availability-loading", true);
     isLoadingAvailability = false;
@@ -6033,7 +7214,7 @@ async function saveDriverAvailability(event) {
   event.preventDefault();
   if (signedInRole !== "driver" || !bookingApi || !navigator.onLine || isSavingAvailability) return;
   if (!driverAvailabilityLoaded) {
-    setFormError($("#availability-form-error"), "Load your saved weekly availability before saving changes.");
+    setFormError($("#availability-form-error"), t("Load your saved weekly availability before saving changes.", "Carga tu disponibilidad semanal guardada antes de guardar los cambios."));
     return;
   }
   const rows = $$(".availability-day");
@@ -6048,15 +7229,15 @@ async function saveDriverAvailability(event) {
     end.setCustomValidity("");
     if (!checkbox.checked) continue;
     if (!start.value || !end.value) {
-      (start.value ? end : start).setCustomValidity("Choose both a start and end time.");
+      (start.value ? end : start).setCustomValidity(t("Choose both a start and end time.", "Elige una hora de inicio y una de fin."));
       (start.value ? end : start).focus();
-      setFormError($("#availability-form-error"), `${row.querySelector("span").textContent} needs a start and end time.`);
+      setFormError($("#availability-form-error"), t(`${row.querySelector("span").textContent} needs a start and end time.`, `${row.querySelector("span").textContent} necesita una hora de inicio y una de fin.`));
       return;
     }
     if (end.value !== "00:00" && end.value <= start.value) {
-      end.setCustomValidity("End time must be later than start time. Overnight availability is not supported.");
+      end.setCustomValidity(t("End time must be later than start time. Overnight availability is not supported.", "La hora de fin debe ser posterior a la hora de inicio. No se admite disponibilidad nocturna."));
       end.focus();
-      setFormError($("#availability-form-error"), `${row.querySelector("span").textContent} must end later than it starts. Overnight windows aren’t supported.`);
+      setFormError($("#availability-form-error"), t(`${row.querySelector("span").textContent} must end later than it starts. Overnight windows aren’t supported.`, `${row.querySelector("span").textContent} debe terminar después de empezar. No se admiten horarios nocturnos.`));
       return;
     }
     availability.push({ dayOfWeek: day, startTime: start.value, endTime: end.value === "00:00" ? "24:00" : end.value });
@@ -6064,16 +7245,16 @@ async function saveDriverAvailability(event) {
 
   isSavingAvailability = true;
   $("#save-availability-button").disabled = true;
-  text("#availability-save-status", "Saving your weekly availability…");
+  text("#availability-save-status", t("Saving your weekly availability…", "Guardando tu disponibilidad semanal…"));
   try {
     const result = await bookingApi.saveDriverAvailability({ availability });
     const saved = Array.isArray(result) ? result : result?.availability;
-    if (!Array.isArray(saved)) throw new Error("The service did not confirm the availability schedule.");
-    text("#availability-save-status", "Availability saved.");
+    if (!Array.isArray(saved)) throw new Error(t("The service did not confirm the availability schedule.", "El servicio no confirmó el horario de disponibilidad."));
+    text("#availability-save-status", t("Availability saved.", "Disponibilidad guardada."));
     hidden("#availability-empty", saved.length > 0);
     hidden("#availability-error", true);
   } catch (error) {
-    setFormError($("#availability-form-error"), errorMessage(error, "We couldn’t save your availability. Try again."));
+    setFormError($("#availability-form-error"), errorMessage(error, t("We couldn’t save your availability. Try again.", "No pudimos guardar tu disponibilidad. Inténtalo de nuevo.")));
     text("#availability-save-status", "");
   } finally {
     isSavingAvailability = false;
@@ -6082,6 +7263,19 @@ async function saveDriverAvailability(event) {
 }
 
 async function handleDriverAction(event) {
+  const messagesRetry = event.target.closest("[data-driver-messages-retry]");
+  if (messagesRetry) {
+    const request = messagesRetry.closest("[data-driver-request]");
+    if (request?.dataset.bookingId) void loadQuickMessages(request.dataset.bookingId, { force: true });
+    return;
+  }
+  const quickMessageButton = event.target.closest("[data-quick-message]");
+  if (quickMessageButton) {
+    if (quickMessageButton.disabled) return;
+    const request = quickMessageButton.closest("[data-driver-request]");
+    if (request?.dataset.bookingId) void sendQuickMessage(request.dataset.bookingId, quickMessageButton.dataset.quickMessage);
+    return;
+  }
   const estimateButton = event.target.closest("[data-driver-route-estimate]");
   if (estimateButton) {
     await requestDriverRouteEstimate(estimateButton);
@@ -6105,14 +7299,14 @@ async function handleDriverAction(event) {
   const buttons = [...request.querySelectorAll("[data-action]")];
   buttons.forEach((item) => (item.disabled = true));
   feedback.hidden = false;
-  feedback.textContent = action === "accept" ? "Accepting request…" : "Declining request…";
+  feedback.textContent = action === "accept" ? t("Accepting request…", "Aceptando solicitud…") : t("Declining request…", "Rechazando solicitud…");
 
   try {
     await bookingApi.respondToBooking({ bookingId, decision: action });
-    text("#driver-action-status", action === "accept" ? "Ride accepted." : "Ride declined.");
+    text("#driver-action-status", action === "accept" ? t("Ride accepted.", "Viaje aceptado.") : t("Ride declined.", "Viaje rechazado."));
     await loadDriverQueue({ quiet: true });
   } catch (error) {
-    feedback.textContent = errorMessage(error, "We couldn’t update this request. Refresh the list and try again.");
+    feedback.textContent = errorMessage(error, t("We couldn’t update this request. Refresh the list and try again.", "No pudimos actualizar esta solicitud. Actualiza la lista e inténtalo de nuevo."));
     buttons.forEach((item) => {
       item.disabled = !navigator.onLine || !driverActionAllowed(item.dataset.action, request);
     });
@@ -6126,18 +7320,19 @@ async function synchronizeSession(session) {
   }
   const sequence = ++sessionSequence;
   if (!session?.access_token) {
-    if (driverLocationSession) void stopDriverLocationSharing({ clearRemote: true, message: "Location sharing stopped because you signed out." });
+    if (driverLocationSession) void stopDriverLocationSharing({ clearRemote: true, message: t("Location sharing stopped because you signed out.", "Se detuvo el uso compartido de ubicación porque cerraste sesión.") });
     clearPassengerSessionState();
     sessionUserId = null;
-    if (currentQuote?.id) invalidateRouteAndQuote("You’re signed out. Get a new public estimate or sign in to request a ride.");
+    if (currentQuote?.id) invalidateRouteAndQuote(t("You’re signed out. Get a new public estimate or sign in to request a ride.", "Cerraste sesión. Obtén un estimado público nuevo o inicia sesión para solicitar un viaje."));
     showPublicPlanner();
     return;
   }
 
   const nextUserId = session.user?.id || null;
   if (sessionUserId && nextUserId && sessionUserId !== nextUserId) {
-    if (driverLocationSession) void stopDriverLocationSharing({ clearRemote: true, message: "Location sharing stopped because the account changed." });
+    if (driverLocationSession) void stopDriverLocationSharing({ clearRemote: true, message: t("Location sharing stopped because the account changed.", "Se detuvo el uso compartido de ubicación porque cambió la cuenta.") });
     clearPassengerSessionState();
+    clearSavedPlaces();
   }
   sessionUserId = nextUserId;
 
@@ -6156,7 +7351,7 @@ async function synchronizeSession(session) {
     if (isCustomerMode()) void loadHistory({ quiet: true });
   } catch (error) {
     if (sequence !== sessionSequence) return;
-    const message = errorMessage(error, "We couldn’t verify this account.");
+    const message = errorMessage(error, t("We couldn’t verify this account.", "No pudimos verificar esta cuenta."));
     await authClient.auth.signOut();
     showAuthView(message);
   }
@@ -6175,13 +7370,13 @@ async function loadPublicPricing() {
       !rates ||
       ![rates.baseFare, rates.perMile, rates.perMinute, rates.minimumFare, rates.bookingFee].every(Number.isFinite) ||
       !(rates.stopFeePerStop === null || Number.isFinite(rates.stopFeePerStop))
-    ) throw new Error("The rate schedule is incomplete.");
+    ) throw new Error(t("The rate schedule is incomplete.", "El esquema de tarifas está incompleto."));
     renderPricingSchedule(result);
   } catch (error) {
     hidden("#pricing-list", true);
     hidden("#pricing-error", false);
     hidden("#pricing-retry-button", false);
-    text("#pricing-error", errorMessage(error, "Sample rates are unavailable right now."));
+    text("#pricing-error", errorMessage(error, t("Sample rates are unavailable right now.", "Las tarifas de muestra no están disponibles en este momento.")));
   } finally {
     hidden("#pricing-loading", true);
   }
@@ -6191,12 +7386,12 @@ function renderPricingSchedule(result) {
   currentRateSchedule = result;
   const { rates, currency } = result;
   text("#rate-base", formatCurrency(rates.baseFare, currency));
-  text("#rate-mile", `${formatCurrency(rates.perMile, currency)} / mile`);
-  text("#rate-minute", `${formatCurrency(rates.perMinute, currency)} / minute`);
+  text("#rate-mile", t(`${formatCurrency(rates.perMile, currency)} / mile`, `${formatCurrency(rates.perMile, currency)} / milla`));
+  text("#rate-minute", t(`${formatCurrency(rates.perMinute, currency)} / minute`, `${formatCurrency(rates.perMinute, currency)} / minuto`));
   text("#rate-minimum", formatCurrency(rates.minimumFare, currency));
   text("#rate-booking", formatCurrency(rates.bookingFee, currency));
   hidden("#rate-stop-row", false);
-  text("#rate-stop", rates.stopFeePerStop === null ? "Not set" : formatCurrency(rates.stopFeePerStop, currency));
+  text("#rate-stop", rates.stopFeePerStop === null ? t("Not set", "Sin definir") : formatCurrency(rates.stopFeePerStop, currency));
   hidden("#pricing-list", false);
   const form = $("#owner-rate-form");
   form.hidden = !pricingAdmin;
@@ -6220,7 +7415,7 @@ function setDriverDirectoryBusy(busy) {
 }
 
 function applyDriverDirectoryProfile(profile) {
-  if (!profile || typeof profile !== "object") throw new Error("The driver profile response was incomplete.");
+  if (!profile || typeof profile !== "object") throw new Error(t("The driver profile response was incomplete.", "La respuesta del perfil del conductor estaba incompleta."));
   const vehicle = profile.vehicle && typeof profile.vehicle === "object" ? profile.vehicle : {};
   $("#driver-directory-visible").checked = profile.visible === true;
   $("#driver-directory-name").value = profile.displayName || "";
@@ -6234,8 +7429,8 @@ function applyDriverDirectoryProfile(profile) {
   driverProfilePhotoAvailable = profile.photoAvailable === true;
   hidden("#driver-profile-photo-existing", !driverProfilePhotoAvailable);
   text("#driver-profile-photo-existing", driverProfilePhotoAvailable
-    ? "A private profile photo is saved. It is shown only to the passenger assigned to your ride."
-    : "No profile photo is saved.");
+    ? t("A private profile photo is saved. It is shown only to the passenger assigned to your ride.", "Hay una foto de perfil privada guardada. Solo la ve el pasajero asignado a tu viaje.")
+    : t("No profile photo is saved.", "No hay una foto de perfil guardada."));
   hidden("#driver-profile-photo-remove", !driverProfilePhotoAvailable);
   updateDriverProfileRequiredState();
 }
@@ -6243,12 +7438,12 @@ function applyDriverDirectoryProfile(profile) {
 function updateDriverProfileRequiredState() {
   const visible = $("#driver-directory-visible").checked;
   const requirements = [
-    ["#driver-directory-name", "Enter the name customers will see."],
-    ["#driver-hometown", "Enter a hometown, not a street address."],
-    ["#driver-vehicle-make", "Enter your vehicle make."],
-    ["#driver-vehicle-model", "Enter your vehicle model."],
-    ["#driver-vehicle-color", "Enter your vehicle color."],
-    ["#driver-license-plate", "Enter the plate customers need to identify your assigned pickup."],
+    ["#driver-directory-name", t("Enter the name customers will see.", "Escribe el nombre que verán los clientes.")],
+    ["#driver-hometown", t("Enter a hometown, not a street address.", "Escribe una ciudad natal, no una dirección postal.")],
+    ["#driver-vehicle-make", t("Enter your vehicle make.", "Escribe la marca de tu vehículo.")],
+    ["#driver-vehicle-model", t("Enter your vehicle model.", "Escribe el modelo de tu vehículo.")],
+    ["#driver-vehicle-color", t("Enter your vehicle color.", "Escribe el color de tu vehículo.")],
+    ["#driver-license-plate", t("Enter the plate customers need to identify your assigned pickup.", "Escribe la placa que los clientes necesitan para identificar tu recogida asignada.")],
   ];
   for (const [selector, message] of requirements) {
     const input = $(selector);
@@ -6260,13 +7455,13 @@ function updateDriverProfileRequiredState() {
   const parsedLanguages = languages.value.split(",").map((item) => item.trim()).filter(Boolean);
   const uniqueLanguages = new Set(parsedLanguages.map((item) => item.toLowerCase()));
   languages.setCustomValidity(visible && parsedLanguages.length === 0
-    ? "Enter at least one language customers can speak with you."
+    ? t("Enter at least one language customers can speak with you.", "Escribe al menos un idioma en el que los clientes puedan hablar contigo.")
     : parsedLanguages.length > 10
-      ? "Enter up to 10 languages, separated by commas."
+      ? t("Enter up to 10 languages, separated by commas.", "Escribe hasta 10 idiomas, separados por comas.")
     : parsedLanguages.some((item) => item.length > 40)
-      ? "Keep each language name to 40 characters or fewer."
+      ? t("Keep each language name to 40 characters or fewer.", "Usa nombres de idioma de 40 caracteres o menos.")
       : uniqueLanguages.size !== parsedLanguages.length
-        ? "Remove duplicate language names."
+        ? t("Remove duplicate language names.", "Quita los nombres de idioma duplicados.")
         : "");
 }
 
@@ -6298,7 +7493,7 @@ async function loadDriverDirectoryProfile({ force = false } = {}) {
   } catch (error) {
     if (sequence !== driverDirectoryRequestSequence) return;
     hidden("#driver-directory-error", false);
-    text("#driver-directory-error", errorMessage(error, "We couldn’t load your directory profile."));
+    text("#driver-directory-error", errorMessage(error, t("We couldn’t load your directory profile.", "No pudimos cargar tu perfil del directorio.")));
     hidden("#driver-directory-retry", false);
   } finally {
     if (sequence === driverDirectoryRequestSequence) {
@@ -6311,15 +7506,15 @@ async function loadDriverDirectoryProfile({ force = false } = {}) {
 
 async function canvasBlob(canvas, type, quality) {
   return new Promise((resolve, reject) => {
-    canvas.toBlob((blob) => blob ? resolve(blob) : reject(new Error("The photo could not be prepared. Choose another image.")), type, quality);
+    canvas.toBlob((blob) => blob ? resolve(blob) : reject(new Error(t("The photo could not be prepared. Choose another image.", "No se pudo preparar la foto. Elige otra imagen."))), type, quality);
   });
 }
 
 async function preparePrivateDriverPhoto(file) {
   const acceptedTypes = new Set(["image/jpeg", "image/png", "image/webp"]);
-  if (!file || !acceptedTypes.has(file.type)) throw new Error("Choose a JPEG, PNG, or WebP photo.");
+  if (!file || !acceptedTypes.has(file.type)) throw new Error(t("Choose a JPEG, PNG, or WebP photo.", "Elige una foto JPEG, PNG o WebP."));
   if (file.size <= 0 || file.size > 20 * 1024 * 1024) {
-    throw new Error("Choose a photo smaller than 20 MB before processing.");
+    throw new Error(t("Choose a photo smaller than 20 MB before processing.", "Elige una foto de menos de 20 MB antes de procesarla."));
   }
 
   let source;
@@ -6344,7 +7539,7 @@ async function preparePrivateDriverPhoto(file) {
       !Number.isSafeInteger(sourceWidth) || !Number.isSafeInteger(sourceHeight) ||
       sourceWidth < 1 || sourceHeight < 1 || sourceWidth > 20_000 || sourceHeight > 20_000 ||
       sourceWidth * sourceHeight > 40_000_000
-    ) throw new Error("This image is too large to process safely. Choose a smaller photo.");
+    ) throw new Error(t("This image is too large to process safely. Choose a smaller photo.", "Esta imagen es demasiado grande para procesarla de forma segura. Elige una foto más pequeña."));
 
     let scale = Math.min(1, 1600 / Math.max(sourceWidth, sourceHeight));
     let prepared = null;
@@ -6353,7 +7548,7 @@ async function preparePrivateDriverPhoto(file) {
       canvas.width = Math.max(1, Math.round(sourceWidth * scale));
       canvas.height = Math.max(1, Math.round(sourceHeight * scale));
       const context = canvas.getContext("2d", { alpha: true });
-      if (!context) throw new Error("This browser cannot prepare the selected photo.");
+      if (!context) throw new Error(t("This browser cannot prepare the selected photo.", "Este navegador no puede preparar la foto seleccionada."));
       context.drawImage(source, 0, 0, canvas.width, canvas.height);
       const qualities = [0.86, 0.78, 0.7];
       for (const quality of qualities) {
@@ -6367,7 +7562,7 @@ async function preparePrivateDriverPhoto(file) {
       if (prepared) break;
       scale *= 0.78;
     }
-    if (!prepared) throw new Error("The processed photo is still larger than 2 MB. Choose a simpler or smaller image.");
+    if (!prepared) throw new Error(t("The processed photo is still larger than 2 MB. Choose a simpler or smaller image.", "La foto procesada sigue pesando más de 2 MB. Elige una imagen más sencilla o más pequeña."));
     return prepared;
   } finally {
     bitmap?.close();
@@ -6381,11 +7576,11 @@ async function uploadPrivateDriverPhoto(file, sequence) {
   $("#driver-profile-photo-remove").disabled = true;
   hidden("#driver-profile-photo-error", true);
   hidden("#driver-profile-photo-status", false);
-  text("#driver-profile-photo-status", "Preparing photo and removing image metadata…");
+  text("#driver-profile-photo-status", t("Preparing photo and removing image metadata…", "Preparando la foto y quitando los metadatos de la imagen…"));
   try {
     const blob = await preparePrivateDriverPhoto(file);
     if (sequence !== driverDirectoryRequestSequence || signedInRole !== "driver") return;
-    if (!supabaseProjectUrl) throw new Error("Private photo storage is not configured.");
+    if (!supabaseProjectUrl) throw new Error(t("Private photo storage is not configured.", "El almacenamiento privado de fotos no está configurado."));
     const allowedOrigin = new URL(supabaseProjectUrl).origin;
     const { upload } = await bookingApi.createDriverPhotoUploadUrl({
       contentType: blob.type,
@@ -6396,7 +7591,7 @@ async function uploadPrivateDriverPhoto(file, sequence) {
       upload?.method !== "PUT" || uploadUrl.protocol !== "https:" || uploadUrl.origin !== allowedOrigin ||
       upload.contentType !== blob.type || upload.headers?.["x-upsert"] !== "true" ||
       !Number.isFinite(Date.parse(upload.expiresAt)) || Date.parse(upload.expiresAt) <= Date.now()
-    ) throw new Error("The private photo upload link is invalid or expired. Try again.");
+    ) throw new Error(t("The private photo upload link is invalid or expired. Try again.", "El enlace privado para subir la foto no es válido o venció. Inténtalo de nuevo."));
     const bytes = new Uint8Array(await blob.arrayBuffer());
     await bookingApi.uploadDriverProfilePhoto({
       url: uploadUrl.href,
@@ -6409,11 +7604,11 @@ async function uploadPrivateDriverPhoto(file, sequence) {
     applyDriverDirectoryProfile(finalized?.profile);
     $("#driver-profile-photo").value = "";
     hidden("#driver-profile-photo-status", false);
-    text("#driver-profile-photo-status", "Private driver photo uploaded. Customers can see it only after you’re assigned to their ride.");
+    text("#driver-profile-photo-status", t("Private driver photo uploaded. Customers can see it only after you’re assigned to their ride.", "Foto privada del conductor subida. Los clientes solo pueden verla después de que te asignen a su viaje."));
   } catch (error) {
     if (sequence !== driverDirectoryRequestSequence) return;
     hidden("#driver-profile-photo-error", false);
-    text("#driver-profile-photo-error", errorMessage(error, "We couldn’t upload the photo. Try again."));
+    text("#driver-profile-photo-error", errorMessage(error, t("We couldn’t upload the photo. Try again.", "No pudimos subir la foto. Inténtalo de nuevo.")));
     hidden("#driver-profile-photo-status", true);
   } finally {
     isUploadingDriverPhoto = false;
@@ -6453,21 +7648,21 @@ async function saveDriverDirectoryProfile(event) {
   setDriverDirectoryBusy(true);
   hidden("#driver-directory-save-error", true);
   hidden("#driver-directory-status", false);
-  text("#driver-directory-status", "Saving your directory profile…");
+  text("#driver-directory-status", t("Saving your directory profile…", "Guardando tu perfil del directorio…"));
   const sequence = driverDirectoryRequestSequence;
   try {
     const result = await bookingApi.updateDriverDirectoryProfile(profile);
     if (sequence !== driverDirectoryRequestSequence || signedInRole !== "driver") return;
     applyDriverDirectoryProfile(result?.profile);
     text("#driver-directory-status", result.profile.visible
-      ? "Your profile is listed for customer requests. Your request goes to a selected driver first, then favorites in order, then other eligible drivers."
-      : "Your profile is saved but not listed in the customer directory.");
+      ? t("Your profile is listed for customer requests. Your request goes to a selected driver first, then favorites in order, then other eligible drivers.", "Tu perfil aparece para solicitudes de clientes. Tu solicitud va primero a un conductor seleccionado, luego a tus favoritos en orden y después a otros conductores elegibles.")
+      : t("Your profile is saved but not listed in the customer directory.", "Tu perfil está guardado pero no aparece en el directorio de clientes."));
     driverDirectoryLoaded = true;
     if (photo) await uploadPrivateDriverPhoto(photo, sequence);
   } catch (error) {
     if (sequence !== driverDirectoryRequestSequence) return;
     hidden("#driver-directory-save-error", false);
-    text("#driver-directory-save-error", errorMessage(error, "We couldn’t save your directory profile. Try again."));
+    text("#driver-directory-save-error", errorMessage(error, t("We couldn’t save your directory profile. Try again.", "No pudimos guardar tu perfil del directorio. Inténtalo de nuevo.")));
     hidden("#driver-directory-status", true);
   } finally {
     if (sequence === driverDirectoryRequestSequence) {
@@ -6482,15 +7677,15 @@ async function removeDriverDirectoryPhoto() {
   $("#driver-profile-photo-remove").disabled = true;
   hidden("#driver-profile-photo-error", true);
   hidden("#driver-profile-photo-status", false);
-  text("#driver-profile-photo-status", "Removing your private profile photo…");
+  text("#driver-profile-photo-status", t("Removing your private profile photo…", "Quitando tu foto de perfil privada…"));
   try {
     const result = await bookingApi.deleteDriverPhoto();
     applyDriverDirectoryProfile(result?.profile);
     hidden("#driver-profile-photo-status", false);
-    text("#driver-profile-photo-status", "Your private profile photo was removed.");
+    text("#driver-profile-photo-status", t("Your private profile photo was removed.", "Se quitó tu foto de perfil privada."));
   } catch (error) {
     hidden("#driver-profile-photo-error", false);
-    text("#driver-profile-photo-error", errorMessage(error, "We couldn’t remove the photo. Try again."));
+    text("#driver-profile-photo-error", errorMessage(error, t("We couldn’t remove the photo. Try again.", "No pudimos quitar la foto. Inténtalo de nuevo.")));
     setDriverDirectoryBusy(false);
   }
 }
@@ -6548,7 +7743,7 @@ function renderOwnerAccountRow(account) {
   const row = fragment.querySelector(".owner-account-row");
   const name = typeof account.fullName === "string" ? account.fullName.trim() : "";
   const email = typeof account.email === "string" ? account.email : "";
-  const displayName = name || email || "Unnamed account";
+  const displayName = name || email || t("Unnamed account", "Cuenta sin nombre");
   const roleSelect = row.querySelector("[data-owner-account-role]");
   const roleLabel = row.querySelector("[data-owner-account-role-label]");
   const attestationCheckbox = row.querySelector("[data-owner-account-checks-attested]");
@@ -6557,17 +7752,17 @@ function renderOwnerAccountRow(account) {
   row.dataset.currentRole = account.role;
   row.dataset.emailConfirmed = String(Boolean(account.emailConfirmedAt));
   row.dataset.saving = "false";
-  row.querySelector("[data-owner-account-name]").textContent = name || "Name not provided";
-  row.querySelector("[data-owner-account-email]").textContent = email || "Email not available";
+  row.querySelector("[data-owner-account-name]").textContent = name || t("Name not provided", "Nombre no proporcionado");
+  row.querySelector("[data-owner-account-email]").textContent = email || t("Email not available", "Correo no disponible");
   row.querySelector("[data-owner-account-verification]").textContent = account.emailConfirmedAt
-    ? "Email confirmed"
-    : "Email not confirmed. Access changes are locked until the address is confirmed.";
+    ? t("Email confirmed", "Correo confirmado")
+    : t("Email not confirmed. Access changes are locked until the address is confirmed.", "Correo no confirmado. Los cambios de acceso están bloqueados hasta que se confirme la dirección.");
   roleSelect.id = `owner-account-role-${account.id}`;
   roleLabel.htmlFor = roleSelect.id;
   attestationCheckbox.id = `owner-account-checks-attested-${account.id}`;
-  roleSelect.setAttribute("aria-label", `Account access for ${displayName}`);
+  roleSelect.setAttribute("aria-label", t(`Account access for ${displayName}`, `Acceso de cuenta para ${displayName}`));
   roleSelect.value = account.role;
-  saveButton.setAttribute("aria-label", `Save access for ${displayName}`);
+  saveButton.setAttribute("aria-label", t(`Save access for ${displayName}`, `Guardar acceso para ${displayName}`));
   updateOwnerAccountRowControls(row);
   return fragment;
 }
@@ -6585,13 +7780,13 @@ async function loadOwnerAccounts({ append = false } = {}) {
   if (!pricingAdmin || !bookingApi || isLoadingOwnerAccounts) return;
   if (!navigator.onLine) {
     hidden("#owner-account-error", false);
-    text("#owner-account-error", "Connect to the internet to search accounts.");
+    text("#owner-account-error", t("Connect to the internet to search accounts.", "Conéctate a internet para buscar cuentas."));
     return;
   }
   const search = append ? ownerAccountSearch : ownerAccountSearchInput.value.trim();
   if (search.length > 120) {
     hidden("#owner-account-error", false);
-    text("#owner-account-error", "Search terms must be 120 characters or fewer.");
+    text("#owner-account-error", t("Search terms must be 120 characters or fewer.", "Los términos de búsqueda deben tener 120 caracteres o menos."));
     return;
   }
   const cursor = append ? ownerAccountNextCursor : null;
@@ -6611,7 +7806,7 @@ async function loadOwnerAccounts({ append = false } = {}) {
     ownerAccountList.hidden = true;
   }
   ownerAccountList.setAttribute("aria-busy", "true");
-  text("#owner-account-loading", append ? "Loading more accounts…" : "Searching accounts…");
+  text("#owner-account-loading", append ? t("Loading more accounts…", "Cargando más cuentas…") : t("Searching accounts…", "Buscando cuentas…"));
   hidden("#owner-account-loading", false);
   updateOwnerAccountControls();
 
@@ -6623,7 +7818,7 @@ async function loadOwnerAccounts({ append = false } = {}) {
       ownerUserId !== sessionUserId ||
       !pricingAdmin
     ) return;
-    if (!validAdminAccountResult(result)) throw new Error("The account service returned an invalid list.");
+    if (!validAdminAccountResult(result)) throw new Error(t("The account service returned an invalid list.", "El servicio de cuentas devolvió una lista no válida."));
     const existingIds = new Set([...ownerAccountList.children].map((row) => row.dataset.accountId));
     for (const account of result.accounts) {
       if (!existingIds.has(account.id)) {
@@ -6638,10 +7833,10 @@ async function loadOwnerAccounts({ append = false } = {}) {
     hidden("#owner-account-empty", hasAccounts);
     hidden("#owner-account-status", !hasAccounts);
     if (!hasAccounts) {
-      text("#owner-account-empty", search ? "No accounts match this name or email." : "No accounts were found.");
+      text("#owner-account-empty", search ? t("No accounts match this name or email.", "Ninguna cuenta coincide con este nombre o correo.") : t("No accounts were found.", "No se encontraron cuentas."));
     } else {
       const count = ownerAccountList.childElementCount;
-      text("#owner-account-status", `${count} ${count === 1 ? "account" : "accounts"} shown${ownerAccountNextCursor ? ". More accounts are available." : "."}`);
+      text("#owner-account-status", t(`${count} ${count === 1 ? t("account", "cuenta") : t("accounts", "cuentas")} shown${ownerAccountNextCursor ? ". More accounts are available." : "."}`, `${count} ${count === 1 ? t("account", "cuenta") : t("accounts", "cuentas")} en la lista${ownerAccountNextCursor ? t(". More accounts are available.", ". Hay más cuentas disponibles.") : "."}`));
     }
     hidden("#owner-account-load-more", !ownerAccountNextCursor);
   } catch (error) {
@@ -6651,7 +7846,7 @@ async function loadOwnerAccounts({ append = false } = {}) {
       ownerUserId !== sessionUserId
     ) return;
     hidden("#owner-account-error", false);
-    text("#owner-account-error", errorMessage(error, "We couldn’t load accounts. Try again."));
+    text("#owner-account-error", errorMessage(error, t("We couldn’t load accounts. Try again.", "No pudimos cargar las cuentas. Inténtalo de nuevo.")));
   } finally {
     if (requestSequence === ownerAccountRequestSequence) {
       isLoadingOwnerAccounts = false;
@@ -6680,7 +7875,7 @@ async function saveOwnerAccountRole(button) {
 
   if (role === "driver" && previousRole !== "driver" && !checksAttestedInput.checked) {
     errorOutput.hidden = false;
-    errorOutput.textContent = "Confirm that the off-app license, insurance, and background checks are complete before granting driver access.";
+    errorOutput.textContent = t("Confirm that the off-app license, insurance, and background checks are complete before granting driver access.", "Confirma que la licencia, el seguro y la verificación de antecedentes hechos fuera de la app estén completos antes de otorgar acceso de conductor.");
     checksAttestedInput.focus();
     return;
   }
@@ -6691,32 +7886,32 @@ async function saveOwnerAccountRole(button) {
   row.setAttribute("aria-busy", "true");
   errorOutput.hidden = true;
   statusOutput.hidden = false;
-  statusOutput.textContent = "Saving account access…";
+  statusOutput.textContent = t("Saving account access…", "Guardando acceso de cuenta…");
   updateOwnerAccountRowControls(row);
   try {
     const result = await bookingApi.updateAdminAccountRole({ accountId, role, checksAttested: role === "driver" });
     if (ownerSessionSequence !== sessionSequence || ownerUserId !== sessionUserId || !pricingAdmin) return;
     const savedAccount = result?.account;
     if (savedAccount?.id !== accountId || savedAccount.role !== role) {
-      throw new Error("The account access change could not be confirmed.");
+      throw new Error(t("The account access change could not be confirmed.", "No se pudo confirmar el cambio de acceso de la cuenta."));
     }
     row.dataset.currentRole = role;
     roleSelect.value = role;
-    statusOutput.textContent = `Saved: ${role === "driver" ? "Driver + passenger" : "Passenger only"}.`;
+    statusOutput.textContent = t(`Saved: ${role === "driver" ? "Driver + passenger" : "Passenger only"}.`, `Guardado: ${role === "driver" ? t("Driver + passenger", "Conductor + pasajero") : t("Passenger only", "Solo pasajero")}.`);
     if (accountId === ownerUserId && authClient) {
       try {
         const { data, error } = await authClient.auth.getSession();
         if (error) throw error;
         if (data?.session) await synchronizeSession(data.session);
       } catch {
-        statusOutput.textContent = "Access saved. Sign out and back in to refresh your current mode.";
+        statusOutput.textContent = t("Access saved. Sign out and back in to refresh your current mode.", "Acceso guardado. Cierra sesión y vuelve a entrar para actualizar tu modo actual.");
       }
     }
   } catch (error) {
     if (ownerSessionSequence !== sessionSequence || ownerUserId !== sessionUserId) return;
     roleSelect.value = previousRole;
     errorOutput.hidden = false;
-    errorOutput.textContent = errorMessage(error, "We couldn’t update this account. Try again.");
+    errorOutput.textContent = errorMessage(error, t("We couldn’t update this account. Try again.", "No pudimos actualizar esta cuenta. Inténtalo de nuevo."));
     statusOutput.hidden = true;
   } finally {
     if (row.isConnected) {
@@ -6794,16 +7989,16 @@ function validDriverAccessApplicationPage(result) {
 }
 
 function formatDriverAccessTimestamp(value) {
-  if (typeof value !== "string") return "Date unavailable";
+  if (typeof value !== "string") return t("Date unavailable", "Fecha no disponible");
   const date = new Date(value);
-  if (!Number.isFinite(date.getTime())) return "Date unavailable";
-  return new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" }).format(date);
+  if (!Number.isFinite(date.getTime())) return t("Date unavailable", "Fecha no disponible");
+  return new Intl.DateTimeFormat(appLocale(), { dateStyle: "medium", timeStyle: "short" }).format(date);
 }
 
 function driverAccessStatusLabel(status) {
-  if (status === "approved") return "Approved";
-  if (status === "declined") return "Declined";
-  return "Pending review";
+  if (status === "approved") return t("Approved", "Aprobada");
+  if (status === "declined") return t("Declined", "Rechazada");
+  return t("Pending review", "Pendiente de revisión");
 }
 
 function updateOwnerDriverAccessRowControls(row) {
@@ -6841,25 +8036,25 @@ function renderOwnerDriverAccessApplication(application) {
   const row = fragment.querySelector(".owner-driver-access-row");
   const name = typeof application.fullName === "string" ? application.fullName.trim() : "";
   const email = typeof application.email === "string" ? application.email : "";
-  const displayName = name || email || "Unnamed account";
+  const displayName = name || email || t("Unnamed account", "Cuenta sin nombre");
   row.dataset.applicationId = application.id;
   row.dataset.accountId = application.accountId;
   row.dataset.status = application.status;
   row.dataset.emailConfirmed = String(Boolean(application.emailConfirmedAt));
   row.dataset.saving = "false";
-  row.querySelector("[data-driver-access-name]").textContent = name || "Name not provided";
-  row.querySelector("[data-driver-access-email]").textContent = email || "Email not available";
+  row.querySelector("[data-driver-access-name]").textContent = name || t("Name not provided", "Nombre no proporcionado");
+  row.querySelector("[data-driver-access-email]").textContent = email || t("Email not available", "Correo no disponible");
   row.querySelector("[data-driver-access-verification]").textContent = application.emailConfirmedAt
-    ? "Email confirmed"
-    : "Email not confirmed. Approval is locked until the address is confirmed.";
+    ? t("Email confirmed", "Correo confirmado")
+    : t("Email not confirmed. Approval is locked until the address is confirmed.", "Correo no confirmado. La aprobación está bloqueada hasta que se confirme la dirección.");
   const submittedTime = row.querySelector("[data-driver-access-submitted]");
   submittedTime.dateTime = application.submittedAt;
   submittedTime.textContent = formatDriverAccessTimestamp(application.submittedAt);
   row.querySelector("[data-driver-access-row-state]").textContent = driverAccessStatusLabel(application.status);
   const approveButton = row.querySelector('[data-driver-access-decision="approved"]');
   const declineButton = row.querySelector('[data-driver-access-decision="declined"]');
-  approveButton.setAttribute("aria-label", `Approve driver access for ${displayName}`);
-  declineButton.setAttribute("aria-label", `Decline driver access for ${displayName}`);
+  approveButton.setAttribute("aria-label", t(`Approve driver access for ${displayName}`, `Aprobar acceso de conductor para ${displayName}`));
+  declineButton.setAttribute("aria-label", t(`Decline driver access for ${displayName}`, `Rechazar acceso de conductor para ${displayName}`));
   updateOwnerDriverAccessRowControls(row);
   return fragment;
 }
@@ -6868,7 +8063,7 @@ async function loadOwnerDriverAccessApplications({ append = false } = {}) {
   if (!pricingAdmin || !bookingApi || isLoadingOwnerDriverAccessApplications || isReviewingOwnerDriverAccessApplication) return;
   if (!navigator.onLine) {
     hidden("#owner-driver-access-error", false);
-    text("#owner-driver-access-error", "Connect to the internet to load driver access requests.");
+    text("#owner-driver-access-error", t("Connect to the internet to load driver access requests.", "Conéctate a internet para cargar las solicitudes de acceso de conductor."));
     hidden("#owner-driver-access-refresh", true);
     hidden("#owner-driver-access-retry", false);
     updateOwnerDriverAccessControls();
@@ -6878,7 +8073,7 @@ async function loadOwnerDriverAccessApplications({ append = false } = {}) {
   const status = append ? ownerDriverAccessApplicationStatus : ownerDriverAccessStatusFilter.value;
   if (search.length > 120 || !["pending", "approved", "declined", "all"].includes(status)) {
     hidden("#owner-driver-access-error", false);
-    text("#owner-driver-access-error", "Check the search text and request status, then try again.");
+    text("#owner-driver-access-error", t("Check the search text and request status, then try again.", "Revisa el texto de búsqueda y el estado de la solicitud, y vuelve a intentarlo."));
     updateOwnerDriverAccessControls();
     return;
   }
@@ -6902,7 +8097,7 @@ async function loadOwnerDriverAccessApplications({ append = false } = {}) {
     ownerDriverAccessList.hidden = true;
   }
   ownerDriverAccessList.setAttribute("aria-busy", "true");
-  text("#owner-driver-access-loading", append ? "Loading more requests…" : "Loading driver access requests…");
+  text("#owner-driver-access-loading", append ? t("Loading more requests…", "Cargando más solicitudes…") : t("Loading driver access requests…", "Cargando solicitudes de acceso de conductor…"));
   hidden("#owner-driver-access-loading", false);
   updateOwnerDriverAccessControls();
 
@@ -6912,7 +8107,7 @@ async function loadOwnerDriverAccessApplications({ append = false } = {}) {
       requestSequence !== ownerDriverAccessApplicationRequestSequence ||
       ownerSessionSequence !== sessionSequence || ownerUserId !== sessionUserId || !pricingAdmin
     ) return;
-    if (!validDriverAccessApplicationPage(result)) throw new Error("The driver access service returned an invalid list.");
+    if (!validDriverAccessApplicationPage(result)) throw new Error(t("The driver access service returned an invalid list.", "El servicio de acceso de conductor devolvió una lista no válida."));
     const existingIds = new Set([...ownerDriverAccessList.children].map((row) => row.dataset.applicationId));
     for (const application of result.applications) {
       if (!existingIds.has(application.id)) {
@@ -6931,7 +8126,7 @@ async function loadOwnerDriverAccessApplications({ append = false } = {}) {
       const label = ownerDriverAccessApplicationStatus === "pending"
         ? "pending "
         : ownerDriverAccessApplicationStatus === "all" ? "" : `${ownerDriverAccessApplicationStatus} `;
-      text("#owner-driver-access-empty", `No ${label}driver access requests match this search.`);
+      text("#owner-driver-access-empty", t(`No ${label}driver access requests match this search.`, `Ninguna solicitud de acceso de conductor ${label} coincide con esta búsqueda.`));
     }
   } catch (error) {
     if (
@@ -6939,7 +8134,7 @@ async function loadOwnerDriverAccessApplications({ append = false } = {}) {
       ownerSessionSequence !== sessionSequence || ownerUserId !== sessionUserId
     ) return;
     hidden("#owner-driver-access-error", false);
-    text("#owner-driver-access-error", errorMessage(error, "We couldn’t load driver access requests. Try again."));
+    text("#owner-driver-access-error", errorMessage(error, t("We couldn’t load driver access requests. Try again.", "No pudimos cargar las solicitudes de acceso de conductor. Inténtalo de nuevo.")));
     hidden("#owner-driver-access-retry", false);
   } finally {
     if (requestSequence === ownerDriverAccessApplicationRequestSequence) {
@@ -6965,7 +8160,7 @@ async function reviewOwnerDriverAccessApplication(button) {
   ) return;
   if (decision === "approved" && !checkbox.checked) {
     errorOutput.hidden = false;
-    errorOutput.textContent = "Confirm that the applicant’s off-app license, insurance, and background checks are complete before approval.";
+    errorOutput.textContent = t("Confirm that the applicant’s off-app license, insurance, and background checks are complete before approval.", "Confirma que la licencia, el seguro y la verificación de antecedentes del solicitante, hechos fuera de la app, estén completos antes de aprobar.");
     checkbox.focus();
     return;
   }
@@ -6978,7 +8173,7 @@ async function reviewOwnerDriverAccessApplication(button) {
   row.setAttribute("aria-busy", "true");
   errorOutput.hidden = true;
   statusOutput.hidden = false;
-  statusOutput.textContent = decision === "approved" ? "Granting driver access…" : "Declining request…";
+  statusOutput.textContent = decision === "approved" ? t("Granting driver access…", "Otorgando acceso de conductor…") : t("Declining request…", "Rechazando solicitud…");
   updateOwnerDriverAccessControls();
   try {
     const result = await bookingApi.reviewAdminDriverAccessApplication({
@@ -6989,7 +8184,7 @@ async function reviewOwnerDriverAccessApplication(button) {
     if (ownerSessionSequence !== sessionSequence || ownerUserId !== sessionUserId || !pricingAdmin) return;
     const application = result?.application;
     if (!validDriverAccessApplication(application) || application.id !== applicationId || application.status !== decision) {
-      throw new Error("The driver access decision could not be confirmed.");
+      throw new Error(t("The driver access decision could not be confirmed.", "No se pudo confirmar la decisión de acceso de conductor."));
     }
     isReviewingOwnerDriverAccessApplication = false;
     row.dataset.saving = "false";
@@ -6998,8 +8193,8 @@ async function reviewOwnerDriverAccessApplication(button) {
     await loadOwnerDriverAccessApplications();
     hidden("#owner-driver-access-queue-status", false);
     text("#owner-driver-access-queue-status", decision === "approved"
-      ? `Driver access approved for ${displayName}. Directory listing remains the driver’s separate choice.`
-      : `Driver access request declined for ${displayName}.`);
+      ? t(`Driver access approved for ${displayName}. Directory listing remains the driver’s separate choice.`, `Acceso de conductor aprobado para ${displayName}. Aparecer en el directorio sigue siendo una elección separada del conductor.`)
+      : t(`Driver access request declined for ${displayName}.`, `Solicitud de acceso de conductor rechazada para ${displayName}.`));
     if (decision === "approved" && application.accountId === ownerUserId && authClient) {
       const { data, error } = await authClient.auth.getSession();
       if (!error && data?.session) await synchronizeSession(data.session);
@@ -7007,7 +8202,7 @@ async function reviewOwnerDriverAccessApplication(button) {
   } catch (error) {
     if (ownerSessionSequence !== sessionSequence || ownerUserId !== sessionUserId) return;
     errorOutput.hidden = false;
-    errorOutput.textContent = errorMessage(error, "We couldn’t review this request. Try again.");
+    errorOutput.textContent = errorMessage(error, t("We couldn’t review this request. Try again.", "No pudimos revisar esta solicitud. Inténtalo de nuevo."));
     statusOutput.hidden = true;
   } finally {
     isReviewingOwnerDriverAccessApplication = false;
@@ -7028,13 +8223,13 @@ function renderDriverAccessApplication(application) {
   const submittedOn = application ? formatDriverAccessTimestamp(application.submittedAt) : "";
   requestState.hidden = false;
   if (!application) {
-    requestState.textContent = "No driver access request has been submitted from this account.";
+    requestState.textContent = t("No driver access request has been submitted from this account.", "No se ha enviado ninguna solicitud de acceso de conductor desde esta cuenta.");
   } else if (application.status === "pending") {
-    requestState.textContent = `Request submitted ${submittedOn}. It is waiting for owner review.`;
+    requestState.textContent = t(`Request submitted ${submittedOn}. It is waiting for owner review.`, `Solicitud enviada ${submittedOn}. Está esperando la revisión del propietario.`);
   } else if (application.status === "approved") {
-    requestState.textContent = `Driver access approved ${formatDriverAccessTimestamp(application.reviewedAt)}. This grants app access only; it does not certify qualifications. Directory listing remains a separate opt-in.`;
+    requestState.textContent = t(`Driver access approved ${formatDriverAccessTimestamp(application.reviewedAt)}. This grants app access only; it does not certify qualifications. Directory listing remains a separate opt-in.`, `Acceso de conductor aprobado ${formatDriverAccessTimestamp(application.reviewedAt)}. Esto solo otorga acceso a la app; no certifica credenciales. Aparecer en el directorio sigue siendo una opción separada.`);
   } else {
-    requestState.textContent = `Request declined ${formatDriverAccessTimestamp(application.reviewedAt)}. You can submit another request using the account details already on file.`;
+    requestState.textContent = t(`Request declined ${formatDriverAccessTimestamp(application.reviewedAt)}. You can submit another request using the account details already on file.`, `Solicitud rechazada ${formatDriverAccessTimestamp(application.reviewedAt)}. Puedes enviar otra solicitud con los datos de cuenta ya registrados.`);
   }
 
   historyList.replaceChildren();
@@ -7042,7 +8237,7 @@ function renderDriverAccessApplication(application) {
     const item = document.createElement("li");
     const description = document.createElement("p");
     const time = document.createElement("time");
-    description.textContent = `${driverAccessStatusLabel(event.status)} · request ${event.submissionNumber}`;
+    description.textContent = t(`${driverAccessStatusLabel(event.status)} · request ${event.submissionNumber}`, `${driverAccessStatusLabel(event.status)} · solicitud ${event.submissionNumber}`);
     time.dateTime = event.createdAt;
     time.textContent = formatDriverAccessTimestamp(event.createdAt);
     item.append(description, time);
@@ -7068,7 +8263,7 @@ async function loadDriverAccessApplication() {
   if (!bookingApi || signedInRole !== "passenger" || isLoadingDriverAccessApplication || !navigator.onLine) {
     if (signedInRole === "passenger" && !navigator.onLine) {
       hidden("#driver-access-application-error", false);
-      text("#driver-access-application-error", "Connect to the internet to load your driver access request.");
+      text("#driver-access-application-error", t("Connect to the internet to load your driver access request.", "Conéctate a internet para cargar tu solicitud de acceso de conductor."));
       hidden("#driver-access-application-retry", false);
       updateDriverAccessApplicationControls();
     }
@@ -7092,7 +8287,7 @@ async function loadDriverAccessApplication() {
       applicantUserId !== sessionUserId || signedInRole !== "passenger"
     ) return;
     if (result?.application !== null && !validApplicantDriverAccessApplication(result.application)) {
-      throw new Error("The driver access service returned invalid request details.");
+      throw new Error(t("The driver access service returned invalid request details.", "El servicio de acceso de conductor devolvió datos de solicitud no válidos."));
     }
     renderDriverAccessApplication(result.application);
   } catch (error) {
@@ -7101,7 +8296,7 @@ async function loadDriverAccessApplication() {
       applicantUserId !== sessionUserId
     ) return;
     hidden("#driver-access-application-error", false);
-    text("#driver-access-application-error", errorMessage(error, "We couldn’t load your driver access request. Try again."));
+    text("#driver-access-application-error", errorMessage(error, t("We couldn’t load your driver access request. Try again.", "No pudimos cargar tu solicitud de acceso de conductor. Inténtalo de nuevo.")));
     hidden("#driver-access-application-retry", false);
   } finally {
     if (requestSequence === driverAccessApplicationRequestSequence) {
@@ -7128,15 +8323,15 @@ async function submitDriverAccessApplication() {
     const result = await bookingApi.submitDriverAccessApplication();
     if (applicantSessionSequence !== sessionSequence || applicantUserId !== sessionUserId || signedInRole !== "passenger") return;
     if (!validApplicantDriverAccessApplication(result?.application)) {
-      throw new Error("The driver access request could not be confirmed.");
+      throw new Error(t("The driver access request could not be confirmed.", "No se pudo confirmar la solicitud de acceso de conductor."));
     }
     renderDriverAccessApplication(result.application);
     hidden("#driver-access-application-submit-status", false);
-    text("#driver-access-application-submit-status", "Your driver access request was sent to the Steadlane owner for review.");
+    text("#driver-access-application-submit-status", t("Your driver access request was sent to the Steadlane owner for review.", "Tu solicitud de acceso de conductor se envió al propietario de Steadlane para revisión."));
   } catch (error) {
     if (applicantSessionSequence !== sessionSequence || applicantUserId !== sessionUserId) return;
     hidden("#driver-access-application-submit-error", false);
-    text("#driver-access-application-submit-error", errorMessage(error, "We couldn’t send your driver access request. Try again."));
+    text("#driver-access-application-submit-error", errorMessage(error, t("We couldn’t send your driver access request. Try again.", "No pudimos enviar tu solicitud de acceso de conductor. Inténtalo de nuevo.")));
   } finally {
     if (applicantSessionSequence === sessionSequence) {
       isSubmittingDriverAccessApplication = false;
@@ -7154,14 +8349,14 @@ async function refreshApprovedDriverAccess() {
   try {
     const { data, error } = await authClient.auth.getSession();
     if (error) throw error;
-    if (!data?.session) throw new Error("Sign in again to refresh driver access.");
+    if (!data?.session) throw new Error(t("Sign in again to refresh driver access.", "Inicia sesión de nuevo para actualizar el acceso de conductor."));
     await synchronizeSession(data.session);
     if (signedInRole !== "driver") {
-      throw new Error("Driver access was approved, but the account view has not refreshed yet. Sign out and sign in again, then retry.");
+      throw new Error(t("Driver access was approved, but the account view has not refreshed yet. Sign out and sign in again, then retry.", "El acceso de conductor se aprobó, pero la vista de la cuenta aún no se actualizó. Cierra sesión, vuelve a entrar y reinténtalo."));
     }
   } catch (error) {
     hidden("#driver-access-application-submit-error", false);
-    text("#driver-access-application-submit-error", errorMessage(error, "We couldn’t refresh account access. Try again."));
+    text("#driver-access-application-submit-error", errorMessage(error, t("We couldn’t refresh account access. Try again.", "No pudimos actualizar el acceso de la cuenta. Inténtalo de nuevo.")));
   } finally {
     if (button.isConnected) button.disabled = !navigator.onLine || signedInRole !== "passenger";
   }
@@ -7173,7 +8368,7 @@ async function saveOwnerRates(event) {
   if (!pricingAdmin || !bookingApi || isSavingOwnerRates) return;
   if (!navigator.onLine) {
     hidden("#owner-rate-error", false);
-    text("#owner-rate-error", "Connect to the internet before saving rates.");
+    text("#owner-rate-error", t("Connect to the internet before saving rates.", "Conéctate a internet antes de guardar las tarifas."));
     return;
   }
   if (!form.reportValidity()) return;
@@ -7187,7 +8382,7 @@ async function saveOwnerRates(event) {
   };
   if (Object.values(rates).some((value) => value !== null && (!Number.isFinite(value) || value < 0))) {
     hidden("#owner-rate-error", false);
-    text("#owner-rate-error", "Enter non-negative amounts for every rate, or leave the per-stop rate unset.");
+    text("#owner-rate-error", t("Enter non-negative amounts for every rate, or leave the per-stop rate unset.", "Escribe montos no negativos para cada tarifa o deja sin definir la tarifa por parada."));
     return;
   }
   isSavingOwnerRates = true;
@@ -7195,7 +8390,7 @@ async function saveOwnerRates(event) {
   $("#owner-rate-save").disabled = true;
   hidden("#owner-rate-error", true);
   hidden("#owner-rate-status", false);
-  text("#owner-rate-status", "Saving provisional rates for future quotes…");
+  text("#owner-rate-status", t("Saving provisional rates for future quotes…", "Guardando tarifas provisionales para futuras cotizaciones…"));
   const ownerSessionSequence = sessionSequence;
   const ownerUserId = sessionUserId;
   try {
@@ -7203,11 +8398,11 @@ async function saveOwnerRates(event) {
     if (ownerSessionSequence !== sessionSequence || ownerUserId !== sessionUserId || !pricingAdmin) return;
     renderPricingSchedule(result);
     hidden("#owner-rate-status", false);
-    text("#owner-rate-status", "Saved. New quotes will use these provisional rates; existing quotes are unchanged.");
+    text("#owner-rate-status", t("Saved. New quotes will use these provisional rates; existing quotes are unchanged.", "Guardado. Las nuevas cotizaciones usarán estas tarifas provisionales; las cotizaciones existentes no cambian."));
   } catch (error) {
     if (ownerSessionSequence !== sessionSequence || ownerUserId !== sessionUserId) return;
     hidden("#owner-rate-error", false);
-    text("#owner-rate-error", errorMessage(error, "We couldn’t save the rate schedule. Review the amounts and try again."));
+    text("#owner-rate-error", errorMessage(error, t("We couldn’t save the rate schedule. Review the amounts and try again.", "No pudimos guardar el esquema de tarifas. Revisa los montos e inténtalo de nuevo.")));
     hidden("#owner-rate-status", true);
   } finally {
     if (ownerSessionSequence === sessionSequence && ownerUserId === sessionUserId) {
@@ -7224,6 +8419,7 @@ async function initializeApplication() {
   showAuthTab("login");
   syncScheduleMode();
   loadRecentPlaces();
+  loadSavedPlaces();
   showPublicPlanner();
   for (const kind of addressKinds) setupAutocomplete(kind);
   try {
@@ -7231,7 +8427,7 @@ async function initializeApplication() {
     void loadPublicPricing();
   } catch (error) {
     bookingApi = null;
-    authSetupError = errorMessage(error, "Steadlane’s public route service is not ready yet.");
+    authSetupError = errorMessage(error, t("Steadlane’s public route service is not ready yet.", "El servicio público de rutas de Steadlane aún no está listo."));
     text("#pricing-error", authSetupError);
     hidden("#pricing-error", false);
     hidden("#pricing-retry-button", false);
@@ -7271,7 +8467,7 @@ async function initializeApplication() {
       configuration = null;
     }
     if (!response.ok || !configuration?.supabaseUrl || !configuration?.supabasePublishableKey) {
-      throw new Error(configuration?.error?.message || "Steadlane account setup is not complete yet.");
+      throw new Error(configuration?.error?.message || t("Steadlane account setup is not complete yet.", "La configuración de la cuenta de Steadlane aún no está completa."));
     }
     accountConfigurationUnavailable = false;
     supabaseProjectUrl = configuration.supabaseUrl;
@@ -7289,17 +8485,21 @@ async function initializeApplication() {
     driverRouteEstimatesEnabled = configuration.driverRouteEstimatesEnabled === true;
     driverFeedbackEnabled = configuration.driverFeedbackEnabled === true;
     driverTipsEnabled = configuration.driverTipsEnabled === true;
+    rideMessagesEnabled = configuration.rideMessagesEnabled === true;
     supportAssistantEnabled = configuration.supportAssistantEnabled === true;
     webPushPublicKey = typeof configuration.webPushPublicKey === "string" && configuration.webPushPublicKey.trim()
       ? configuration.webPushPublicKey.trim()
       : null;
     void ensureWebPushSubscription();
     updatePaymentMethodCopy();
+    syncQuickPickupControls();
+    syncSupportContactFallback();
+    updateOwnerOperationsControls();
     if (currentQuote) updateQuoteActions(currentQuote);
     authClient = createAuthClient(configuration);
     if (bookingRequestsEnabled && stripePaymentsOpen() && !stripeTestMode) {
-      text("#pricing-heading", "Current rates");
-      text("#header-beta-note", "Ohio, Kentucky and Indiana");
+      text("#pricing-heading", t("Current rates", "Tarifas actuales"));
+      text("#header-beta-note", t("Ohio, Kentucky and Indiana", "Ohio, Kentucky e Indiana"));
     }
     weeklyBookingsEnabled = configuration.weeklyBookingsEnabled === true && bookingRequestsEnabled && stripePaymentsOpen();
     bookingApi = createBookingApi(authClient, { weeklyBookingsEnabled, live: stripePaymentsOpen() && !stripeTestMode });
@@ -7313,8 +8513,8 @@ async function initializeApplication() {
     } catch {
       bookingApi = null;
     }
-    const message = errorMessage(error, "Steadlane account setup is not complete yet.");
-    authSetupError = `${message} Ask the Steadlane team to finish account setup.`;
+    const message = errorMessage(error, t("Steadlane account setup is not complete yet.", "La configuración de la cuenta de Steadlane aún no está completa."));
+    authSetupError = t(`${message} Ask the Steadlane team to finish account setup.`, `${message} Pide al equipo de Steadlane que termine de configurar la cuenta.`);
     setAuthMessage(authSetupError, "error");
     signInButton.disabled = true;
     for (const form of [$("#login-form"), $("#signup-form")]) {
@@ -7347,7 +8547,7 @@ async function initializeApplication() {
     if (sessionError) throw sessionError;
     await synchronizeSession(sessionData.session);
   } catch (error) {
-    showPublicPlanner(errorMessage(error, "We couldn’t restore your sign-in. Please sign in again."));
+    showPublicPlanner(errorMessage(error, t("We couldn’t restore your sign-in. Please sign in again.", "No pudimos restaurar tu sesión. Inicia sesión de nuevo.")));
   }
 }
 
@@ -7382,6 +8582,12 @@ function updateNetworkState() {
   updateCustomerDriverProfileDialog();
   $("#owner-rate-save").disabled = !navigator.onLine || !pricingAdmin || isSavingOwnerRates;
   updateOwnerAccountControls();
+  updateOwnerOperationsControls();
+  const accountExportButton = $("#account-export-button");
+  if (accountExportButton) accountExportButton.disabled = !navigator.onLine || isExportingAccount;
+  if (shareTripButton && !shareTripButton.hidden) shareTripButton.disabled = !navigator.onLine;
+  const earningsDownload = $("#driver-earnings-download");
+  if (earningsDownload) earningsDownload.disabled = !navigator.onLine || !driverEarningsHasStatementData(cachedDriverEarnings?.result);
   updateOwnerDriverAccessControls();
   updateDriverAccessApplicationControls();
   const favoriteRows = [...$("#customer-favorites-list").children];
@@ -7439,6 +8645,7 @@ function updateNetworkState() {
     if (!ownerSupportManager.hidden && ownerSupportManager.open) void loadOwnerSupportQueue({ append: false });
     if (driverLocationSession) void sendDriverLocation(driverLocationSession);
   }
+  refreshVisibleQuickMessages({ load: navigator.onLine });
 }
 
 for (const button of $$("[data-auth-mode]")) {
@@ -7465,13 +8672,14 @@ function syncScheduleMode() {
   pickupTimeInput.required = !recurring;
   $("#recurrence-options").hidden = !recurring;
   updatePaymentMethodCopy();
+  syncQuickPickupControls();
   if (currentQuote) updateQuoteActions(currentQuote);
 }
 
 for (const button of $$('[data-action="signin"]')) {
   button.addEventListener("click", () => {
     if (button.disabled || !authClient) return;
-    showAuthView("Your trip plan is saved on this page. Sign in to refresh the estimate and request it.");
+    showAuthView(t("Your trip plan is saved on this page. Sign in to refresh the estimate and request it.", "Tu plan de viaje está guardado en esta página. Inicia sesión para actualizar el estimado y solicitarlo."));
     showAuthTab("login");
     loginEmailInput.focus();
   });
@@ -7510,13 +8718,13 @@ for (const index of stopIndexes) {
     clearAutocomplete(kind);
     $(`#stop-field-${index}`).hidden = true;
     $("#add-stop-button").hidden = false;
-    invalidateRouteAndQuote("Trip details changed. Get a new route and fare before requesting a ride.");
+    invalidateRouteAndQuote(t("Trip details changed. Get a new route and fare before requesting a ride.", "Cambiaron los datos del viaje. Obtén una ruta y tarifa nuevas antes de solicitar un viaje."));
   });
 }
 
 $("#repeat-weekly-toggle").addEventListener("change", () => {
   syncScheduleMode();
-  invalidateRouteAndQuote("Schedule changed. Get a new route and fare before requesting a ride.");
+  invalidateRouteAndQuote(t("Schedule changed. Get a new route and fare before requesting a ride.", "Cambió el horario. Obtén una ruta y tarifa nuevas antes de solicitar un viaje."));
   setFormError(rideFormError, "");
 });
 
@@ -7539,7 +8747,7 @@ $("#forgot-password-button").addEventListener("click", async () => {
     if (error) throw error;
     successOutput.hidden = false;
   } catch (error) {
-    setFormError(errorOutput, "We couldn’t send a reset link. Try again.");
+    setFormError(errorOutput, t("We couldn’t send a reset link. Try again.", "No pudimos enviar un enlace de restablecimiento. Inténtalo de nuevo."));
   } finally {
     loading.hidden = true;
     button.disabled = false;
@@ -7557,7 +8765,7 @@ $("#password-recovery-form").addEventListener("submit", async (event) => {
   setFormError(errorOutput, "");
   successOutput.hidden = true;
   confirmInput.setCustomValidity(
-    passwordInput.value === confirmInput.value ? "" : "Enter the same password in both fields.",
+    passwordInput.value === confirmInput.value ? "" : t("Enter the same password in both fields.", "Escribe la misma contraseña en ambos campos."),
   );
   if (!form.reportValidity()) return;
 
@@ -7572,9 +8780,9 @@ $("#password-recovery-form").addEventListener("submit", async (event) => {
     confirmInput.value = "";
     for (const input of [passwordInput, confirmInput]) input.disabled = true;
     $("#password-recovery-submit").hidden = true;
-    setAuthMessage("Password updated. Use Back to sign in with your new password.", "success");
+    setAuthMessage(t("Password updated. Use Back to sign in with your new password.", "Contraseña actualizada. Usa Volver para iniciar sesión con tu nueva contraseña."), "success");
   } catch (error) {
-    setFormError(errorOutput, errorMessage(error, "We couldn’t update your password. Request a new reset link and try again."));
+    setFormError(errorOutput, errorMessage(error, t("We couldn’t update your password. Request a new reset link and try again.", "No pudimos actualizar tu contraseña. Solicita un nuevo enlace de restablecimiento e inténtalo de nuevo.")));
   } finally {
     loading.hidden = true;
     form.setAttribute("aria-busy", "false");
@@ -7598,7 +8806,8 @@ $("#login-form").addEventListener("submit", async (event) => {
   setFormError($("#login-error"), "");
   if (!form.reportValidity()) return;
   setAuthFormBusy(form, true);
-  text("#login-status", "Signing in…");
+  text("#login-status", t("Signing in…", "Iniciando sesión…"));
+  trackFunnelEvent("sign_in_started");
   try {
     const formData = new FormData(form);
     const { error } = await authClient.auth.signInWithPassword({
@@ -7607,9 +8816,9 @@ $("#login-form").addEventListener("submit", async (event) => {
     });
     if (error) throw error;
     form.reset();
-    text("#login-status", "Signed in. Loading your Steadlane account…");
+    text("#login-status", t("Signed in. Loading your Steadlane account…", "Sesión iniciada. Cargando tu cuenta de Steadlane…"));
   } catch (error) {
-    setFormError($("#login-error"), errorMessage(error, "We couldn’t sign you in. Check your email and password."));
+    setFormError($("#login-error"), errorMessage(error, t("We couldn’t sign you in. Check your email and password.", "No pudimos iniciar tu sesión. Revisa tu correo y contraseña.")));
     text("#login-status", "");
   } finally {
     setAuthFormBusy(form, false);
@@ -7622,7 +8831,7 @@ $("#signup-form").addEventListener("submit", async (event) => {
   setFormError($("#signup-error"), "");
   if (!form.reportValidity()) return;
   setAuthFormBusy(form, true);
-  text("#signup-status", "Creating your passenger account…");
+  text("#signup-status", t("Creating your passenger account…", "Creando tu cuenta de pasajero…"));
   try {
     const formData = new FormData(form);
     const fullName = String(formData.get("fullName") || "").trim();
@@ -7640,11 +8849,11 @@ $("#signup-form").addEventListener("submit", async (event) => {
     text(
       "#signup-status",
       data.session
-        ? "Your account is ready. Loading your ride dashboard…"
-        : "Check your email for a confirmation link. If it doesn’t arrive after a few minutes, check your spam folder or verify the address.",
+        ? t("Your account is ready. Loading your ride dashboard…", "Tu cuenta está lista. Cargando tu panel de viajes…")
+        : t("Check your email for a confirmation link. If it doesn’t arrive after a few minutes, check your spam folder or verify the address.", "Revisa tu correo para encontrar el enlace de confirmación. Si no llega en unos minutos, revisa la carpeta de spam o verifica la dirección."),
     );
   } catch (error) {
-    setFormError($("#signup-error"), errorMessage(error, "We couldn’t create your account. Please try again."));
+    setFormError($("#signup-error"), errorMessage(error, t("We couldn’t create your account. Please try again.", "No pudimos crear tu cuenta. Inténtalo de nuevo.")));
     text("#signup-status", "");
   } finally {
     setAuthFormBusy(form, false);
@@ -7656,15 +8865,16 @@ $("#sign-out-button").addEventListener("click", async () => {
   const button = $("#sign-out-button");
   button.disabled = true;
   try {
-    if (driverLocationSession) await stopDriverLocationSharing({ clearRemote: true, message: "Location sharing stopped because you signed out." });
+    if (driverLocationSession) await stopDriverLocationSharing({ clearRemote: true, message: t("Location sharing stopped because you signed out.", "Se detuvo el uso compartido de ubicación porque cerraste sesión.") });
     const { error } = await authClient.auth.signOut();
     if (error) throw error;
-    showPublicPlanner("You are signed out. Your trip plan is still here.");
+    showPublicPlanner(t("You are signed out. Your trip plan is still here.", "Cerraste sesión. Tu plan de viaje sigue aquí."));
     closeHeaderMenu({ returnFocus: false });
     clearRecentPlaces();
+    clearSavedPlaces();
     syncNavigationUrl({ push: false, clearHash: Boolean(notificationDeepLinkTarget()) });
   } catch (error) {
-    setAuthMessage(errorMessage(error, "We couldn’t sign you out. Try again."), "error");
+    setAuthMessage(errorMessage(error, t("We couldn’t sign you out. Try again.", "No pudimos cerrar tu sesión. Inténtalo de nuevo.")), "error");
   } finally {
     button.disabled = false;
   }
@@ -7700,14 +8910,14 @@ driverModeButton.addEventListener("click", () => handlePortalModeSelection("driv
 rideForm.addEventListener("submit", requestRouteAndFare);
 rideForm.addEventListener("input", (event) => {
   if (addressKinds.some((kind) => event.target === addressInput(kind))) return;
-  invalidateRouteAndQuote("Trip details changed. Get a new route and fare before requesting a ride.");
+  invalidateRouteAndQuote(t("Trip details changed. Get a new route and fare before requesting a ride.", "Cambiaron los datos del viaje. Obtén una ruta y tarifa nuevas antes de solicitar un viaje."));
   setFormError(rideFormError, "");
 });
 rideForm.addEventListener("change", (event) => {
   event.target.setCustomValidity?.("");
   if (addressKinds.some((kind) => event.target === addressInput(kind))) return;
   if (event.target === paymentMethodSelect) return;
-  invalidateRouteAndQuote("Trip details changed. Get a new route and fare before requesting a ride.");
+  invalidateRouteAndQuote(t("Trip details changed. Get a new route and fare before requesting a ride.", "Cambiaron los datos del viaje. Obtén una ruta y tarifa nuevas antes de solicitar un viaje."));
   setFormError(rideFormError, "");
 });
 rideForm.addEventListener("reset", () => {
@@ -7725,7 +8935,7 @@ rideForm.addEventListener("reset", () => {
     setAddressFieldError("destination", "");
     setLocationLookupStatus("");
     syncScheduleMode();
-    invalidateRouteAndQuote("Enter your pickup and destination to get a route and fare estimate.");
+    invalidateRouteAndQuote(t("Enter your pickup and destination to get a route and fare estimate.", "Escribe tu recogida y tu destino para obtener un estimado de ruta y tarifa."));
     setMinimumPickupTime();
   }, 0);
 });
@@ -7803,6 +9013,16 @@ $("#ride-tracking-booking").addEventListener("change", () => {
   if (selectedTrackingBookingId) void loadSelectedRideTracking();
 });
 $("#ride-tracking-refresh").addEventListener("click", () => void loadSelectedRideTracking());
+$("#ride-messages-section")?.addEventListener("click", (event) => {
+  const button = event.target.closest("[data-quick-message]");
+  if (!button || button.disabled) return;
+  const bookingId = $("#ride-messages-section")?.dataset.bookingId;
+  if (bookingId) void sendQuickMessage(bookingId, button.dataset.quickMessage);
+});
+$("#ride-messages-retry")?.addEventListener("click", () => {
+  const bookingId = $("#ride-messages-section")?.dataset.bookingId;
+  if (bookingId) void loadQuickMessages(bookingId, { force: true });
+});
 $("#ride-tracking-alerts")?.addEventListener("click", () => void toggleRideAlerts());
 $("#notifications-required-button")?.addEventListener("click", () => void requestRequiredNotifications());
 $("#ride-tracking-pickup-fee-approve")?.addEventListener("click", (event) => void approveTrackingPickupFee(event.currentTarget));
@@ -8011,6 +9231,65 @@ $("#recent-places-clear").addEventListener("click", () => {
   setAddressFieldError("pickup", "");
   setAddressFieldError("destination", "");
 });
+savedPlacesAddButton?.addEventListener("click", () => {
+  if (savedPlacesForm?.hidden === false) {
+    closeSavedPlaceForm();
+    savedPlacesAddButton.focus();
+  } else {
+    openSavedPlaceForm();
+  }
+});
+savedPlacesForm?.addEventListener("click", (event) => {
+  if (event.target.closest("#saved-places-save")) savePlaceFromForm(event);
+});
+$("#saved-place-label")?.addEventListener("keydown", (event) => {
+  if (event.key === "Enter" && !event.isComposing && savedPlacesForm?.hidden === false) {
+    event.preventDefault();
+    savePlaceFromForm(event);
+  }
+});
+$("#saved-places-cancel")?.addEventListener("click", () => {
+  closeSavedPlaceForm();
+  savedPlacesAddButton?.focus();
+});
+savedPlacesList?.addEventListener("click", (event) => {
+  const button = event.target.closest("[data-saved-place-action]");
+  if (!button) return;
+  applySavedPlace(button.dataset.savedPlaceAction, Number(button.dataset.savedPlaceIndex));
+});
+for (const button of $$("[data-quick-pickup]")) {
+  button.addEventListener("click", () => {
+    const value = button.dataset.quickPickup === "soonest" ? 5 : Number(button.dataset.quickPickup);
+    setQuickPickupTime(Number.isFinite(value) ? value : 30);
+  });
+}
+shareTripButton?.addEventListener("click", () => void shareCurrentTrip());
+$("#driver-earnings-download").addEventListener("click", () => {
+  try {
+    downloadDriverEarningsCsv();
+  } catch (error) {
+    hidden("#driver-earnings-error", false);
+    text("#driver-earnings-error", errorMessage(error, t("We couldn’t create the statement file.", "No pudimos crear el archivo del estado de cuenta.")));
+  }
+});
+$("#account-export-button")?.addEventListener("click", () => void downloadAccountData());
+ownerOperationsManager?.addEventListener("toggle", () => {
+  if (ownerOperationsManager.open && pricingAdmin) void loadOwnerOperations();
+});
+$("#owner-operations-refresh")?.addEventListener("click", () => void loadOwnerOperations());
+$("#owner-operations-manager")?.addEventListener("click", (event) => {
+  const button = event.target.closest("[data-owner-ops-retry]");
+  if (button && !button.disabled) void retryOwnerOperation(button);
+});
+window.addEventListener("error", (event) => {
+  if (event?.message) trackClientError(event.message, event.filename || "");
+});
+window.addEventListener("unhandledrejection", (event) => {
+  const reason = event?.reason;
+  const message = reason instanceof Error ? reason.message : typeof reason === "string" ? reason : "";
+  trackClientError(message || t("Unhandled promise rejection", "Rechazo de promesa no controlado"), "");
+});
+window.addEventListener("online", () => void flushClientEvents());
 useMyLocationButton?.addEventListener("click", () => void useMyLocationForPickup());
 if (navMoreButton && navMoreMenu) {
   navMoreButton.addEventListener("click", () => {
@@ -8051,10 +9330,11 @@ window.addEventListener("focus", () => {
 
 document.addEventListener("visibilitychange", () => {
   if (document.hidden) {
-    clearDriverDistanceFix("One-time location fix discarded when the page left the foreground.");
+    clearDriverDistanceFix(t("One-time location fix discarded when the page left the foreground.", "Se descartó la ubicación única cuando la página pasó a segundo plano."));
     if (driverLocationSession) {
-      void stopDriverLocationSharing({ clearRemote: true, message: "Location sharing stopped because this page is no longer visible." });
+      void stopDriverLocationSharing({ clearRemote: true, message: t("Location sharing stopped because this page is no longer visible.", "Se detuvo el uso compartido de ubicación porque esta página ya no está visible.") });
     }
+    void flushClientEvents();
     return;
   }
   syncRequiredNotificationsGate();
@@ -8067,6 +9347,7 @@ document.addEventListener("visibilitychange", () => {
     void loadDriverQueue({ quiet: true });
     void loadDriverEarnings({ quiet: true });
   }
+  refreshVisibleQuickMessages();
 });
 
 window.setInterval(() => {
@@ -8081,8 +9362,8 @@ window.setInterval(() => {
       void loadHistory({ quiet: true });
     }
   }
-  if (!driverView.hidden) void loadDriverQueue({ quiet: true });
-}, 10_000);
+  if (!document.hidden && !driverView.hidden) void loadDriverQueue({ quiet: true });
+}, 5_000);
 
 window.setInterval(() => {
   if (document.hidden || !navigator.onLine || passengerView.hidden || !isCustomerMode()) return;
@@ -8095,9 +9376,12 @@ window.setInterval(() => {
   void loadSelectedRideTracking({ quiet: true });
 }, 15_000);
 
+window.setInterval(() => refreshVisibleQuickMessages(), 5_000);
+
 window.addEventListener("beforeunload", () => {
-  clearDriverDistanceFix("Location has not been requested.");
-  if (driverLocationSession) void stopDriverLocationSharing({ clearRemote: true, message: "Location sharing stopped because you left the page." });
+  clearDriverDistanceFix(t("Location has not been requested.", "No se ha solicitado la ubicación."));
+  if (driverLocationSession) void stopDriverLocationSharing({ clearRemote: true, message: t("Location sharing stopped because you left the page.", "Se detuvo el uso compartido de ubicación porque saliste de la página.") });
+  void flushClientEvents();
   authSubscription?.unsubscribe();
   routeMap?.destroy();
   trackingRouteMap?.destroy();

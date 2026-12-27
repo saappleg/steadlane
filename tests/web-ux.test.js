@@ -8,12 +8,17 @@ test("every precached shell script has one matching version in the service worke
   const [sw, app] = await Promise.all([source("service-worker.js"), source("src/app.js")]);
   const shellEntries = [...sw.matchAll(/"\/src\/([a-z-]+\.js)(?:\?v=(\d+))?"/g)];
   assert.ok(shellEntries.length >= 6);
+  const unversionedModules = new Set(["i18n.js", "translations.js", "i18n-page.js"]);
   for (const [, file, version] of shellEntries) {
+    if (unversionedModules.has(file)) continue;
     assert.ok(version, `${file} in the app shell has a version query`);
+  }
+  for (const file of unversionedModules) {
+    assert.ok(sw.includes(`"/src/${file}"`), `cache stores /src/${file}`);
   }
   const expected = {
     "auth.js": "32",
-    "booking-api.js": "22",
+    "booking-api.js": "25",
     "map.js": "32",
     "travel-time.js": "32",
     "pricing.js": "32",
@@ -24,7 +29,11 @@ test("every precached shell script has one matching version in the service worke
   for (const file of ["auth.js", "map.js", "travel-time.js"]) {
     assert.ok(app.includes(`from "./${file}?v=32"`), `app.js imports versioned ${file}`);
   }
-  assert.ok(app.includes('from "./booking-api.js?v=22"'));
+  assert.ok(app.includes('from "./booking-api.js?v=25"'));
+  assert.ok(app.includes('from "./i18n.js"'));
+  assert.ok(sw.includes('const CACHE_NAME = "steadlane-shell-v36";'));
+  assert.ok(sw.includes('"/src/app.js?v=36"'));
+  assert.ok(sw.includes('"/src/styles.css?v=25"'));
 });
 
 test("quote and panel navigation expose visible targets and one live error region", async () => {
@@ -51,8 +60,8 @@ test("address errors sit with the fields, pickup autofill is off, and the first 
   assert.match(html, /id="pickup-error"[^>]*role="alert"/);
   assert.match(html, /id="destination-error"[^>]*role="alert"/);
   assert.doesNotMatch(html, /autocomplete="street-address"/);
-  assert.match(app, /setAddressFieldError\("pickup", "Choose a pickup address from the suggestions\."\)/);
-  assert.match(app, /setAddressFieldError\("destination", "Choose a destination address from the suggestions\."\)/);
+  assert.match(app, /setAddressFieldError\("pickup", t\("Choose a pickup address from the suggestions\.", "Elige una dirección de recogida de las sugerencias\."\)\)/);
+  assert.match(app, /setAddressFieldError\("destination", t\("Choose a destination address from the suggestions\.", "Elige una dirección de destino de las sugerencias\."\)\)/);
   assert.match(app, /\(!pickup \? pickupInput : destinationInput\)\.focus\(\)/);
 });
 
@@ -123,5 +132,239 @@ test("PWA controls and the compact header menu keep accessible state", async () 
   assert.match(app, /function syncHeaderMenu\(\)/);
   assert.match(app, /event\.key !== "Escape"/);
   assert.match(app, /closeHeaderMenu\(\{ returnFocus: focusInside \}\)/);
-  assert.match(app, /window\.setInterval\(\(\) => \{[\s\S]*?void loadDriverQueue\(\{ quiet: true \}\);\n\}, 10_000\);/);
+  assert.match(app, /if \(!document\.hidden && !driverView\.hidden\) void loadDriverQueue\(\{ quiet: true \}\);\n\}, 5_000\);/);
+});
+
+test("saved places are local-only, labelled, capped, and have no prompt or inline handlers", async () => {
+  const [html, app] = await Promise.all([source("index.html"), source("src/app.js")]);
+  assert.match(html, /id="saved-places"/);
+  assert.match(html, /id="saved-places-list"/);
+  assert.match(html, /id="saved-places-empty"/);
+  assert.match(html, /id="saved-places-form"/);
+  assert.match(html, /id="saved-place-label"[^>]*maxlength="30"/);
+  assert.match(html, /<option value="Home"><\/option>\s*<option value="Work"><\/option>/);
+  assert.match(html, /id="saved-places-clear"|id="saved-places-add"/);
+  assert.match(app, /const SAVED_PLACES_STORAGE_KEY = "steadlane\.savedPlaces\.v1";/);
+  assert.match(app, /const SAVED_PLACES_LIMIT = 6;/);
+  assert.match(app, /function normalizeSavedPlaces\(/);
+  assert.match(app, /function openSavedPlaceForm\(/);
+  assert.match(app, /function savePlaceFromForm\(/);
+  assert.match(app, /function applySavedPlace\(/);
+  assert.match(app, /function clearSavedPlaces\(/);
+  assert.match(app, /if \(kind === "remove"\)/);
+  assert.doesNotMatch(app, /window\.prompt\(/);
+  assert.doesNotMatch(html, /\son[a-z]+="/i);
+  assert.doesNotMatch(html, /\sstyle="/i);
+});
+
+test("quick pickup time choices honor the minimum and show the CVG hint only when relevant", async () => {
+  const [html, app] = await Promise.all([source("index.html"), source("src/app.js")]);
+  for (const value of ["soonest", "30", "60"]) {
+    assert.match(html, new RegExp(`id="quick-pickup-times"[\\s\\S]*?data-quick-pickup="${value}"`));
+  }
+  assert.match(html, /id="cvg-pickup-hint"[^>]*hidden>Flying in\? Choose a pickup time at least 20 minutes after landing\.<\/p>/);
+  assert.match(app, /function syncQuickPickupControls\(\)/);
+  assert.match(app, /quickPickupTimes\.hidden = !bookingRequestsEnabled \|\| recurring;/);
+  assert.match(app, /function setQuickPickupTime\(/);
+  assert.match(app, /const minimum = now \+ 5 \* 60 \* 1000;/);
+  assert.match(app, /Math\.ceil\(\(now \+ Math\.max\(0, offsetMinutes\) \* 60 \* 1000\) \/ fiveMinutes\) \* fiveMinutes/);
+  assert.ok((app.match(/syncCvgPickupHint\(\);/g) || []).length >= 5);
+  assert.match(app, /function syncCvgPickupHint\(\)/);
+  assert.match(app, /Cincinnati\\\/Northern Kentucky International Airport/);
+});
+
+test("trip safety shows a boarding code, shares only from passenger tracking, and driver cards show a code", async () => {
+  const [html, app, api] = await Promise.all([
+    source("index.html"), source("src/app.js"), source("src/booking-api.js"),
+  ]);
+  assert.match(html, /id="ride-tracking-safety"/);
+  assert.match(html, /id="ride-boarding-code"[^>]*class="boarding-code"/);
+  assert.match(html, /Show this code to your driver before boarding\./);
+  assert.match(html, /id="share-trip-button"/);
+  assert.match(html, /data-driver-safety hidden/);
+  assert.match(html, /Ask the rider for this code before starting\./);
+  assert.match(app, /async function loadPassengerRideSafety\(/);
+  assert.match(app, /function renderDriverRideSafety\(/);
+  assert.match(app, /async function shareCurrentTrip\(\)/);
+  assert.match(app, /navigator\.share\(/);
+  assert.match(app, /navigator\.clipboard\.writeText\(cached\.safety\.shareUrl\)/);
+  assert.match(app, /if \(typeof navigator\.share === "function"\)/);
+  assert.match(app, /shareTripButton\.hidden = false;/);
+  assert.doesNotMatch(app, /data-driver-share-trip/);
+  assert.match(api, /async getBookingSafety\(\{ bookingId \}\)/);
+  assert.match(api, /\/api\/bookings\/\$\{encodeURIComponent\(bookingId\)\}\/safety/);
+  assert.match(api, /function normalizeBookingSafety\(/);
+  assert.match(api, /\/\^\\d\{4\}\$\//);
+});
+
+test("email receipts fall back to the existing receipt dialog and unsupported forms stay hidden", async () => {
+  const [html, app, api] = await Promise.all([
+    source("index.html"), source("src/app.js"), source("src/booking-api.js"),
+  ]);
+  assert.match(html, /data-history-email-receipt/);
+  assert.match(html, /id="support-contact-fallback"[^>]*hidden>/);
+  assert.match(html, /id="support-email-link"[^>]*href="mailto:support@steadlane\.now\?subject=Steadlane%20support%20request"/);
+  assert.match(html, /id="support-intro-copy"/);
+  assert.match(app, /function rideReceiptText\(booking\)/);
+  assert.match(app, /async function emailRideReceipt\(booking, statusEl, button\)/);
+  assert.match(app, /emailBookingReceipt\(\{ bookingId: booking\.id \}\)/);
+  assert.match(app, /error\?\.code === "email_not_configured" \|\| error\?\.status === 503/);
+  assert.match(app, /function syncSupportContactFallback\(\)/);
+  assert.match(app, /showFallback = isCustomerMode\(\) && !supportTicketsEnabled/);
+  assert.match(app, /for \(const selector of \["\.support-assistant", "#support-history-section", "\.support-form-section"\]\)/);
+  assert.match(app, /SUPPORT_CLOSED_INTRO_COPY/);
+  assert.match(api, /async emailBookingReceipt\(\{ bookingId \}\)/);
+  assert.match(api, /if \(payload\?\.receipt\?\.sent !== true\)/);
+});
+
+test("driver earnings can download a safe CSV and show confirmed tip transfers", async () => {
+  const [html, app, api] = await Promise.all([
+    source("index.html"), source("src/app.js"), source("src/booking-api.js"),
+  ]);
+  assert.match(html, /id="driver-earnings-download"[^>]*>Download statement \(CSV\)<\/button>/);
+  assert.match(html, /id="driver-earnings-tips-row" hidden/);
+  assert.match(app, /function downloadDriverEarningsCsv\(\)/);
+  assert.match(app, /function driverEarningsHasStatementData\(result\)/);
+  assert.match(app, /function csvCell\(value\)/);
+  assert.ok(app.includes("text = `'${text}`;"));
+  assert.match(app, /if \(\/\^\[=\+\\-@\\t\\r\]\/\.test\(text\)\)/);
+  assert.ok(app.includes('text.replace(/"/g, \'""\')'));
+  assert.match(app, /!driverEarningsHasStatementData\(result\)/);
+  assert.match(app, /result\.transferredTips/);
+  assert.match(app, /confirmed Stripe tip/);
+  assert.match(app, /downloadTextFile\(\s*`steadlane-driver-statement-\$\{toEasternDateInput\(new Date\(\)\)\}\.csv`/);
+  assert.match(api, /if \(payload\.transferredTips !== undefined && payload\.transferredTips !== null\)/);
+});
+
+test("owner operations and account privacy panels use safe states and the new API client", async () => {
+  const [html, app, api] = await Promise.all([
+    source("index.html"), source("src/app.js"), source("src/booking-api.js"),
+  ]);
+  for (const id of ["owner-operations-manager", "owner-operations-refresh", "owner-operations-loading", "owner-operations-error", "owner-operations-status", "owner-ops-count-active-rides", "owner-ops-active-list", "owner-ops-pending-list", "owner-ops-payment-review-list", "owner-ops-failed-extra-list", "owner-ops-tip-list", "owner-operations-retry-status", "owner-operations-retry-error"]) {
+    assert.match(html, new RegExp(`id="${id}"`), `owner operations has ${id}`);
+  }
+  for (const job of ["card_releases", "tip_transfers", "refunds"]) {
+    assert.match(html, new RegExp(`data-owner-ops-retry="${job}"`));
+  }
+  assert.match(html, /id="account-privacy-manager"[^>]*hidden>/);
+  assert.match(html, /id="account-export-button"[^>]*>Download my data<\/button>/);
+  assert.match(html, /id="account-deletion-link"[^>]*href="mailto:support@steadlane\.now\?subject=Account%20deletion%20request"/);
+  assert.match(app, /async function loadOwnerOperations\(/);
+  assert.match(app, /async function retryOwnerOperation\(button\)/);
+  assert.match(app, /function renderOwnerOperations\(operations\)/);
+  assert.match(app, /async function downloadAccountData\(\)/);
+  assert.match(app, /downloadTextFile\("steadlane-data-export\.json"/);
+  assert.match(api, /async getAccountExport\(\)/);
+  assert.match(api, /async getAdminOperations\(\)/);
+  assert.match(api, /async retryAdminOperation\(\{ job \}\)/);
+  assert.match(api, /function normalizeAdminOperations\(payload\)/);
+  assert.match(api, /if \(!\["card_releases", "tip_transfers", "refunds"\]\.includes\(job\)\)/);
+});
+
+test("client error and funnel reporting is first-party, sanitized, batched, and non-blocking", async () => {
+  const [app, api] = await Promise.all([source("src/app.js"), source("src/booking-api.js")]);
+  assert.match(app, /const CLIENT_FUNNEL_EVENTS = new Set\(\["sign_in_started", "quote_shown", "ride_requested", "ride_completed", "support_opened"\]\);/);
+  assert.match(app, /function trackFunnelEvent\(name\)/);
+  assert.match(app, /function trackClientError\(message, source = ""\)/);
+  assert.match(app, /function sanitizeClientEventText\(value, maxLength = 200\)/);
+  assert.match(app, /clientEventQueue\.splice\(0, 10\)/);
+  assert.match(app, /fetch\("\/api\/client-events"/);
+  assert.match(app, /keepalive: true/);
+  assert.match(app, /body: JSON\.stringify\(\{ events: batch \}\)/);
+  assert.match(app, /trackQuoteShown\(quote\);/);
+  assert.match(app, /trackFunnelEvent\("ride_requested"\);/);
+  assert.match(app, /trackFunnelEvent\("sign_in_started"\);/);
+  assert.match(app, /trackFunnelEvent\("ride_completed"\);/);
+  assert.match(app, /trackFunnelEvent\("support_opened"\);/);
+  assert.match(app, /window\.addEventListener\("unhandledrejection"/);
+  assert.match(app, /clientErrorKeys\.has\(key\)/);
+  assert.doesNotMatch(app, /client-events[\s\S]{0,200}(email|address|token|password)/i);
+  assert.match(api, /const code = payload\?\.error\?\.code;/);
+});
+
+test("saved places stay outside the ride form and do not block native submit validation", async () => {
+  const [html, app] = await Promise.all([source("index.html"), source("src/app.js")]);
+  assert.match(html, /<div id="saved-places-form"[^>]*role="group"/);
+  assert.doesNotMatch(html, /<form[^>]*id="saved-places-form"/);
+  assert.match(html, /id="saved-places-save"[^>]*type="button"/);
+  assert.doesNotMatch(html, /id="saved-place-label"[^>]*required/);
+  assert.match(app, /savedPlacesForm\?\.addEventListener\("click"/);
+  assert.match(app, /clearPassengerSessionState[\s\S]{0,1200}clearSavedPlaces/);
+  assert.doesNotMatch(app, /function clearPassengerSessionState[\s\S]{0,900}clearSavedPlaces\(\);/);
+});
+
+test("quick messages are preset-only, versioned, and wired for passenger and driver active rides", async () => {
+  const [html, app, css, api] = await Promise.all([
+    source("index.html"), source("src/app.js"), source("src/styles.css"), source("src/booking-api.js"),
+  ]);
+  assert.match(html, /<section id="ride-messages-section" class="ride-messages"[^>]*hidden>/);
+  assert.match(html, /id="ride-messages-heading">Quick messages<\/h4>/);
+  assert.match(html, /Send a preset message to your driver\./);
+  assert.match(html, /id="ride-messages-list"[^>]*aria-label="Ride messages"/);
+  assert.match(html, /id="ride-messages-empty"[^>]*>No messages yet\.</);
+  assert.match(html, /id="ride-messages-retry"[^>]*>Retry loading messages<\/button>/);
+  assert.match(html, /<section class="ride-messages driver-messages" data-driver-messages hidden/);
+  assert.match(html, /Send a preset message to the rider\./);
+  assert.match(html, /data-driver-messages-list/);
+  assert.match(html, /data-driver-messages-retry/);
+  assert.match(html, /data-driver-messages-empty[^>]*>No messages yet\.</);
+  const messageButtons = [...html.matchAll(/data-quick-message="([a-z_]+)"/g)].map((match) => match[1]);
+  assert.equal(messageButtons.length, 16);
+  assert.deepEqual(messageButtons.slice(0, 8), [
+    "at_pickup", "coming_out", "two_minutes", "on_my_way", "rideshare_zone", "at_door", "running_late", "waiting",
+  ]);
+  assert.deepEqual(messageButtons.slice(8), messageButtons.slice(0, 8));
+  const passengerSection = html.slice(html.indexOf('id="ride-messages-section"'), html.indexOf('class="assigned-driver-profile"'));
+  const driverSection = html.slice(html.indexOf("data-driver-messages"), html.indexOf('class="request-actions"', html.indexOf("data-driver-messages")));
+  assert.doesNotMatch(passengerSection, /<input|<textarea/);
+  assert.doesNotMatch(driverSection, /<input|<textarea/);
+  assert.doesNotMatch(html, /\son[a-z]+="/i);
+  assert.match(app, /const QUICK_MESSAGE_TEMPLATE_KEYS = Object\.freeze\(\[/);
+  assert.match(app, /import \{ getLocale, quickMessageText as localizedQuickMessageText, t \} from "\.\/i18n\.js";/);
+  assert.match(app, /body\.textContent = localizedQuickMessageText\(message\.templateKey\);/);
+  assert.doesNotMatch(app, /const QUICK_MESSAGE_COPY =/);
+  assert.doesNotMatch(app, /function quickMessageText\(templateKey\)/);
+  assert.match(app, /rideMessagesEnabled = configuration\.rideMessagesEnabled === true;/);
+  assert.match(app, /async function loadQuickMessages\(bookingId, \{ force = false \} = \{\}\)/);
+  assert.match(app, /async function sendQuickMessage\(bookingId, templateKey\)/);
+  assert.match(app, /clientMessageId: createIdempotencyKey\(\)/);
+  assert.match(app, /function refreshVisibleQuickMessages\(\{ load = true \} = \{\}\)/);
+  assert.match(app, /Date\.now\(\) - state\.lastAttemptAt < 4_500/);
+  assert.match(app, /window\.setInterval\(\(\) => refreshVisibleQuickMessages\(\), 5_000\);/);
+  assert.match(app, /if \(!document\.hidden\)|!document\.hidden && Boolean\(bookingApi\)/);
+  assert.match(app, /renderPassengerQuickMessages\(booking\.id, status\);/);
+  assert.match(app, /if \(activeRideStatuses\.has\(status\)\) void loadQuickMessages\(booking\.id\);/);
+  assert.match(app, /renderDriverQuickMessages\(booking\.id, routeStatusValue\);/);
+  assert.match(app, /document\.querySelector\(`#driver-list \[data-driver-request\]\[data-booking-id="\$\{bookingId\}"\]`\)/);
+  assert.match(app, /error\?\.code === "message_rate_limited"/);
+  assert.match(app, /error\?\.code === "quick_message_unavailable"/);
+  assert.match(app, /quickMessagesByBooking\.clear\(\);/);
+  assert.match(app, /quickMessageRequests\.clear\(\);/);
+  assert.match(app, /quickMessageSending\.clear\(\);/);
+  assert.match(css, /\.quick-message-chips \{\s*display: flex;\s*flex-wrap: wrap;/);
+  assert.match(css, /\.quick-message-chip \{[^}]*min-height: 44px;[^}]*white-space: normal;/s);
+  assert.match(css, /\.quick-message-item--own \{[^}]*justify-self: end;/s);
+  assert.match(css, /\.quick-message-list \{[^}]*overflow-y: auto;/s);
+  assert.match(api, /export const QUICK_MESSAGE_TEMPLATE_KEYS = Object\.freeze\(\[/);
+  assert.match(api, /async getQuickMessages\(\{ bookingId \}\)/);
+  assert.match(api, /async sendQuickMessage\(\{ bookingId, templateKey, clientMessageId \}\)/);
+  assert.match(api, /if \(Object\.keys\(entry\)\.some\(\(key\) => !\["id", "templateKey", "senderRole", "createdAt"\]\.includes\(key\)\)\) return null;/);
+});
+
+test("dynamic UI strings are translated through the shared Spanish helpers", async () => {
+  const [app, api] = await Promise.all([source("src/app.js"), source("src/booking-api.js")]);
+  assert.match(app, /function appLocale\(\) \{\s*return getLocale\(\) === "es" \? "es-US" : "en-US";/);
+  assert.doesNotMatch(app, /new Intl\.(?:DateTimeFormat|NumberFormat)\(undefined/);
+  assert.match(app, /new Intl\.DateTimeFormat\(appLocale\(\), \{/);
+  assert.match(app, /new Intl\.NumberFormat\(appLocale\(\), \{/);
+  assert.doesNotMatch(app, /const t = travelTime\(ride\)/);
+  assert.match(app, /t\("Quick messages are not available right now\.", "Los mensajes rápidos no están disponibles en este momento\."\)/);
+  assert.match(app, /t\("You’re offline\. Messages may be out of date\.", "Estás sin conexión\. Los mensajes pueden estar desactualizados\."\)/);
+  assert.match(app, /t\("Driver arrived", "El conductor llegó"\)/);
+  assert.match(app, /t\("Ride status updated: ⟦|t\(`Ride status updated: \$\{/);
+  assert.match(app, /localizedQuickMessageText\(message\.templateKey\)/);
+  assert.match(app, /t\(`You rated this ride \$\{/);
+  assert.match(api, /import \{ t \} from "\.\/i18n\.js";/);
+  assert.match(api, /t\("Choose a preset quick message\.", "Elige un mensaje rápido predefinido\."\)/);
+  assert.match(api, /t\("Please sign in again to continue\.", "Inicia sesión de nuevo para continuar\."\)/);
 });

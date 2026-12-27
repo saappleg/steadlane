@@ -36,6 +36,9 @@ import now.steadlane.app.R
 import now.steadlane.app.StartupState
 import now.steadlane.app.SteadlaneApplication
 import now.steadlane.app.data.MapLocation
+import now.steadlane.app.ui.i18n.AppLanguage
+import now.steadlane.app.ui.i18n.AppLanguageStore
+import now.steadlane.app.ui.i18n.translate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.time.Instant
@@ -56,36 +59,43 @@ internal fun reservationWarningDetails(
     require(routeDistanceMeters.isFinite() && routeDistanceMeters >= 0.0)
     require(routeDurationSeconds >= 0L)
     require(secondsUntilPickup >= 0L)
+    val spanish = locale.language == "es"
     val location = pickupLabel
         .replace(Regex("[\\r\\n\\t]+"), " ")
         .replace(Regex(" +"), " ")
         .trim()
         .take(100)
-        .ifBlank { "the saved pickup" }
+        .ifBlank { if (spanish) "la recogida guardada" else "the saved pickup" }
     val formattedPickupTime = DateTimeFormatter
-        .ofPattern("EEE, MMM d 'at' h:mm a", locale)
+        .ofPattern(if (spanish) "EEE d MMM 'a las' h:mm a" else "EEE, MMM d 'at' h:mm a", locale)
         .withZone(zoneId)
         .format(pickupAt)
     val pickupSummary = "$location · $formattedPickupTime"
     val distance = if (routeDistanceMeters < 1_609.344) {
-        "${(routeDistanceMeters * 3.28084).toInt()} ft"
+        val feet = (routeDistanceMeters * 3.28084).toInt()
+        if (spanish) "$feet pies" else "$feet ft"
     } else {
-        "${"%.1f".format(locale, routeDistanceMeters / 1_609.344)} mi"
+        val miles = "%.1f".format(locale, routeDistanceMeters / 1_609.344)
+        if (spanish) "$miles millas" else "$miles mi"
     }
-    val eta = formatReservationDuration(routeDurationSeconds)
-    val timeUntilPickup = formatReservationDuration(secondsUntilPickup)
-    return "$pickupSummary. Current road estimate: $distance · $eta; pickup is in $timeUntilPickup. With your $bufferMinutes-minute arrival buffer, you may not reach it on time. Traffic can change."
+    val eta = formatReservationDuration(routeDurationSeconds, spanish)
+    val timeUntilPickup = formatReservationDuration(secondsUntilPickup, spanish)
+    return if (spanish) {
+        "$pickupSummary. Estimación actual por carretera: $distance · $eta; la recogida es en $timeUntilPickup. Con tu margen de llegada de $bufferMinutes minutos, podrías no llegar a tiempo. El tráfico puede cambiar."
+    } else {
+        "$pickupSummary. Current road estimate: $distance · $eta; pickup is in $timeUntilPickup. With your $bufferMinutes-minute arrival buffer, you may not reach it on time. Traffic can change."
+    }
 }
 
-private fun formatReservationDuration(seconds: Long): String {
+private fun formatReservationDuration(seconds: Long, spanish: Boolean = false): String {
     val minutes = (seconds + 59L) / 60L
-    if (minutes == 0L) return "under 1 min"
+    if (minutes == 0L) return if (spanish) "menos de 1 min" else "under 1 min"
     val hours = minutes / 60L
     val remainingMinutes = minutes % 60L
     return when {
         hours == 0L -> "$minutes min"
-        remainingMinutes == 0L -> "$hours hr"
-        else -> "$hours hr $remainingMinutes min"
+        remainingMinutes == 0L -> if (spanish) "$hours h" else "$hours hr"
+        else -> if (spanish) "$hours h $remainingMinutes min" else "$hours hr $remainingMinutes min"
     }
 }
 
@@ -102,10 +112,14 @@ internal class DriverReservationMonitorService : Service() {
     private var monitoringProfileId: String? = null
     private lateinit var locationManager: LocationManager
     private var locationListener: LocationListener? = null
-    private var notificationText = "Waiting for a location fix."
+    private var notificationText = ""
+
+    private fun t(english: String, spanish: String): String =
+        translate(AppLanguageStore.load(this), english, spanish)
 
     override fun onCreate() {
         super.onCreate()
+        notificationText = t("Waiting for a location fix.", "Esperando una ubicación.")
         createNotificationChannel()
         locationManager = getSystemService(LocationManager::class.java)
     }
@@ -210,7 +224,7 @@ internal class DriverReservationMonitorService : Service() {
 
             override fun onProviderEnabled(provider: String) = Unit
             override fun onProviderDisabled(provider: String) {
-                notificationText = "Turn on device location to check reservation arrival estimates."
+                notificationText = t("Turn on device location to check reservation arrival estimates.", "Activa la ubicación del dispositivo para revisar las estimaciones de llegada a reservas.")
                 updateOngoingNotification()
             }
         }
@@ -224,7 +238,7 @@ internal class DriverReservationMonitorService : Service() {
                 Looper.getMainLooper(),
             )
         }.onFailure {
-            notificationText = "Device location is unavailable. Reservation checks are paused."
+            notificationText = t("Device location is unavailable. Reservation checks are paused.", "La ubicación del dispositivo no está disponible. Las revisiones de reservas están en pausa.")
             updateOngoingNotification()
         }
     }
@@ -251,7 +265,7 @@ internal class DriverReservationMonitorService : Service() {
         }
         val location = lastLocation
         if (location == null || System.currentTimeMillis() - location.time > STALE_LOCATION_MILLIS) {
-            notificationText = "Waiting for a fresh location fix."
+            notificationText = t("Waiting for a fresh location fix.", "Esperando una ubicación reciente.")
             updateOngoingNotification()
             return
         }
@@ -262,12 +276,12 @@ internal class DriverReservationMonitorService : Service() {
                 .let { (it as StartupState.Ready).graph }
         }
         if (graph == null) {
-            notificationText = "Steadlane is reconnecting. Reservation checks are paused."
+            notificationText = t("Steadlane is reconnecting. Reservation checks are paused.", "Steadlane se está reconectando. Las revisiones de reservas están en pausa.")
             updateOngoingNotification()
             return
         }
         if (!graph.config.driverRouteEstimatesEnabled) {
-            notificationText = "Road estimates are closed. Reservation monitoring stopped."
+            notificationText = t("Road estimates are closed. Reservation monitoring stopped.", "Las estimaciones por carretera están cerradas. La supervisión de reservas se detuvo.")
             stopMonitor()
             return
         }
@@ -281,7 +295,7 @@ internal class DriverReservationMonitorService : Service() {
                 if (message.contains("sign in", ignoreCase = true) || message.contains("permission", ignoreCase = true)) {
                     stopMonitor()
                 } else {
-                    notificationText = "Steadlane is reconnecting. Reservation checks will retry."
+                    notificationText = t("Steadlane is reconnecting. Reservation checks will retry.", "Steadlane se está reconectando. Las revisiones de reservas se reintentarán.")
                     updateOngoingNotification()
                 }
                 return
@@ -308,7 +322,7 @@ internal class DriverReservationMonitorService : Service() {
                 .toList()
             if (reservations.isEmpty()) {
                 clearArrivalWarnings()
-                notificationText = "Monitoring for assigned reservations in the next 24 hours."
+                notificationText = t("Monitoring for assigned reservations in the next 24 hours.", "Supervisando reservas asignadas en las próximas 24 horas.")
                 updateOngoingNotification()
                 return
             }
@@ -357,12 +371,13 @@ internal class DriverReservationMonitorService : Service() {
                 successfulEstimateCount = successfullyChecked.size,
                 atRiskCount = currentlyAtRisk.size,
                 nextPickupSeconds = nextPickupSeconds,
+                language = AppLanguageStore.load(this),
             )
             updateOngoingNotification()
         } catch (cause: CancellationException) {
             throw cause
         } catch (_: Exception) {
-            notificationText = "Could not refresh a reservation estimate. Checks will retry."
+            notificationText = t("Could not refresh a reservation estimate. Checks will retry.", "No se pudo actualizar una estimación de reserva. Se reintentará.")
             updateOngoingNotification()
         }
     }
@@ -387,6 +402,7 @@ internal class DriverReservationMonitorService : Service() {
         secondsUntilPickup: Long,
         bufferMinutes: Int,
     ) {
+        val language = AppLanguageStore.load(this)
         val pickupAt = booking.pickupAt?.let { runCatching { Instant.parse(it) }.getOrNull() } ?: return
         val details = reservationWarningDetails(
             pickupLabel = booking.pickupLabel,
@@ -395,6 +411,7 @@ internal class DriverReservationMonitorService : Service() {
             routeDurationSeconds = routeDurationSeconds,
             secondsUntilPickup = secondsUntilPickup,
             bufferMinutes = bufferMinutes,
+            locale = if (language == AppLanguage.ES) Locale.forLanguageTag("es-US") else Locale.getDefault(),
         )
         val openApp = PendingIntent.getActivity(
             this,
@@ -404,8 +421,8 @@ internal class DriverReservationMonitorService : Service() {
         )
         val notification = NotificationCompat.Builder(this, WARNING_CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_steadlane)
-            .setContentTitle("Reservation arrival may be tight")
-            .setContentText(details.substringBefore(". Current road estimate:"))
+            .setContentTitle(translate(language, "Reservation arrival may be tight", "La llegada a la reserva puede ser ajustada"))
+            .setContentText(details.substringBefore(translate(language, ". Current road estimate:", ". Estimación actual por carretera:")))
             .setStyle(NotificationCompat.BigTextStyle().bigText(details))
             .setContentIntent(openApp)
             .setAutoCancel(true)
@@ -427,7 +444,7 @@ internal class DriverReservationMonitorService : Service() {
 
     private fun ongoingNotification(): Notification = NotificationCompat.Builder(this, CHANNEL_ID)
         .setSmallIcon(R.drawable.ic_steadlane)
-        .setContentTitle("Steadlane reservation monitor")
+        .setContentTitle(t("Steadlane reservation monitor", "Monitor de reservas de Steadlane"))
         .setContentText(notificationText)
         .setOngoing(true)
         .setCategory(NotificationCompat.CATEGORY_SERVICE)
@@ -439,7 +456,7 @@ internal class DriverReservationMonitorService : Service() {
         ))
         .addAction(
             R.drawable.ic_steadlane,
-            "Stop monitoring",
+            t("Stop monitoring", "Dejar de supervisar"),
             PendingIntent.getService(
                 this,
                 2,
@@ -457,17 +474,22 @@ internal class DriverReservationMonitorService : Service() {
 
     private fun createNotificationChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val language = AppLanguageStore.load(this)
             val channel = NotificationChannel(
                 CHANNEL_ID,
-                "Reservation monitoring",
+                translate(language, "Reservation monitoring", "Supervisión de reservas"),
                 NotificationManager.IMPORTANCE_DEFAULT,
-            ).apply { description = "Shows when Steadlane is checking your location against an upcoming reservation." }
+            ).apply {
+                description = translate(language, "Shows when Steadlane is checking your location against an upcoming reservation.", "Muestra cuándo Steadlane compara tu ubicación con una próxima reserva.")
+            }
             getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
             val warningChannel = NotificationChannel(
                 WARNING_CHANNEL_ID,
-                "Reservation arrival alerts",
+                translate(language, "Reservation arrival alerts", "Alertas de llegada a reservas"),
                 NotificationManager.IMPORTANCE_HIGH,
-            ).apply { description = "Heads-up alerts when a reservation may be difficult to reach on time." }
+            ).apply {
+                description = translate(language, "Heads-up alerts when a reservation may be difficult to reach on time.", "Avisos cuando una reserva podría ser difícil de alcanzar a tiempo.")
+            }
             getSystemService(NotificationManager::class.java).createNotificationChannel(warningChannel)
         }
     }

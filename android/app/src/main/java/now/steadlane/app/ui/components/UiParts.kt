@@ -30,6 +30,8 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import kotlin.math.roundToInt
 import now.steadlane.app.R
+import now.steadlane.app.ui.i18n.tr
+import now.steadlane.app.ui.i18n.trNow
 
 @Composable
 internal fun ScreenContent(
@@ -140,7 +142,7 @@ internal fun RideMetricWell(
 }
 
 @Composable
-internal fun LoadingMessage(message: String = "Loading…", modifier: Modifier = Modifier) {
+internal fun LoadingMessage(message: String = trNow("Loading…", "Cargando…"), modifier: Modifier = Modifier) {
     Row(
         modifier = modifier.fillMaxWidth().padding(vertical = 28.dp),
         horizontalArrangement = Arrangement.spacedBy(14.dp),
@@ -165,7 +167,7 @@ internal fun ErrorMessage(
     message: String,
     retry: (() -> Unit)? = null,
 ) {
-    ErrorMessage(message, "Couldn’t load this section", retry)
+    ErrorMessage(message, trNow("Couldn’t load this section", "No se pudo cargar esta sección"), retry)
 }
 
 @Composable
@@ -178,7 +180,7 @@ internal fun ErrorMessage(
         Text(title, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.error)
         Text(message, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         if (retry != null) {
-            OutlinedButton(onClick = retry, modifier = Modifier.height(48.dp)) { Text("Try again") }
+            OutlinedButton(onClick = retry, modifier = Modifier.height(48.dp)) { Text(tr("Try again", "Reintentar")) }
         }
     }
 }

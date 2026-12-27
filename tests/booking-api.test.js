@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createBookingApi } from "../src/booking-api.js";
+import { createBookingApi, QUICK_MESSAGE_TEMPLATE_KEYS } from "../src/booking-api.js";
 
 const ORIGIN = "https://steadlane.example";
 const BOOKING_ID = "22222222-2222-4222-8222-222222222222";
@@ -887,4 +887,247 @@ test("booking API looks up a place from coordinates", async (t) => {
     longitude: -84.5371,
   });
   await assert.rejects(api.lookupCoordinates(Number.NaN, -84.5), /valid location/);
+});
+
+test("booking API exposes safety, email receipt, account export, and owner operations methods", async (t) => {
+  installBrowserWindow(t);
+  const requests = [];
+  installFetchMock(t, async (input, init = {}) => {
+    const url = new URL(input);
+    const method = init.method || "GET";
+    const headers = new Headers(init.headers);
+    requests.push({ url, method, headers, body: init.body });
+    assert.equal(url.origin, ORIGIN);
+    assert.equal(headers.get("authorization"), "Bearer android-test-token");
+    switch (url.pathname) {
+      case `/api/bookings/${BOOKING_ID}/safety`:
+        return jsonResponse({ safety: {
+          boardingCode: "4821",
+          shareUrl: `${ORIGIN}/api/trip-share/share.token`,
+          shareExpiresAt: "2026-12-27T22:00:00.000Z",
+        } });
+      case `/api/bookings/${BOOKING_ID}/receipt`:
+        assert.equal(method, "POST");
+        assert.deepEqual(JSON.parse(init.body), {});
+        return jsonResponse({ receipt: { sent: true } });
+      case "/api/account/export":
+        return jsonResponse({
+          exportedAt: "2026-12-27T10:00:00.000Z",
+          account: { email: "rider@example.com", profile: { id: DRIVER_ID } },
+          bookings: [{ id: BOOKING_ID }],
+        });
+      case "/api/admin/operations":
+        return jsonResponse({ operations: {
+          generatedAt: "2026-12-27T10:00:00.000Z",
+          counts: { activeRides: 1, pendingRequests: 0, paymentReview: 1, failedExtraTime: 1, tipReconciliations: 1 },
+          activeRides: [{
+            id: BOOKING_ID, status: "in_progress", pickupLabel: "Pickup", destinationLabel: "Destination",
+            pickupAt: "2026-12-27T11:00:00.000Z", paymentStatus: "authorized", paymentMethod: "card",
+          }],
+          pendingRequests: [],
+          paymentReview: [{
+            id: EVENT_ID, bookingId: BOOKING_ID, kind: "capture", label: "Card capture needs review",
+            amountCents: 2450, currency: "USD", createdAt: "2026-12-27T09:00:00.000Z",
+          }],
+          failedExtraTime: [{
+            id: TICKET_ID, bookingId: BOOKING_ID, label: "Extra-time charge failed",
+            amountCents: 300, currency: "USD", createdAt: "2026-12-27T09:10:00.000Z",
+          }],
+          tipReconciliations: [{
+            id: DRIVER_ID, bookingId: BOOKING_ID, amountCents: 500, currency: "USD",
+            status: "reconciliation_required", createdAt: "2026-12-27T09:20:00.000Z",
+          }],
+        } });
+      case "/api/admin/operations/retry":
+        assert.equal(method, "POST");
+        return jsonResponse({ result: { job: JSON.parse(init.body).job, processed: 2 } });
+      default:
+        assert.fail(`Unexpected request: ${url.pathname}`);
+    }
+  });
+
+  const api = createBookingApi({ getAccessToken: async () => "android-test-token" });
+  const safety = await api.getBookingSafety({ bookingId: BOOKING_ID });
+  const receipt = await api.emailBookingReceipt({ bookingId: BOOKING_ID });
+  const accountExport = await api.getAccountExport();
+  const operations = await api.getAdminOperations();
+  const retry = await api.retryAdminOperation({ job: "tip_transfers" });
+
+  assert.deepEqual(safety.safety, {
+    boardingCode: "4821",
+    shareUrl: `${ORIGIN}/api/trip-share/share.token`,
+    shareExpiresAt: "2026-12-27T22:00:00.000Z",
+  });
+  assert.deepEqual(receipt, { receipt: { sent: true } });
+  assert.equal(accountExport.account.email, "rider@example.com");
+  assert.equal(accountExport.bookings[0].id, BOOKING_ID);
+  assert.equal(operations.operations.counts.activeRides, 1);
+  assert.equal(operations.operations.activeRides[0].status, "in_progress");
+  assert.equal(operations.operations.paymentReview[0].label, "Card capture needs review");
+  assert.equal(operations.operations.failedExtraTime[0].amountCents, 300);
+  assert.equal(operations.operations.tipReconciliations[0].status, "reconciliation_required");
+  assert.deepEqual(retry, { result: { job: "tip_transfers", processed: 2 } });
+  assert.deepEqual(requests.map(({ url, method }) => [url.pathname, method]), [
+    [`/api/bookings/${BOOKING_ID}/safety`, "GET"],
+    [`/api/bookings/${BOOKING_ID}/receipt`, "POST"],
+    ["/api/account/export", "GET"],
+    ["/api/admin/operations", "GET"],
+    ["/api/admin/operations/retry", "POST"],
+  ]);
+  assert.deepEqual(JSON.parse(requests[4].body), { job: "tip_transfers" });
+  await assert.rejects(api.getBookingSafety({ bookingId: "not-a-uuid" }), /valid ride/);
+  await assert.rejects(api.emailBookingReceipt({ bookingId: "not-a-uuid" }), /valid ride/);
+  await assert.rejects(api.retryAdminOperation({ job: "unexpected_job" }), /valid operations retry job/);
+});
+
+test("booking API keeps server error codes and rejects malformed safety and operations data", async (t) => {
+  installBrowserWindow(t);
+  installFetchMock(t, async (input) => {
+    const url = new URL(input);
+    if (url.pathname === `/api/bookings/${BOOKING_ID}/receipt`) {
+      return jsonResponse({ error: { code: "email_not_configured", message: "Email receipts are not set up yet." } }, 503);
+    }
+    if (url.pathname === `/api/bookings/${BOOKING_ID}/safety`) {
+      return jsonResponse({ safety: {
+        boardingCode: "12",
+        shareUrl: "http://example.com/api/trip-share/token",
+        shareExpiresAt: "2026-12-27T22:00:00.000Z",
+      } });
+    }
+    if (url.pathname === "/api/admin/operations") {
+      return jsonResponse({ operations: {
+        generatedAt: "not-a-date",
+        counts: { activeRides: -1, pendingRequests: 0, paymentReview: 0, failedExtraTime: 0, tipReconciliations: 0 },
+        activeRides: [], pendingRequests: [], paymentReview: [], failedExtraTime: [], tipReconciliations: [],
+      } });
+    }
+    assert.fail(`Unexpected request: ${url.pathname}`);
+  });
+  const api = createBookingApi({ getAccessToken: async () => "android-test-token" });
+  await assert.rejects(api.emailBookingReceipt({ bookingId: BOOKING_ID }), (error) => {
+    assert.equal(error.code, "email_not_configured");
+    assert.equal(error.status, 503);
+    assert.match(error.message, /not set up/);
+    return true;
+  });
+  await assert.rejects(api.getBookingSafety({ bookingId: BOOKING_ID }), /invalid details/);
+  await assert.rejects(api.getAdminOperations(), /invalid data/);
+});
+
+test("booking API loads and sends preset quick messages with strict validation", async (t) => {
+  installBrowserWindow(t);
+  const listingId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+  const sentId = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+  const clientMessageId = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+  const requests = [];
+  installFetchMock(t, async (input, init = {}) => {
+    const url = new URL(input);
+    const method = init.method || "GET";
+    const headers = new Headers(init.headers);
+    requests.push({ url, method, headers, body: init.body });
+    assert.equal(url.origin, ORIGIN);
+    assert.equal(headers.get("authorization"), "Bearer android-test-token");
+    if (url.pathname === `/api/bookings/${BOOKING_ID}/messages` && method === "GET") {
+      return jsonResponse({ messages: [
+        { id: listingId, templateKey: "on_my_way", senderRole: "driver", createdAt: "2026-12-27T12:00:00.000Z" },
+        { id: sentId, templateKey: "at_pickup", senderRole: "passenger", createdAt: "2026-12-27T12:01:00.000Z" },
+      ] });
+    }
+    if (url.pathname === `/api/bookings/${BOOKING_ID}/messages` && method === "POST") {
+      assert.deepEqual(JSON.parse(init.body), { templateKey: "at_door", clientMessageId });
+      return jsonResponse({ message: {
+        id: sentId, templateKey: "at_door", senderRole: "passenger", createdAt: "2026-12-27T12:02:00.000Z",
+      } }, 201);
+    }
+    assert.fail(`Unexpected request: ${url.pathname}`);
+  });
+  const api = createBookingApi({ getAccessToken: async () => "android-test-token" });
+  const loaded = await api.getQuickMessages({ bookingId: BOOKING_ID });
+  assert.equal(loaded.messages.length, 2);
+  assert.deepEqual(loaded.messages[0], {
+    id: listingId, templateKey: "on_my_way", senderRole: "driver", createdAt: "2026-12-27T12:00:00.000Z",
+  });
+  const sent = await api.sendQuickMessage({ bookingId: BOOKING_ID, templateKey: "at_door", clientMessageId });
+  assert.deepEqual(sent.message, {
+    id: sentId, templateKey: "at_door", senderRole: "passenger", createdAt: "2026-12-27T12:02:00.000Z",
+  });
+  assert.deepEqual(requests.map(({ url, method }) => [url.pathname, method]), [
+    [`/api/bookings/${BOOKING_ID}/messages`, "GET"],
+    [`/api/bookings/${BOOKING_ID}/messages`, "POST"],
+  ]);
+  assert.deepEqual(QUICK_MESSAGE_TEMPLATE_KEYS, [
+    "at_pickup", "coming_out", "two_minutes", "on_my_way", "rideshare_zone", "at_door", "running_late", "waiting",
+  ]);
+  await assert.rejects(api.getQuickMessages({ bookingId: "not-a-uuid" }), /valid ride/);
+  await assert.rejects(api.sendQuickMessage({ bookingId: BOOKING_ID, templateKey: "free text", clientMessageId }), /preset quick message/);
+  await assert.rejects(api.sendQuickMessage({ bookingId: BOOKING_ID, templateKey: "at_door", clientMessageId: "bad" }), /valid message ID/);
+});
+
+test("booking API rejects malformed quick messages and keeps server error codes", async (t) => {
+  installBrowserWindow(t);
+  let mode = "bad-list";
+  installFetchMock(t, async (input, init = {}) => {
+    const url = new URL(input);
+    if ((init.method || "GET") === "GET") {
+      if (mode === "too-many") {
+        return jsonResponse({ messages: Array.from({ length: 51 }, (_, index) => ({
+          id: `aaaaaaaa-aaaa-4aaa-8aaa-${String(index).padStart(12, "0")}`,
+          templateKey: "at_pickup", senderRole: "passenger", createdAt: "2026-12-27T12:00:00.000Z",
+        })) });
+      }
+      return jsonResponse({ messages: [{
+        id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", templateKey: "free text", senderRole: "passenger",
+        createdAt: "2026-12-27T12:00:00.000Z",
+      }] });
+    }
+    return jsonResponse({ error: { code: "message_rate_limited", message: "Wait a minute before sending another message." } }, 429);
+  });
+  const api = createBookingApi({ getAccessToken: async () => "android-test-token" });
+  await assert.rejects(api.getQuickMessages({ bookingId: BOOKING_ID }), /invalid messages/);
+  mode = "too-many";
+  await assert.rejects(api.getQuickMessages({ bookingId: BOOKING_ID }), /invalid messages/);
+  await assert.rejects(api.sendQuickMessage({
+    bookingId: BOOKING_ID, templateKey: "waiting", clientMessageId: "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
+  }), (error) => {
+    assert.equal(error.code, "message_rate_limited");
+    assert.equal(error.status, 429);
+    assert.match(error.message, /Wait a minute/);
+    return true;
+  });
+});
+
+test("booking API reports localized validation errors in Spanish and stays English by default", async (t) => {
+  installBrowserWindow(t);
+  const originalWindow = globalThis.window;
+  const store = new Map();
+  globalThis.window = {
+    ...originalWindow,
+    localStorage: {
+      getItem(key) { return store.has(key) ? store.get(key) : null; },
+      setItem(key, value) { store.set(key, String(value)); },
+      removeItem(key) { store.delete(key); },
+    },
+  };
+  t.after(() => {
+    globalThis.window = originalWindow;
+  });
+  const api = createBookingApi({ getAccessToken: async () => "android-test-token" });
+  await assert.rejects(
+    () => api.sendQuickMessage({ bookingId: BOOKING_ID, templateKey: "not_a_template", clientMessageId: EVENT_ID }),
+    /Choose a preset quick message\./,
+  );
+  store.set("steadlane.locale.v1", "es");
+  await assert.rejects(
+    () => api.sendQuickMessage({ bookingId: BOOKING_ID, templateKey: "not_a_template", clientMessageId: EVENT_ID }),
+    /Elige un mensaje rápido predefinido\./,
+  );
+  await assert.rejects(
+    () => api.getQuickMessages({ bookingId: "not-a-uuid" }),
+    /Elige un viaje válido para cargar los mensajes rápidos\./,
+  );
+  store.delete("steadlane.locale.v1");
+  await assert.rejects(
+    () => api.sendQuickMessage({ bookingId: BOOKING_ID, templateKey: "not_a_template", clientMessageId: EVENT_ID }),
+    /Choose a preset quick message\./,
+  );
 });

@@ -17,6 +17,8 @@ import now.steadlane.app.MainActivity
 import now.steadlane.app.NotificationLinks
 import now.steadlane.app.R
 import now.steadlane.app.data.SteadlaneApi
+import now.steadlane.app.ui.i18n.AppLanguageStore
+import now.steadlane.app.ui.i18n.translate
 
 class SteadlaneMessagingService : FirebaseMessagingService() {
     override fun onNewToken(token: String) {
@@ -26,8 +28,11 @@ class SteadlaneMessagingService : FirebaseMessagingService() {
 
     override fun onMessageReceived(message: RemoteMessage) {
         super.onMessageReceived(message)
-        val title = message.notification?.title ?: message.data["title"] ?: "Steadlane ride update"
-        val body = message.notification?.body ?: message.data["body"] ?: "Open Steadlane to check your ride."
+        val language = AppLanguageStore.load(this)
+        val title = message.notification?.title ?: message.data["title"]
+            ?: translate(language, "Steadlane ride update", "Actualización del viaje de Steadlane")
+        val body = message.notification?.body ?: message.data["body"]
+            ?: translate(language, "Open Steadlane to check your ride.", "Abre Steadlane para revisar tu viaje.")
         val tag = message.data["tag"] ?: "steadlane-ride-status"
 
         ensureNotificationChannel(this)
@@ -61,7 +66,6 @@ class SteadlaneMessagingService : FirebaseMessagingService() {
 
     companion object {
         const val CHANNEL_ID = "steadlane_ride_updates"
-        private const val CHANNEL_NAME = "Ride updates"
         private const val PREFS_NAME = "steadlane_fcm"
         private const val KEY_TOKEN = "token"
 
@@ -69,10 +73,11 @@ class SteadlaneMessagingService : FirebaseMessagingService() {
         fun ensureNotificationChannel(context: Context) {
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
             val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            val channelName = translate(AppLanguageStore.load(context), "Ride updates", "Novedades del viaje")
             manager.createNotificationChannel(
                 NotificationChannel(
                     CHANNEL_ID,
-                    CHANNEL_NAME,
+                    channelName,
                     NotificationManager.IMPORTANCE_HIGH,
                 ),
             )

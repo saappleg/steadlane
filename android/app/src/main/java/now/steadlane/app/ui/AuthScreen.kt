@@ -43,6 +43,7 @@ import now.steadlane.app.AUTH_REDIRECT_URL
 import now.steadlane.app.AppGraph
 import now.steadlane.app.ui.components.BrandLockup
 import now.steadlane.app.ui.components.SolidPanel
+import now.steadlane.app.ui.i18n.trNow
 
 @Composable
 internal fun AuthenticationScreen(
@@ -74,13 +75,16 @@ internal fun AuthenticationScreen(
             BrandLockup(markSize = 42.dp)
             Spacer(Modifier.height(18.dp))
             Text(
-                text = if (creatingAccount) "Create your account" else "Sign in",
+                text = if (creatingAccount) trNow("Create your account", "Crea tu cuenta") else trNow("Sign in", "Iniciar sesión"),
                 style = MaterialTheme.typography.displaySmall,
                 color = MaterialTheme.colorScheme.onBackground,
             )
             Spacer(Modifier.height(8.dp))
             Text(
-                text = "Sign in to follow rides, manage your driver profile, and save favorite drivers.",
+                text = trNow(
+                    "Sign in to follow rides, manage your driver profile, and save favorite drivers.",
+                    "Inicia sesión para seguir tus viajes, gestionar tu perfil de conductor y guardar tus conductores favoritos.",
+                ),
                 style = MaterialTheme.typography.bodyLarge,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -91,7 +95,7 @@ internal fun AuthenticationScreen(
                 modifier = Modifier.fillMaxWidth().height(48.dp),
                 enabled = !busy,
             ) {
-                Text("Plan a route without signing in")
+                Text(trNow("Plan a route without signing in", "Planifica una ruta sin iniciar sesión"))
             }
             Spacer(Modifier.height(20.dp))
 
@@ -100,7 +104,7 @@ internal fun AuthenticationScreen(
                     value = fullName,
                     onValueChange = { fullName = it.take(120); error = null; message = null },
                     modifier = Modifier.fillMaxWidth(),
-                    label = { Text("Full name") },
+                    label = { Text(trNow("Full name", "Nombre completo")) },
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
                     enabled = !busy,
@@ -111,7 +115,7 @@ internal fun AuthenticationScreen(
                 value = email,
                 onValueChange = { email = it.take(254); error = null; message = null },
                 modifier = Modifier.fillMaxWidth(),
-                label = { Text("Email address") },
+                label = { Text(trNow("Email address", "Correo electrónico")) },
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(
                     keyboardType = KeyboardType.Email,
@@ -124,7 +128,7 @@ internal fun AuthenticationScreen(
                 value = password,
                 onValueChange = { password = it.take(256); error = null; message = null },
                 modifier = Modifier.fillMaxWidth(),
-                label = { Text("Password") },
+                label = { Text(trNow("Password", "Contraseña")) },
                 singleLine = true,
                 visualTransformation = PasswordVisualTransformation(),
                 keyboardOptions = KeyboardOptions(
@@ -158,11 +162,17 @@ internal fun AuthenticationScreen(
                     message = null
                     val normalizedEmail = email.trim().lowercase()
                     if (normalizedEmail.length !in 3..254 || '@' !in normalizedEmail) {
-                        error = "Enter a valid email address."
+                        error = trNow("Enter a valid email address.", "Escribe un correo electrónico válido.")
                     } else if (password.length !in 8..256) {
-                        error = "Use a password between 8 and 256 characters."
+                        error = trNow(
+                            "Use a password between 8 and 256 characters.",
+                            "Usa una contraseña de entre 8 y 256 caracteres.",
+                        )
                     } else if (creatingAccount && fullName.trim().length !in 2..120) {
-                        error = "Enter a name between 2 and 120 characters."
+                        error = trNow(
+                            "Enter a name between 2 and 120 characters.",
+                            "Escribe un nombre de entre 2 y 120 caracteres.",
+                        )
                     } else {
                         busy = true
                         val normalizedPassword = password
@@ -179,7 +189,10 @@ internal fun AuthenticationScreen(
                                         data = buildJsonObject { put("full_name", normalizedName) }
                                     }
                                     if (graph.supabase.auth.currentAccessTokenOrNull() == null) {
-                                        message = "Check your email and confirm in your browser. Then return to this app and sign in."
+                                        message = trNow(
+                                            "Check your email and confirm in your browser. Then return to this app and sign in.",
+                                            "Revisa tu correo y confírmalo en el navegador. Luego vuelve a esta app e inicia sesión.",
+                                        )
                                     }
                                 } else {
                                     graph.supabase.auth.signInWith(Email) {
@@ -189,7 +202,7 @@ internal fun AuthenticationScreen(
                                 }
                             } catch (cause: Exception) {
                                 error = cause.message?.takeIf(String::isNotBlank)?.take(240)
-                                    ?: "Sign-in could not be completed. Try again."
+                                    ?: trNow("Sign-in could not be completed. Try again.", "No se pudo completar el inicio de sesión. Inténtalo de nuevo.")
                             } finally {
                                 busy = false
                             }
@@ -206,7 +219,7 @@ internal fun AuthenticationScreen(
                         strokeWidth = 2.dp,
                     )
                 } else {
-                    Text(if (creatingAccount) "Create account" else "Sign in")
+                    Text(if (creatingAccount) trNow("Create account", "Crear cuenta") else trNow("Sign in", "Iniciar sesión"))
                 }
             }
             if (!creatingAccount) {
@@ -216,7 +229,7 @@ internal fun AuthenticationScreen(
                         message = null
                         val normalizedEmail = email.trim().lowercase()
                         if (normalizedEmail.length !in 3..254 || '@' !in normalizedEmail) {
-                            error = "Enter your email address first."
+                            error = trNow("Enter your email address first.", "Primero escribe tu correo electrónico.")
                         } else {
                             busy = true
                             scope.launch {
@@ -225,10 +238,13 @@ internal fun AuthenticationScreen(
                                         email = normalizedEmail,
                                         redirectUrl = AUTH_REDIRECT_URL,
                                     )
-                                    message = "If that account can receive a reset link, it will arrive by email. Open it in your browser, set a new password, then return here and sign in."
+                                    message = trNow(
+                                        "If that account can receive a reset link, it will arrive by email. Open it in your browser, set a new password, then return here and sign in.",
+                                        "Si esa cuenta puede recibir un enlace de restablecimiento, llegará por correo. Ábrelo en el navegador, establece una nueva contraseña y luego vuelve aquí e inicia sesión.",
+                                    )
                                 } catch (cause: Exception) {
                                     error = cause.message?.takeIf(String::isNotBlank)?.take(240)
-                                        ?: "The reset email could not be sent. Try again."
+                                        ?: trNow("The reset email could not be sent. Try again.", "No se pudo enviar el correo de restablecimiento. Inténtalo de nuevo.")
                                 } finally {
                                     busy = false
                                 }
@@ -238,13 +254,13 @@ internal fun AuthenticationScreen(
                     enabled = !busy,
                     modifier = Modifier.height(48.dp),
                 ) {
-                    Text("Reset password")
+                    Text(trNow("Reset password", "Restablecer contraseña"))
                 }
             }
             Spacer(Modifier.height(8.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    text = if (creatingAccount) "Already have an account?" else "New to Steadlane?",
+                    text = if (creatingAccount) trNow("Already have an account?", "¿Ya tienes una cuenta?") else trNow("New to Steadlane?", "¿Primera vez en Steadlane?"),
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -256,7 +272,7 @@ internal fun AuthenticationScreen(
                     },
                     enabled = !busy,
                 ) {
-                    Text(if (creatingAccount) "Sign in" else "Create account")
+                    Text(if (creatingAccount) trNow("Sign in", "Iniciar sesión") else trNow("Create account", "Crear cuenta"))
                 }
             }
         }

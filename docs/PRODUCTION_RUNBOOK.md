@@ -1,0 +1,174 @@
+# Steadlane production runbook
+
+Last updated: December 27, 2026. This runbook describes the live Worker at `https://steadlane.now`. Re-check live state before you act. Do not paste secrets, tokens, or customer data into chat, tickets, or commits.
+
+## 1. Production state and source of truth
+
+`GET https://steadlane.now/api/config` is the source of truth for public feature switches. A read-only check on December 27, 2026 returned:
+
+| Setting | State |
+| --- | --- |
+| `bookingRequestsEnabled` | `true` |
+| `stripePaymentsEnabled` | `true` (`stripeTestMode: false`, live mode) |
+| `rideLifecycleEnabled` | `true` |
+| `driverTrackingEnabled` | `true` |
+| `driverEarningsEnabled` | `true` |
+| `driverProfilesEnabled` | `true` |
+| `driverRouteEstimatesEnabled` | `true` |
+| `driverFeedbackEnabled` | `true` |
+| `driverTipsEnabled` | `true` |
+| `supportTicketsEnabled` | `false` |
+| `supportAssistantEnabled` | `false` |
+| `weeklyBookingsEnabled` | `false` |
+| `rideMessagesEnabled` (current branch; not in the live December 27 config) | `false` (pending migration) |
+
+Other facts to check:
+
+- `STRIPE_TIP_SETTLEMENT_ENABLED` is `false` in the checked-in top-level vars. Confirm the Cloudflare dashboard value before touching tip settlement.
+- Top-level `vars` in `wrangler.jsonc` hold live settings, including `STRIPE_MODE: "live"`. The `previews` block uses test mode and keeps gates off. Never set a secret in either block.
+- `GET /api/rates` returned `provisional: true`: base $3, $1.20 per mile, $0.12 per minute, $5 minimum, $1 booking fee, $2 per stop, and $0.30 per minute of stop wait.
+- The local `supabase/migrations/` folder has 26 files through `20261227000100_booking_quick_messages.sql`. The hosted migration ledger was not re-read on December 27, 2026. Check it before any database change. The quick-message migration is pending and was not applied to production.
+- New endpoints and UI on the current branch are not live until the branch is merged to `main`. Verify them in Preview before a production merge.
+
+The checked-in state and Cloudflare runtime state can differ. Check `/api/config`, the Cloudflare dashboard, and Supabase before every release.
+
+## 2. Deploy flow
+
+- A push or merge to GitHub `main` starts a Cloudflare Worker Builds production deploy. That path runs `npx wrangler deploy` and does **not** run tests.
+- The GitHub **Test** workflow (`.github/workflows/test.yml`) runs `npm ci` and `npm run check` on pushes and pull requests. Wait for it to pass before merging to `main`.
+- No deploy path applies Supabase migrations, rotates secrets, or creates external resources. Apply migrations only as a separate, reviewed step after checking `supabase/launch-audit.sql` and a backup.
+- Preview builds use `previews.vars` and separate secrets. Never point Preview at production Stripe or production Supabase data.
+
+## 3. Checks
+
+### Before a release
+
+```sh
+git status
+npm ci
+npm run check
+# Android compile and JVM tests (optional for web-only changes)
+cd android && ANDROID_HOME="$HOME/Library/Android/sdk" ANDROID_SDK_ROOT="$HOME/Library/Android/sdk" ./gradlew :app:compileDebugKotlin :app:testDebugUnitTest --console=plain
+```
+
+Also check that `wrangler.jsonc` top-level vars still match the intended state, that `previews.vars` stays closed and test-mode, and that new env var names are documented but not committed as values. A Wrangler dry run is useful when Wrangler is available in your environment.
+
+### After a release (read-only)
+
+```sh
+# Public state and rates
+curl -sS https://steadlane.now/api/config
+curl -sS https://steadlane.now/api/rates
+
+# Address search: airport should be the first CVG suggestion
+curl -sS 'https://steadlane.now/api/address?q=CVG'
+
+# Security headers
+curl -sS -D - -o /dev/null https://steadlane.now/ | grep -iE 'strict-transport|content-security|x-frame|x-content|referrer|permissions'
+
+# Legal pages exist
+curl -sS -o /dev/null -w 'privacy %{http_code}\n' https://steadlane.now/privacy
+curl -sS -o /dev/null -w 'terms %{http_code}\n' https://steadlane.now/terms
+
+# New protected endpoints must reject anonymous calls
+curl -sS -o /dev/null -w 'export %{http_code}\n' https://steadlane.now/api/account/export
+curl -sS -o /dev/null -w 'safety %{http_code}\n' https://steadlane.now/api/bookings/00000000-0000-0000-0000-000000000000/safety
+curl -sS -o /dev/null -w 'ops %{http_code}\n' https://steadlane.now/api/admin/operations
+curl -sS -o /dev/null -w 'receipt %{http_code}\n' -X POST https://steadlane.now/api/bookings/00000000-0000-0000-0000-000000000000/receipt
+
+# Invalid share token must not show ride data
+curl -sS -o /dev/null -w 'trip-share %{http_code}\n' https://steadlane.now/api/trip-share/not-a-token
+```
+
+Expected results: protected endpoints return `401` or `403`; invalid share token returns `404`; `/privacy` and `/terms` return `200`; CVG search returns the airport first. Do not create live rides, payments, or emails just to test a deploy. Signed-in checks need a real test plan and the owner's approval.
+
+## 4. Emergency intake stop
+
+1. In the Cloudflare dashboard for Worker `steadlane`, set `BOOKING_ENABLED` to `false` (or change it in a small reviewed commit if dashboard edits are not possible). Keep `STRIPE_PAYMENTS_ENABLED`, `STRIPE_REFUNDS_ENABLED`, `RIDE_LIFECYCLE_ENABLED`, `STRIPE_WEBHOOK_SECRET`, and webhook delivery running. Existing rides, refunds, and holds still need processing.
+2. Confirm `/api/config` reports `bookingRequestsEnabled: false`. Public estimates should remain available.
+3. Note the time and reason. Check active rides and payment review in the owner operations panel or Stripe Dashboard.
+4. Do not remove secrets, delete rides, or stop the scheduled job.
+5. A later deploy from `main` reapplies the checked-in `wrangler.jsonc` top-level vars. If you stopped intake in the dashboard, follow with a revert or hotfix commit that sets the gate off before any further deploy.
+
+## 5. Rollback
+
+- Fast path: use Cloudflare Worker Builds deployment history to roll back to the prior good build. Then revert the bad commit on `main` so the next deploy does not reintroduce it.
+- Do not force-push, reset shared branches, or reset/truncate production data.
+- Database migrations are not reverted by a Worker rollback. Keep the schema compatible with the previous Worker, or apply a reviewed forward fix.
+- After a rollback, check `/api/config`, Stripe webhook delivery, pending card holds, and active rides. Reconcile with Stripe before resuming normal intake.
+- Preserve evidence: deployment IDs, timestamps, error IDs, and affected booking IDs belong in the private incident notes, not public commits.
+
+## 6. Secret rotation checklist
+
+Set Worker secrets in the Cloudflare dashboard under the `steadlane` Worker's variables and secrets. Keep the owner's copy in a password manager. After each change, confirm the new Worker version is active and watch logs for provider errors. Never print secret values.
+
+| Secret or setting | Where to rotate | Notes |
+| --- | --- | --- |
+| `SUPABASE_SECRET_KEY` | Supabase API keys, then Cloudflare Worker | Used by server RPCs, trip-share lookup, account export, and owner operations. Rotating it also invalidates trip-share links when `TRIP_SHARE_SECRET` is unset. |
+| `STRIPE_SECRET_KEY` | Stripe Dashboard, then Cloudflare Worker | Must match `STRIPE_MODE`. Live and test keys never cross environments. |
+| `STRIPE_WEBHOOK_SECRET` | Stripe webhook endpoint, then Cloudflare Worker | Keep all required events enabled: authorization, capture success/failure, cancellation, refund, and tip events. |
+| `GOOGLE_MAPS_API_KEY` | Google Cloud Console, then Cloudflare Worker | Restrict the key to the needed Places, Routes, and Maps APIs and set billing limits. |
+| `GEOAPIFY_API_KEY` | Geoapify dashboard, then Cloudflare Worker | Used for reverse geocoding, fallback lookup, and map tiles. |
+| `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT`, `VAPID_PUBLIC_KEY` | Generate a new web-push pair, update `VAPID_PRIVATE_KEY` as a secret and `VAPID_PUBLIC_KEY` as a public var, then deploy | Old browser push subscriptions stop working. Users must enable notifications again. Android FCM is separate. |
+| `FCM_SERVICE_ACCOUNT_JSON` | Firebase or Google Cloud service account, then Cloudflare Worker | Replace the whole JSON value. |
+| `ALERT_WEBHOOK_URL` | Alerts tool, then Cloudflare Worker | Optional. Use a dedicated channel. Confirm a test post works, then rotate by adding a new URL and revoking the old one. |
+| `RESEND_API_KEY`, `RECEIPT_FROM_EMAIL`, `SUPPORT_ALERT_TO` | Resend dashboard and Cloudflare Worker | Receipts and support alerts use these. The sender domain must stay verified. Supabase Auth SMTP uses its own restricted Resend key; do not reuse it in the Worker. |
+| `TRIP_SHARE_SECRET` | Generate with a password manager or secure random tool, set in Cloudflare Worker | Optional. If unset, links use a key derived from `SUPABASE_SECRET_KEY`. Any change invalidates old share links. |
+
+Support alerts also need `SUPPORT_ALERT_TO` and support gates. Email receipt tests should use the owner's own address. Do not send test emails to customers.
+
+## 7. Backups and database rehearsal
+
+- Take or confirm a Supabase backup before any migration or bulk data work.
+- Run `supabase/launch-audit.sql` as the database owner and review every result.
+- Rehearse migrations locally with an in-memory Postgres:
+
+  ```sh
+  npm run test:db
+  npm run check
+  ```
+
+  The rehearsal uses PGlite with minimal Auth, Storage, migration-ledger, and cron fixtures. It does not prove hosted permissions, extensions, or dashboard settings.
+- **Quick messages activation (pending):** quick messages need both the new table/RPCs and the Worker switch. In order: (1) take or confirm a Supabase backup and review `supabase/migrations/20261227000100_booking_quick_messages.sql`; (2) confirm the hosted migration ledger and check that `private.booking_quick_messages` does not exist with a conflicting definition; (3) apply the migration as the database owner and verify the table is in schema `private` with RLS enabled and no grants to `public`, `anon`, `authenticated`, or `service_role` on the table, while only `authenticated` can execute the two RPCs; (4) deploy the Worker with `RIDE_MESSAGES_ENABLED` still off and confirm `/api/config` returns `rideMessagesEnabled: false`; (5) set `RIDE_MESSAGES_ENABLED` to `"true"` in a reviewed deploy or dashboard change. Rollback: set the switch off first; messages remain stored but hidden. Do not delete the migration/table data as a rollback step unless the owner approves. To test after activation, use a test passenger and driver account on an assigned ride, not live customers. With the switch off, `GET /api/bookings/{id}/messages` returns `503 ride_messages_not_enabled` before auth; with it on, anonymous calls return `401`.
+- Restoring a private production snapshot is a separate local command: `node scripts/rehearse.mjs --restore`. It reads a private sibling `recovery/` folder outside this repository. Never copy that folder or its data into the repository, chat, or build output.
+- The migration directory is source, not proof of the hosted ledger. Compare before applying anything. Do not replay old migrations from dated notes.
+
+## 8. Stripe reconciliation and review
+
+- The 5-minute scheduled Worker job (`*/5 * * * *`) drains queued tip transfers, pending refunds, and pending card hold releases. It logs failures and calls the alert webhook when one is set.
+- The owner operations panel calls `GET /api/admin/operations` to show active and pending rides plus payment, failed extra-time, and tip review rows. It is owner-only.
+- `POST /api/admin/operations/retry` with `{ "job": "card_releases" }`, `"tip_transfers"`, or `"refunds"` asks the Worker to run its queued recovery again, including submitting refunds that are already queued in the database. It does not start a new refund from an arbitrary ride. Use the Stripe Dashboard for a new refund.
+- Refunds after capture and uncertain Stripe events need manual review in the Stripe Dashboard. Record the Stripe ID and reason in the private incident notes. Do not change the payment ledger between test and live modes.
+- If a card charge succeeds for an old or no-longer-current attempt, new payment for that ride is blocked and the ride needs reconciliation. Retry only after Stripe state is clear.
+- Failed extra-time balances block new ride requests for that passenger. Review them before manually clearing anything.
+- Tip settlement (`STRIPE_TIP_SETTLEMENT_ENABLED`) stays off until Stripe Connect transfers are reviewed. Keep required tip webhooks active even when settlement is off.
+
+## 9. Alerts, logs, and budgets
+
+- **Ops alert webhook:** set `ALERT_WEBHOOK_URL` as a Worker secret. The Worker posts JSON `{ "text": "..." }` for unhandled server errors, scheduled job failures, and client error events. Confirm the webhook receiver accepts POST over HTTPS. A webhook outage does not stop rides.
+- **Logs:** Worker logs are in the Cloudflare dashboard (Workers Logs). Funnel and error events from `POST /api/client-events` appear as structured `steadlane_client_event` lines. They carry no addresses, names, or tokens. Standard Cloudflare logs can include IP addresses. Set a retention period you can explain in the privacy notice.
+- **Support alerts:** when support is enabled, escalations go through Resend to `SUPPORT_ALERT_TO`. Support tickets and the support assistant are currently off, so the web app shows the `support@steadlane.now` email fallback and Android hides the Support tab.
+- **Provider budgets:** set budget alerts in Google Cloud for `GOOGLE_MAPS_API_KEY` and in Geoapify for `GEOAPIFY_API_KEY`. The Worker's `ADDRESS_DAILY_LIMIT` (default `5000`; `0` disables) is a soft best-effort daily counter, not an atomic quota. Address responses may also be cached best-effort for 12 hours. There is no CAPTCHA/Turnstile challenge in code; use Cloudflare WAF rules or dashboard alerts if abuse appears.
+- **Deploy alerts:** enable Cloudflare notifications for failed builds and high Worker error rates. The repository does not send deploy failure notices itself.
+
+## 10. Privacy and account requests
+
+- `GET /api/account/export` gives a signed-in user their own profile, email, and booking records as JSON. The web and Android apps offer a download.
+- Account deletion is a request by email to `support@steadlane.now` or `privacy@steadlane.now`. Verify the sender's control of the account email. Keep records needed for open disputes, payments, or legal duties. Do not promise instant deletion.
+- Trip-share links are optional, expire after 12 hours, and show limited ride status without passenger contact details or live coordinates. Treat a link as a bearer secret while it is valid.
+- Boarding codes are a 4-digit pickup check aid, not identity verification.
+- Quick messages are preset-only, stored with the ride, and visible only to the ride's passenger and assigned driver. Free text, delivery receipts, and message push notifications are not part of this feature. Sending is limited to six messages per sender per ride per minute.
+
+## 11. Remaining gaps after this release
+
+Not included in this branch:
+
+- Quick messages use presets only; there is no free-text chat, read receipt, or message push notification. The feature stays hidden until the pending migration is applied and `RIDE_MESSAGES_ENABLED` is turned on.
+- Spanish covers web and Android UI copy, static pages, and legal pages. Server-provided error/status text, API data values, and exported CSV headers remain in English. The language choice is not synced across devices or accounts.
+- Play Store distribution and Crashlytics crash reporting.
+- Splitting and bundling the large browser app file (`src/app.js`); there is still no build step.
+- Automatic Stripe refunds; these stay manual in the Stripe Dashboard.
+- A CAPTCHA/Turnstile challenge for address search; only a soft budget and cache exist.
+- Flight-aware airport pickup lookup; the planner has quick pickup times but does not read flight status.
+
+Also still open from earlier notes: hosted migration ledger verification, application of the pending quick-message migration, tip-settlement enablement review, support operations, weekly booking rollout, and on-device Android testing for the newest screens (including the language selector and quick-message panel).

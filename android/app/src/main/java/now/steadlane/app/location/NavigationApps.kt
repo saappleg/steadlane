@@ -6,6 +6,7 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import java.net.URLEncoder
+import now.steadlane.app.ui.i18n.trNow
 
 internal data class InstalledNavApp(
     val packageName: String,
@@ -93,7 +94,7 @@ internal object NavigationApps {
         val hasCoords = latitude != null && longitude != null &&
             latitude.isFinite() && longitude.isFinite() &&
             latitude in -90.0..90.0 && longitude in -180.0..180.0
-        val cleanLabel = label.trim().ifEmpty { "Destination" }
+        val cleanLabel = label.trim().ifEmpty { trNow("Destination", "Destino") }
         val encodedLabel = URLEncoder.encode(cleanLabel, "UTF-8")
 
         return when (packageName) {
@@ -147,7 +148,7 @@ internal object NavigationApps {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         return runCatching {
-            context.startActivity(Intent.createChooser(fallback, "Navigate with").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            context.startActivity(Intent.createChooser(fallback, trNow("Navigate with", "Navegar con")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
             true
         }.getOrDefault(false)
     }

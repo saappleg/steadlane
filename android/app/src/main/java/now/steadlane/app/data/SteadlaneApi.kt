@@ -18,6 +18,7 @@ import io.ktor.http.contentType
 import io.ktor.http.encodeURLParameter
 import io.ktor.http.isSuccess
 import io.ktor.http.takeFrom
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -51,6 +52,18 @@ private val tipReconciliationErrorCodes = setOf(
     "stripe_unavailable", "transfer_invalid_response", "storage_unavailable",
     "late_success_after_closed", "max_attempts", "retry_window_expired", "refund_requires_review",
 )
+
+class ApiException(val code: String?, message: String) : IllegalStateException(message)
+
+private fun validTripShareUrl(value: String): Boolean {
+    if (value.length > 2_048) return false
+    val uri = runCatching { URI(value) }.getOrNull() ?: return false
+    val host = uri.host?.lowercase().orEmpty()
+    val trustedHost = host == "steadlane.now" || host == "sapplegater.workers.dev" || host.endsWith(".sapplegater.workers.dev")
+    return uri.scheme == "https" && uri.userInfo == null && uri.fragment == null && uri.port in listOf(-1, 443) &&
+        trustedHost &&
+        uri.path.orEmpty().startsWith("/api/trip-share/") && uri.path.orEmpty().length > "/api/trip-share/".length
+}
 
 class SteadlaneApi internal constructor(
     private val http: HttpClient,
@@ -1053,6 +1066,117 @@ class SteadlaneApi internal constructor(
         )
     }
 
+    suspend fun getBookingSafety(bookingId: String): BookingSafety {
+        requireUuid(bookingId)
+        val safety = requiredObject(request("/api/bookings/$bookingId/safety"), "safety")
+        val boardingCode = safety.stringOrNull("boardingCode")?.trim()
+            ?.takeIf { it.matches(Regex("^\\d{4}$")) }
+            ?: throw IllegalStateException("Steadlane returned an invalid boarding code.")
+        val shareUrl = safety.stringOrNull("shareUrl")?.trim()?.takeIf(::validTripShareUrl)
+            ?: throw IllegalStateException("Steadlane returned an invalid trip link.")
+        val expiresAt = safety.stringOrNull("shareExpiresAt")?.takeIf { runCatching { Instant.parse(it) }.isSuccess }
+        return BookingSafety(boardingCode = boardingCode, shareUrl = shareUrl, shareExpiresAt = expiresAt)
+    }
+
+    suspend fun getQuickMessages(bookingId: String): List<QuickMessage> {
+        requireUuid(bookingId)
+        val payload = request("/api/bookings/$bookingId/messages")
+        val raw = payload["messages"]
+        if (raw !is JsonArray) throw IllegalStateException("Steadlane returned invalid ride messages.")
+        if (raw.size > 50) throw IllegalStateException("Steadlane returned too many ride messages.")
+        val parsed = raw.map { element ->
+            val item = element.objectOrNull()
+                ?: throw IllegalStateException("Steadlane returned an invalid ride message.")
+            parseQuickMessage(item)
+                ?: throw IllegalStateException("Steadlane returned an invalid ride message.")
+        }
+        if (parsed.map { it.id }.toSet().size != parsed.size) {
+            throw IllegalStateException("Steadlane returned duplicate ride messages.")
+        }
+        return parsed.sortedWith(
+            compareBy<QuickMessage>(
+                { runCatching { Instant.parse(it.createdAt) }.getOrNull() ?: Instant.EPOCH },
+                { it.id },
+            ),
+        )
+    }
+
+    suspend fun sendQuickMessage(bookingId: String, templateKey: String, clientMessageId: String): QuickMessage {
+        requireUuid(bookingId)
+        require(isQuickMessageTemplateKey(templateKey)) { "Choose a preset quick message." }
+        require(isUuid(clientMessageId)) { "The message ID is invalid." }
+        val payload = request(
+            "/api/bookings/$bookingId/messages",
+            buildJsonObject {
+                put("templateKey", templateKey)
+                put("clientMessageId", clientMessageId)
+            },
+        )
+        val item = requiredObject(payload, "message")
+        return parseQuickMessage(item)
+            ?: throw IllegalStateException("Steadlane returned an invalid ride message.")
+    }
+
+    private fun parseQuickMessage(item: JsonObject): QuickMessage? {
+        val id = item.stringOrNull("id")?.takeIf(::isUuid) ?: return null
+        val templateKey = item.stringOrNull("templateKey")?.takeIf(::isQuickMessageTemplateKey) ?: return null
+        val senderRole = item.stringOrNull("senderRole")?.takeIf(::isQuickMessageRole) ?: return null
+        val createdAt = item.stringOrNull("createdAt")?.takeIf { runCatching { Instant.parse(it) }.isSuccess } ?: return null
+        return QuickMessage(id = id, templateKey = templateKey, senderRole = senderRole, createdAt = createdAt)
+    }
+
+    suspend fun sendBookingReceipt(bookingId: String) {
+        requireUuid(bookingId)
+        val payload = request("/api/bookings/$bookingId/receipt", buildJsonObject { })
+        val receipt = requiredObject(payload, "receipt")
+        if (!receipt.boolean("sent")) throw IllegalStateException("Steadlane did not confirm the receipt email.")
+    }
+
+    suspend fun getAccountExportJson(): String {
+        val response = rawRequest("/api/account/export", Method.GET)
+        val text = response.bodyAsText()
+        if (!response.status.isSuccess()) {
+            val payload = runCatching { apiJson.parseToJsonElement(text).jsonObject }.getOrNull()
+            val errorObject = payload?.get("error").objectOrNull()
+            val message = errorObject?.stringOrNull("message") ?: "Your data export could not be prepared. Try again."
+            throw ApiException(errorObject?.stringOrNull("code"), message.take(300))
+        }
+        if (runCatching { apiJson.parseToJsonElement(text).jsonObject }.isFailure) {
+            throw IllegalStateException("Steadlane returned an unreadable data export.")
+        }
+        return text
+    }
+
+    suspend fun reportClientEvent(
+        type: String,
+        name: String,
+        message: String? = null,
+        source: String = "android",
+    ) {
+        if (type != "error" && type != "funnel") return
+        val safeName = name.trim().take(80).takeIf(String::isNotEmpty) ?: return
+        val event = buildJsonObject {
+            put("type", type)
+            put("name", safeName)
+            put("source", source.trim().take(40).ifEmpty { "android" })
+            message?.replace(Regex("[\\r\\n\\t]+"), " ")
+                ?.replace(Regex("\\b(?:https?|wss?)://\\S+", RegexOption.IGNORE_CASE), "[redacted-url]")
+                ?.replace(Regex("[^\\s@]+@[^\\s@]+\\.[^\\s@]+"), "[redacted-email]")
+                ?.replace(Regex("[A-Za-z0-9_-]{24,}"), "[redacted]")
+                ?.trim()?.take(300)?.takeIf(String::isNotEmpty)?.let { put("message", it) }
+        }
+        runCatching {
+            withTimeoutOrNull(3_000) {
+                rawRequest(
+                    "/api/client-events",
+                    Method.POST,
+                    buildJsonObject { put("events", JsonArray(listOf(event))) }.toString(),
+                    authRequired = false,
+                )
+            }
+        }
+    }
+
     suspend fun getDriverEarnings(): DriverEarnings {
         val payload = request("/api/driver/earnings")
         val summary = requiredObject(payload, "summary")
@@ -1179,7 +1303,7 @@ class SteadlaneApi internal constructor(
                     403 -> "You do not have permission to do that."
                     else -> "Steadlane could not complete that request. Try again."
                 }
-            throw IllegalStateException(message.take(300))
+            throw ApiException(errorObject?.stringOrNull("code") ?: payload?.stringOrNull("code"), message.take(300))
         }
         return payload ?: throw IllegalStateException("Steadlane returned an unreadable response.")
     }

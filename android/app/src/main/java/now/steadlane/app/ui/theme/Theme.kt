@@ -16,6 +16,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.platform.LocalView
 import androidx.core.view.WindowCompat
+import now.steadlane.app.ui.i18n.trNow
 
 private val SteadlaneGreen = androidx.compose.ui.graphics.Color(0xFF123D38)
 private val DeepGreen = androidx.compose.ui.graphics.Color(0xFF173B34)
@@ -167,5 +168,5 @@ internal data class AppearanceSettings(
 )
 
 internal val LocalAppearanceSettings = androidx.compose.runtime.staticCompositionLocalOf<AppearanceSettings> {
-    error("Appearance settings are not available outside the Steadlane activity")
+    error(trNow("Appearance settings are not available outside the Steadlane activity", "Los ajustes de apariencia no están disponibles fuera de la actividad de Steadlane"))
 }

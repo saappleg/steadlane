@@ -1,3 +1,5 @@
+import { t } from "./i18n.js";
+
 const BOOKING_STATUSES = new Set([
   "pending", "assigned", "accepted", "driver_en_route", "arrived", "in_progress", "completed", "cancelled",
 ]);
@@ -13,13 +15,18 @@ const SUPPORT_CONVERSATION_STATUSES = new Set(["open", "escalated", "resolved"])
 const SUPPORT_ALERT_DELIVERY_STATUSES = new Set([
   "not_required", "accepted", "already_accepted", "pending", "not_configured", "failed", "unknown",
 ]);
+export const QUICK_MESSAGE_TEMPLATE_KEYS = Object.freeze([
+  "at_pickup", "coming_out", "two_minutes", "on_my_way", "rideshare_zone", "at_door", "running_late", "waiting",
+]);
+const QUICK_MESSAGE_TEMPLATE_SET = new Set(QUICK_MESSAGE_TEMPLATE_KEYS);
+const QUICK_MESSAGE_SENDER_ROLES = new Set(["passenger", "driver"]);
 
 function apiError(payload, status) {
   const message = payload?.error?.message || payload?.message || payload?.error;
   if (typeof message === "string" && message.length <= 300) return new Error(message);
-  if (status === 401) return new Error("Please sign in again to continue.");
-  if (status === 403) return new Error("You do not have permission to do that.");
-  return new Error("The request could not be completed. Try again.");
+  if (status === 401) return new Error(t("Please sign in again to continue.", "Inicia sesión de nuevo para continuar."));
+  if (status === 403) return new Error(t("You do not have permission to do that.", "No tienes permiso para hacer eso."));
+  return new Error(t("The request could not be completed. Try again.", "No se pudo completar la solicitud. Inténtalo de nuevo."));
 }
 
 async function readResponse(response) {
@@ -29,12 +36,14 @@ async function readResponse(response) {
     try {
       payload = JSON.parse(text);
     } catch {
-      throw new Error("The service returned an unreadable response.");
+      throw new Error(t("The service returned an unreadable response.", "El servicio devolvió una respuesta ilegible."));
     }
   }
   if (!response.ok) {
     const error = apiError(payload, response.status);
-    if (response.status === 502 && payload?.error?.code === "route_retryable") error.code = "route_retryable";
+    error.status = response.status;
+    const code = payload?.error?.code;
+    if (typeof code === "string" && /^[a-z0-9_]{1,80}$/.test(code)) error.code = code;
     throw error;
   }
   return payload;
@@ -398,7 +407,7 @@ function validateFavoriteDriverIds(driverIds) {
   if (
     !Array.isArray(driverIds) || driverIds.length > 20 ||
     driverIds.some((id) => !isUuid(id)) || new Set(driverIds).size !== driverIds.length
-  ) throw new TypeError("Choose up to 20 unique driver profiles.");
+  ) throw new TypeError(t("Choose up to 20 unique driver profiles.", "Elige hasta 20 perfiles de conductor únicos."));
 }
 
 function normalizeDirectoryProfile(payload) {
@@ -577,6 +586,41 @@ function normalizeDriverEarnings(payload) {
     };
   });
   if (activity.some((entry) => entry === null)) return null;
+  let transferredTips = null;
+  if (payload.transferredTips !== undefined && payload.transferredTips !== null) {
+    const tips = payload.transferredTips;
+    if (
+      !tips || typeof tips !== "object" || Array.isArray(tips) ||
+      !tips.summary || typeof tips.summary !== "object" || Array.isArray(tips.summary) ||
+      tips.summary.currency !== "USD" ||
+      !Number.isSafeInteger(tips.summary.tipCount) || tips.summary.tipCount < 0 ||
+      !Number.isSafeInteger(tips.summary.transferredTipCents) || tips.summary.transferredTipCents < 0 ||
+      !Array.isArray(tips.activity) || tips.activity.length > 100
+    ) return null;
+    const tipActivity = tips.activity.map((entry) => {
+      if (
+        !entry || typeof entry !== "object" || Array.isArray(entry) || !isUuid(entry.bookingId) ||
+        !Number.isSafeInteger(entry.amountCents) || entry.amountCents < 50 || entry.amountCents > 10_000 ||
+        entry.currency !== "USD" ||
+        typeof entry.transferredAt !== "string" || !Number.isFinite(Date.parse(entry.transferredAt))
+      ) return null;
+      return {
+        bookingId: entry.bookingId,
+        amountCents: entry.amountCents,
+        transferredAt: entry.transferredAt,
+        currency: entry.currency,
+      };
+    });
+    if (tipActivity.some((entry) => entry === null)) return null;
+    transferredTips = {
+      summary: {
+        currency: tips.summary.currency,
+        tipCount: tips.summary.tipCount,
+        transferredTipCents: tips.summary.transferredTipCents,
+      },
+      activity: tipActivity,
+    };
+  }
   return {
     summary: {
       currency: summary.currency,
@@ -586,7 +630,152 @@ function normalizeDriverEarnings(payload) {
       description: summary.description,
     },
     activity,
+    transferredTips,
   };
+}
+
+function optionalText(value, maxLength = 240) {
+  if (value === null || value === undefined) return "";
+  if (typeof value !== "string" || value.length > maxLength) return null;
+  return value.trim();
+}
+
+function requiredText(value, maxLength = 240) {
+  const text = optionalText(value, maxLength);
+  return text ? text : null;
+}
+
+function normalizeQuickMessage(entry) {
+  if (!entry || typeof entry !== "object" || Array.isArray(entry)) return null;
+  if (Object.keys(entry).some((key) => !["id", "templateKey", "senderRole", "createdAt"].includes(key))) return null;
+  if (
+    !isUuid(entry.id) || !QUICK_MESSAGE_TEMPLATE_SET.has(entry.templateKey) ||
+    !QUICK_MESSAGE_SENDER_ROLES.has(entry.senderRole) ||
+    typeof entry.createdAt !== "string" || !Number.isFinite(Date.parse(entry.createdAt))
+  ) return null;
+  return {
+    id: entry.id,
+    templateKey: entry.templateKey,
+    senderRole: entry.senderRole,
+    createdAt: new Date(entry.createdAt).toISOString(),
+  };
+}
+
+function normalizeBookingSafety(payload) {
+  const safety = payload?.safety;
+  if (
+    !safety || typeof safety !== "object" || Array.isArray(safety) ||
+    typeof safety.boardingCode !== "string" || !/^\d{4}$/.test(safety.boardingCode) ||
+    typeof safety.shareUrl !== "string" || safety.shareUrl.length > 2048 ||
+    typeof safety.shareExpiresAt !== "string" || !Number.isFinite(Date.parse(safety.shareExpiresAt))
+  ) return null;
+  let shareUrl;
+  try {
+    shareUrl = new URL(safety.shareUrl);
+  } catch {
+    return null;
+  }
+  const localHttp = shareUrl.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(shareUrl.hostname);
+  const host = shareUrl.hostname.toLowerCase();
+  const trustedHost = shareUrl.protocol === "https:" &&
+    (host === "steadlane.now" || host === "sapplegater.workers.dev" || host.endsWith(".sapplegater.workers.dev"));
+  let sameOrigin = false;
+  try {
+    sameOrigin = typeof window !== "undefined" && window.location?.origin === shareUrl.origin;
+  } catch {
+    sameOrigin = false;
+  }
+  if (
+    (!trustedHost && !sameOrigin && !localHttp) || shareUrl.username || shareUrl.password || shareUrl.hash ||
+    !shareUrl.pathname.startsWith("/api/trip-share/") || shareUrl.pathname.length <= "/api/trip-share/".length
+  ) return null;
+  return {
+    boardingCode: safety.boardingCode,
+    shareUrl: safety.shareUrl,
+    shareExpiresAt: new Date(safety.shareExpiresAt).toISOString(),
+  };
+}
+
+function normalizeAccountExport(payload) {
+  if (
+    !payload || typeof payload !== "object" || Array.isArray(payload) ||
+    typeof payload.exportedAt !== "string" || !Number.isFinite(Date.parse(payload.exportedAt)) ||
+    !payload.account || typeof payload.account !== "object" || Array.isArray(payload.account) ||
+    !Array.isArray(payload.bookings) || payload.bookings.length > 1000
+  ) return null;
+  return payload;
+}
+
+const ADMIN_OPERATIONS_COUNT_KEYS = ["activeRides", "pendingRequests", "paymentReview", "failedExtraTime", "tipReconciliations"];
+
+function normalizeOperationRow(row, fields) {
+  if (!row || typeof row !== "object" || Array.isArray(row)) return null;
+  const result = {};
+  for (const [key, rule] of Object.entries(fields)) {
+    const value = row[key];
+    if (rule === "id") {
+      if (typeof value !== "string" || !isUuid(value)) return null;
+      result[key] = value;
+    } else if (rule === "text") {
+      const text = optionalText(value);
+      if (text === null) return null;
+      result[key] = text;
+    } else if (rule === "requiredText") {
+      const text = requiredText(value);
+      if (text === null) return null;
+      result[key] = text;
+    } else if (rule === "date") {
+      if (value === null || value === undefined) {
+        result[key] = null;
+      } else if (typeof value === "string" && Number.isFinite(Date.parse(value))) {
+        result[key] = value;
+      } else {
+        return null;
+      }
+    } else if (rule === "amount") {
+      if (!(value === null || (Number.isSafeInteger(value) && value >= 0))) return null;
+      result[key] = value;
+    } else if (rule === "currency") {
+      if (value === null || value === undefined || value === "") {
+        result[key] = "USD";
+      } else if (typeof value === "string" && /^[A-Z]{3}$/.test(value)) {
+        result[key] = value;
+      } else {
+        return null;
+      }
+    }
+  }
+  return result;
+}
+
+function normalizeAdminOperations(payload) {
+  const operations = payload?.operations;
+  if (!operations || typeof operations !== "object" || Array.isArray(operations)) return null;
+  if (typeof operations.generatedAt !== "string" || !Number.isFinite(Date.parse(operations.generatedAt))) return null;
+  const counts = operations.counts;
+  if (!counts || typeof counts !== "object" || Array.isArray(counts)) return null;
+  const safeCounts = {};
+  for (const key of ADMIN_OPERATIONS_COUNT_KEYS) {
+    const value = counts[key];
+    if (!Number.isSafeInteger(value) || value < 0) return null;
+    safeCounts[key] = value;
+  }
+  const listRules = {
+    activeRides: { id: "id", status: "requiredText", pickupLabel: "text", destinationLabel: "text", pickupAt: "date", paymentStatus: "text", paymentMethod: "text" },
+    pendingRequests: { id: "id", pickupLabel: "text", destinationLabel: "text", pickupAt: "date", paymentStatus: "text", dispatchStatus: "text" },
+    paymentReview: { id: "id", bookingId: "id", kind: "requiredText", label: "text", amountCents: "amount", currency: "currency", createdAt: "date" },
+    failedExtraTime: { id: "id", bookingId: "id", label: "text", amountCents: "amount", currency: "currency", createdAt: "date" },
+    tipReconciliations: { id: "id", bookingId: "id", amountCents: "amount", currency: "currency", status: "requiredText", createdAt: "date" },
+  };
+  const normalized = { generatedAt: operations.generatedAt, counts: safeCounts };
+  for (const [listName, rules] of Object.entries(listRules)) {
+    const list = operations[listName];
+    if (!Array.isArray(list) || list.length > 100) return null;
+    const rows = list.map((row) => normalizeOperationRow(row, rules));
+    if (rows.some((row) => row === null)) return null;
+    normalized[listName] = rows;
+  }
+  return normalized;
 }
 
 function normalizeSeries(series) {
@@ -733,14 +922,14 @@ function normalizeAdminSupportList(payload) {
  */
 export function createBookingApi(authClient, { weeklyBookingsEnabled = false, live = false } = {}) {
   if (authClient !== null && authClient !== undefined && typeof authClient.getAccessToken !== "function") {
-    throw new TypeError("A Steadlane auth client is required when one is provided.");
+    throw new TypeError(t("A Steadlane auth client is required when one is provided.", "Se requiere un cliente de autenticación de Steadlane cuando se proporciona uno."));
   }
 
   async function request(path, { method = "GET", body, signal, auth = "required" } = {}) {
-    if (typeof window === "undefined") throw new Error("The booking API is available in a browser.");
+    if (typeof window === "undefined") throw new Error(t("The booking API is available in a browser.", "La API de reservas está disponible en un navegador."));
     const target = new URL(path, window.location.origin);
     if (target.origin !== window.location.origin) {
-      throw new TypeError("Booking API requests must stay on this site.");
+      throw new TypeError(t("Booking API requests must stay on this site.", "Las solicitudes de la API de reservas deben permanecer en este sitio."));
     }
 
     let token = null;
@@ -751,7 +940,7 @@ export function createBookingApi(authClient, { weeklyBookingsEnabled = false, li
         if (auth !== "optional") throw error;
       }
     }
-    if (auth === "required" && !token) throw new Error("Sign in to continue.");
+    if (auth === "required" && !token) throw new Error(t("Sign in to continue.", "Inicia sesión para continuar."));
 
     const headers = new Headers({ accept: "application/json" });
     if (token) headers.set("authorization", `Bearer ${token}`);
@@ -768,7 +957,7 @@ export function createBookingApi(authClient, { weeklyBookingsEnabled = false, li
       });
     } catch (error) {
       if (error instanceof DOMException && error.name === "AbortError") throw error;
-      throw new Error("Could not reach Steadlane. Check your connection and try again.");
+      throw new Error(t("Could not reach Steadlane. Check your connection and try again.", "No se pudo conectar con Steadlane. Revisa tu conexión e inténtalo de nuevo."));
     }
     return readResponse(response);
   }
@@ -794,11 +983,11 @@ export function createBookingApi(authClient, { weeklyBookingsEnabled = false, li
     async getMyDriverAccessApplication() {
       const payload = await request("/api/driver-access-application");
       if (!payload || typeof payload !== "object" || !Object.hasOwn(payload, "application")) {
-        throw new Error("The driver access request returned invalid details.");
+        throw new Error(t("The driver access request returned invalid details.", "La solicitud de acceso de conductor devolvió datos no válidos."));
       }
       const application = normalizeMyDriverAccessApplication(payload.application);
       if (payload.application !== null && !application) {
-        throw new Error("The driver access request returned invalid details.");
+        throw new Error(t("The driver access request returned invalid details.", "La solicitud de acceso de conductor devolvió datos no válidos."));
       }
       return { application };
     },
@@ -809,7 +998,7 @@ export function createBookingApi(authClient, { weeklyBookingsEnabled = false, li
         body: {},
       });
       const application = normalizeMyDriverAccessApplication(payload?.application);
-      if (!application) throw new Error("The driver access request could not be confirmed.");
+      if (!application) throw new Error(t("The driver access request could not be confirmed.", "No se pudo confirmar la solicitud de acceso de conductor."));
       return { application };
     },
 
@@ -822,7 +1011,7 @@ export function createBookingApi(authClient, { weeklyBookingsEnabled = false, li
 
     async lookupCoordinates(latitude, longitude) {
       if (!Number.isFinite(latitude) || !Number.isFinite(longitude) || Math.abs(latitude) > 90 || Math.abs(longitude) > 180) {
-        throw new TypeError("A valid location is required.");
+        throw new TypeError(t("A valid location is required.", "Se requiere una ubicación válida."));
       }
       const params = new URLSearchParams({ lat: String(latitude), lon: String(longitude) });
       const payload = await request(`/api/address/reverse?${params}`, { auth: "optional" });
@@ -834,7 +1023,7 @@ export function createBookingApi(authClient, { weeklyBookingsEnabled = false, li
         !Number.isFinite(place.latitude) || !Number.isFinite(place.longitude) ||
         Math.abs(place.latitude) > 90 || Math.abs(place.longitude) > 180
       ) {
-        throw new Error("The location lookup returned an invalid place.");
+        throw new Error(t("The location lookup returned an invalid place.", "La búsqueda de ubicación devolvió un lugar no válido."));
       }
       return {
         placeId: place.placeId.trim(),
@@ -861,7 +1050,7 @@ export function createBookingApi(authClient, { weeklyBookingsEnabled = false, li
 
     async createRebookQuote(bookingId, input, { isCurrent = () => true, onRetry = () => {} } = {}) {
       if (typeof bookingId !== "string" || !bookingId.trim()) {
-        throw new TypeError("Choose a valid ride to book again.");
+        throw new TypeError(t("Choose a valid ride to book again.", "Elige un viaje válido para reservar de nuevo."));
       }
       const fetchQuote = () => request(`/api/bookings/${encodeURIComponent(bookingId)}/rebook-quote`, {
         method: "POST",
@@ -882,10 +1071,10 @@ export function createBookingApi(authClient, { weeklyBookingsEnabled = false, li
 
     async createBooking({ quoteId, idempotencyKey, paymentMethod, requestedDriverId = null }) {
       if (paymentMethod !== "card") {
-        throw new TypeError("Ride requests require in-app card checkout.");
+        throw new TypeError(t("Ride requests require in-app card checkout.", "Las solicitudes de viaje requieren pago con tarjeta dentro de la app."));
       }
       if (requestedDriverId !== null && !isUuid(requestedDriverId)) {
-        throw new TypeError("Choose a valid preferred driver.");
+        throw new TypeError(t("Choose a valid preferred driver.", "Elige un conductor preferido válido."));
       }
       const body = { quoteId, idempotencyKey, paymentMethod };
       if (requestedDriverId !== null) body.requestedDriverId = requestedDriverId;
@@ -902,19 +1091,19 @@ export function createBookingApi(authClient, { weeklyBookingsEnabled = false, li
         !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?(?:Z|[+-]\d{2}:\d{2})$/.test(pickupAt) ||
         !Number.isFinite(Date.parse(pickupAt)) || Date.parse(pickupAt) <= Date.now()
       ) {
-        throw new TypeError("Choose a valid pickup time before loading driver preferences.");
+        throw new TypeError(t("Choose a valid pickup time before loading driver preferences.", "Elige una hora de recogida válida antes de cargar las preferencias de conductor."));
       }
       const params = new URLSearchParams({ pickupAt });
       const payload = await request(`/api/customer/drivers?${params}`, { signal });
       const drivers = normalizeCustomerDrivers(payload);
-      if (!drivers) throw new Error("The driver directory returned an invalid response.");
+      if (!drivers) throw new Error(t("The driver directory returned an invalid response.", "El directorio de conductores devolvió una respuesta no válida."));
       return { drivers };
     },
 
     async getCustomerFavorites() {
       const payload = await request("/api/customer/favorites");
       const driverIds = normalizeFavoriteDriverIds(payload);
-      if (!driverIds) throw new Error("Your favorite drivers could not be read.");
+      if (!driverIds) throw new Error(t("Your favorite drivers could not be read.", "No se pudieron leer tus conductores favoritos."));
       return { driverIds };
     },
 
@@ -925,14 +1114,14 @@ export function createBookingApi(authClient, { weeklyBookingsEnabled = false, li
         body: { driverIds },
       });
       const savedDriverIds = normalizeFavoriteDriverIds(payload);
-      if (!savedDriverIds) throw new Error("Your favorite drivers could not be saved.");
+      if (!savedDriverIds) throw new Error(t("Your favorite drivers could not be saved.", "No se pudieron guardar tus conductores favoritos."));
       return { driverIds: savedDriverIds };
     },
 
     async getDriverDirectoryProfile() {
       const payload = await request("/api/driver/directory-profile");
       const profile = normalizeDirectoryProfile(payload);
-      if (!profile) throw new Error("The directory profile returned an invalid response.");
+      if (!profile) throw new Error(t("The directory profile returned an invalid response.", "El perfil del directorio devolvió una respuesta no válida."));
       return { profile };
     },
 
@@ -950,7 +1139,7 @@ export function createBookingApi(authClient, { weeklyBookingsEnabled = false, li
         Object.values(safeVehicle).some((part) => part.length > 80) || typeof drivingStory !== "string" || drivingStory.length > 500 ||
         typeof licensePlate !== "string" || licensePlate.length > 20 || (visible &&
           (hometown.trim().length < 2 || safeLanguages.length < 1 || !safeVehicle.make || !safeVehicle.model || !safeVehicle.color || !licensePlate.trim()))) {
-        throw new TypeError("Check the display name, hometown, languages, vehicle, story, and plate before saving.");
+        throw new TypeError(t("Check the display name, hometown, languages, vehicle, story, and plate before saving.", "Revisa el nombre visible, la ciudad natal, los idiomas, el vehículo, la historia y la placa antes de guardar."));
       }
       const payload = await request("/api/driver/directory-profile", {
         method: "PATCH",
@@ -965,21 +1154,21 @@ export function createBookingApi(authClient, { weeklyBookingsEnabled = false, li
         },
       });
       const profile = normalizeDirectoryProfile(payload);
-      if (!profile) throw new Error("The directory profile returned an invalid response.");
+      if (!profile) throw new Error(t("The directory profile returned an invalid response.", "El perfil del directorio devolvió una respuesta no válida."));
       return { profile };
     },
 
     async createBookingPaymentIntent({ bookingId }) {
-      if (!isUuid(bookingId)) throw new TypeError("The ride request ID is invalid.");
+      if (!isUuid(bookingId)) throw new TypeError(t("The ride request ID is invalid.", "El ID de la solicitud de viaje no es válido."));
       const payload = await request(`/api/bookings/${encodeURIComponent(bookingId)}/payment-intent`, { method: "POST", body: {} });
       const payment = normalizePaymentIntent(payload, { live });
-      if (!payment) throw new Error("The payment service returned an invalid test payment.");
+      if (!payment) throw new Error(t("The payment service returned an invalid test payment.", "El servicio de pagos devolvió un pago de prueba no válido."));
       return { payment };
     },
 
     async createTipPaymentIntent({ bookingId, amountCents }) {
       if (!isUuid(bookingId) || !Number.isSafeInteger(amountCents) || amountCents < 50 || amountCents > 10_000) {
-        throw new TypeError("Choose a valid completed ride and a tip between $0.50 and $100.00.");
+        throw new TypeError(t("Choose a valid completed ride and a tip between $0.50 and $100.00.", "Elige un viaje completado válido y una propina de entre $0.50 y $100.00."));
       }
       const payload = await request(`/api/bookings/${encodeURIComponent(bookingId)}/tip-payment-intent`, {
         method: "POST", body: { amountCents },
@@ -990,53 +1179,53 @@ export function createBookingApi(authClient, { weeklyBookingsEnabled = false, li
     },
 
     async getBookingTip({ bookingId }) {
-      if (!isUuid(bookingId)) throw new TypeError("The ride request ID is invalid.");
+      if (!isUuid(bookingId)) throw new TypeError(t("The ride request ID is invalid.", "El ID de la solicitud de viaje no es válido."));
       const payload = await request(`/api/bookings/${encodeURIComponent(bookingId)}/tip`);
       if (payload?.tip === null) return { tip: null };
       const tip = payload?.tip;
       if (!tip || !TIP_STATUSES.has(tip.status) || !Number.isSafeInteger(tip.amountCents) || tip.amountCents < 50 || tip.amountCents > 10_000 ||
-        typeof tip.createdAt !== "string" || !Number.isFinite(Date.parse(tip.createdAt))) throw new Error("The tip status is invalid.");
+        typeof tip.createdAt !== "string" || !Number.isFinite(Date.parse(tip.createdAt))) throw new Error(t("The tip status is invalid.", "El estado de la propina no es válido."));
       return { tip: { amountCents: tip.amountCents, status: tip.status, createdAt: tip.createdAt, currency: "USD" } };
     },
 
     async submitRideRating({ bookingId, stars, comment = "" }) {
       if (!isUuid(bookingId) || !Number.isInteger(stars) || stars < 1 || stars > 5 || typeof comment !== "string" || comment.trim().length > 1000) {
-        throw new TypeError("Choose a one-to-five-star rating and an optional comment up to 1,000 characters.");
+        throw new TypeError(t("Choose a one-to-five-star rating and an optional comment up to 1,000 characters.", "Elige una calificación de una a cinco estrellas y un comentario opcional de hasta 1,000 caracteres."));
       }
       const payload = await request(`/api/bookings/${encodeURIComponent(bookingId)}/rating`, {
         method: "POST", body: { stars, ...(comment.trim() ? { comment: comment.trim() } : {}) },
       });
       const rating = payload?.rating;
       if (!rating || rating.stars !== stars || typeof rating.createdAt !== "string" || !Number.isFinite(Date.parse(rating.createdAt)) || Object.hasOwn(rating, "comment")) {
-        throw new Error("The service did not confirm the ride rating.");
+        throw new Error(t("The service did not confirm the ride rating.", "El servicio no confirmó la calificación del viaje."));
       }
       return { rating: { stars: rating.stars, createdAt: rating.createdAt } };
     },
 
     async getAssignedDriverProfile({ bookingId }) {
-      if (!isUuid(bookingId)) throw new TypeError("The ride request ID is invalid.");
+      if (!isUuid(bookingId)) throw new TypeError(t("The ride request ID is invalid.", "El ID de la solicitud de viaje no es válido."));
       const payload = await request(`/api/bookings/${encodeURIComponent(bookingId)}/driver-profile`);
       const profile = normalizeDirectoryProfile(payload);
-      if (!profile || !profile.licensePlate) throw new Error("The assigned driver details are unavailable.");
+      if (!profile || !profile.licensePlate) throw new Error(t("The assigned driver details are unavailable.", "Los datos del conductor asignado no están disponibles."));
       return { profile };
     },
 
     async getDriverRouteEstimate({ bookingId, origin }) {
       if (!isUuid(bookingId) || !origin || !validCoordinate(origin.latitude, origin.longitude)) {
-        throw new TypeError("The pickup route request is invalid.");
+        throw new TypeError(t("The pickup route request is invalid.", "La solicitud de ruta de recogida no es válida."));
       }
       const payload = await request("/api/driver/route-estimate", {
         method: "POST", body: { bookingId, origin: { latitude: origin.latitude, longitude: origin.longitude } },
       });
       const route = normalizeDriverRoute(payload);
-      if (!route) throw new Error("The pickup road route could not be loaded.");
+      if (!route) throw new Error(t("The pickup road route could not be loaded.", "No se pudo cargar la ruta por carretera de la recogida."));
       return { route };
     },
 
     async createDriverPhotoUploadUrl({ contentType, byteLength }) {
       if (!new Set(["image/jpeg", "image/png", "image/webp"]).has(contentType) ||
         !Number.isSafeInteger(byteLength) || byteLength < 1 || byteLength > 2_097_152) {
-        throw new TypeError("Choose a JPEG, PNG, or WebP photo smaller than 2 MiB.");
+        throw new TypeError(t("Choose a JPEG, PNG, or WebP photo smaller than 2 MiB.", "Elige una foto JPEG, PNG o WebP de menos de 2 MiB."));
       }
       const payload = await request("/api/driver/directory-profile/photo-upload-url", {
         method: "POST", body: { contentType, byteLength },
@@ -1045,7 +1234,7 @@ export function createBookingApi(authClient, { weeklyBookingsEnabled = false, li
       if (!upload || !isUuid(upload.photoId) || !isSafeDriverPhotoUrl(upload.url, true) || upload.method !== "PUT" ||
         upload.contentType !== contentType || upload.headers?.["x-upsert"] !== "true" ||
         typeof upload.expiresAt !== "string" || !Number.isFinite(Date.parse(upload.expiresAt)) || Date.parse(upload.expiresAt) <= Date.now()) {
-        throw new Error("The photo upload service returned invalid details.");
+        throw new Error(t("The photo upload service returned invalid details.", "El servicio de carga de fotos devolvió datos no válidos."));
       }
       return { upload: {
         photoId: upload.photoId,
@@ -1062,7 +1251,7 @@ export function createBookingApi(authClient, { weeklyBookingsEnabled = false, li
       const byteLength = bytes instanceof Blob ? bytes.size : bytes instanceof ArrayBuffer ? bytes.byteLength : bytes?.byteLength;
       if (!isSafeDriverPhotoUrl(url, true) || !new Set(["image/jpeg", "image/png", "image/webp"]).has(contentType) ||
         !isBinary || !Number.isSafeInteger(byteLength) || byteLength < 1 || byteLength > 2_097_152 ||
-        !headers || headers["x-upsert"] !== "true") throw new TypeError("The driver photo upload is invalid.");
+        !headers || headers["x-upsert"] !== "true") throw new TypeError(t("The driver photo upload is invalid.", "La carga de la foto del conductor no es válida."));
       let response;
       try {
         response = await fetch(url, {
@@ -1073,24 +1262,24 @@ export function createBookingApi(authClient, { weeklyBookingsEnabled = false, li
           cache: "no-store",
         });
       } catch {
-        throw new Error("The photo could not be uploaded. Check your connection and try again.");
+        throw new Error(t("The photo could not be uploaded. Check your connection and try again.", "No se pudo subir la foto. Revisa tu conexión e inténtalo de nuevo."));
       }
-      if (!response.ok) throw new Error("The photo could not be uploaded. Try again.");
+      if (!response.ok) throw new Error(t("The photo could not be uploaded. Try again.", "No se pudo subir la foto. Inténtalo de nuevo."));
       return { uploaded: true };
     },
 
     async finalizeDriverPhotoUpload({ photoId }) {
-      if (!isUuid(photoId)) throw new TypeError("The photo upload ID is invalid.");
+      if (!isUuid(photoId)) throw new TypeError(t("The photo upload ID is invalid.", "El ID de carga de la foto no es válido."));
       const payload = await request("/api/driver/directory-profile/photo", { method: "POST", body: { photoId } });
       const profile = normalizeDirectoryProfile(payload);
-      if (!profile || !profile.photoAvailable) throw new Error("The driver photo could not be saved.");
+      if (!profile || !profile.photoAvailable) throw new Error(t("The driver photo could not be saved.", "No se pudo guardar la foto del conductor."));
       return { profile };
     },
 
     async deleteDriverPhoto() {
       const payload = await request("/api/driver/directory-profile/photo", { method: "DELETE" });
       const profile = normalizeDirectoryProfile(payload);
-      if (!profile || profile.photoAvailable) throw new Error("The driver photo could not be removed.");
+      if (!profile || profile.photoAvailable) throw new Error(t("The driver photo could not be removed.", "No se pudo quitar la foto del conductor."));
       return { profile };
     },
 
@@ -1099,7 +1288,7 @@ export function createBookingApi(authClient, { weeklyBookingsEnabled = false, li
         Object.keys(cursor).some((key) => !["createdAt", "bookingId"].includes(key)) ||
         typeof cursor.createdAt !== "string" || cursor.createdAt.length > 64 ||
         !Number.isFinite(Date.parse(cursor.createdAt)) || !isUuid(cursor.bookingId))) {
-        throw new TypeError("The driver feedback list position is invalid.");
+        throw new TypeError(t("The driver feedback list position is invalid.", "La posición de la lista de comentarios del conductor no es válida."));
       }
       const params = new URLSearchParams();
       if (cursor !== null) {
@@ -1109,14 +1298,14 @@ export function createBookingApi(authClient, { weeklyBookingsEnabled = false, li
       const path = cursor === null ? "/api/driver/feedback" : `/api/driver/feedback?${params}`;
       const payload = await request(path);
       const feedback = normalizeDriverFeedback(payload);
-      if (!feedback) throw new Error("Driver feedback returned invalid details.");
+      if (!feedback) throw new Error(t("Driver feedback returned invalid details.", "Los comentarios del conductor devolvieron datos no válidos."));
       return feedback;
     },
 
     async askSupportAssistant({ conversationId = null, bookingId = null, message, messageId = crypto.randomUUID() } = {}) {
       if ((conversationId !== null && !isUuid(conversationId)) || (bookingId !== null && !isUuid(bookingId)) ||
         !isUuid(messageId) || typeof message !== "string" || message.trim().length < 1 || message.trim().length > 2000) {
-        throw new TypeError("Write a support message of up to 2,000 characters.");
+        throw new TypeError(t("Write a support message of up to 2,000 characters.", "Escribe un mensaje de soporte de hasta 2,000 caracteres."));
       }
       const payload = await request("/api/support/assistant", {
         method: "POST", body: { conversationId, bookingId, messageId, message: message.trim() },
@@ -1124,7 +1313,7 @@ export function createBookingApi(authClient, { weeklyBookingsEnabled = false, li
       if (!isUuid(payload?.conversationId) || typeof payload.reply !== "string" || payload.reply.length > 2000 ||
         typeof payload.escalated !== "boolean" || !(payload.ticketId === null || isUuid(payload.ticketId)) ||
         typeof payload.emergency !== "boolean" || !SUPPORT_ALERT_DELIVERY_STATUSES.has(payload.alertDeliveryStatus)) {
-        throw new Error("The support service returned an invalid response.");
+        throw new Error(t("The support service returned an invalid response.", "El servicio de soporte devolvió una respuesta no válida."));
       }
       return {
         conversationId: payload.conversationId,
@@ -1137,10 +1326,10 @@ export function createBookingApi(authClient, { weeklyBookingsEnabled = false, li
     },
 
     async getSupportConversation({ conversationId }) {
-      if (!isUuid(conversationId)) throw new TypeError("The support conversation ID is invalid.");
+      if (!isUuid(conversationId)) throw new TypeError(t("The support conversation ID is invalid.", "El ID de la conversación de soporte no es válido."));
       const payload = await request(`/api/support/conversations/${encodeURIComponent(conversationId)}`);
       const conversation = normalizeSupportConversation(payload);
-      if (!conversation) throw new Error("The support conversation returned invalid details.");
+      if (!conversation) throw new Error(t("The support conversation returned invalid details.", "La conversación de soporte devolvió datos no válidos."));
       return { conversation };
     },
 
@@ -1150,7 +1339,7 @@ export function createBookingApi(authClient, { weeklyBookingsEnabled = false, li
           Object.keys(before).some((key) => !["updatedAt", "id"].includes(key)) ||
           typeof before.updatedAt !== "string" || before.updatedAt.length > 64 ||
           !Number.isFinite(Date.parse(before.updatedAt)) || !isUuid(before.id)))) {
-        throw new TypeError("Choose a valid support queue filter.");
+        throw new TypeError(t("Choose a valid support queue filter.", "Elige un filtro de cola de soporte válido."));
       }
       const params = new URLSearchParams({ status });
       if (before) {
@@ -1159,39 +1348,39 @@ export function createBookingApi(authClient, { weeklyBookingsEnabled = false, li
       }
       const payload = await request(`/api/admin/support/conversations?${params}`);
       const page = normalizeAdminSupportList(payload);
-      if (!page) throw new Error("The support queue returned invalid details.");
+      if (!page) throw new Error(t("The support queue returned invalid details.", "La cola de soporte devolvió datos no válidos."));
       return page;
     },
 
     async getAdminSupportConversation({ conversationId }) {
-      if (!isUuid(conversationId)) throw new TypeError("The support conversation ID is invalid.");
+      if (!isUuid(conversationId)) throw new TypeError(t("The support conversation ID is invalid.", "El ID de la conversación de soporte no es válido."));
       const payload = await request(`/api/admin/support/conversations/${encodeURIComponent(conversationId)}`);
       const conversation = normalizeSupportConversation(payload, { includeUser: true });
-      if (!conversation) throw new Error("The support conversation returned invalid details.");
+      if (!conversation) throw new Error(t("The support conversation returned invalid details.", "La conversación de soporte devolvió datos no válidos."));
       return { conversation };
     },
 
     async replyAdminSupportConversation({ conversationId, message }) {
       if (!isUuid(conversationId) || typeof message !== "string" || message.trim().length < 1 || message.trim().length > 2000) {
-        throw new TypeError("Write a support reply of up to 2,000 characters.");
+        throw new TypeError(t("Write a support reply of up to 2,000 characters.", "Escribe una respuesta de soporte de hasta 2,000 caracteres."));
       }
       const payload = await request(`/api/admin/support/conversations/${encodeURIComponent(conversationId)}/reply`, {
         method: "POST", body: { message: message.trim() },
       });
       const value = payload?.message;
       if (!value || !isUuid(value.id) || value.sender !== "owner" || value.message !== message.trim() ||
-        typeof value.createdAt !== "string" || !Number.isFinite(Date.parse(value.createdAt))) throw new Error("The support reply could not be confirmed.");
+        typeof value.createdAt !== "string" || !Number.isFinite(Date.parse(value.createdAt))) throw new Error(t("The support reply could not be confirmed.", "No se pudo confirmar la respuesta de soporte."));
       return { message: value };
     },
 
     async setAdminSupportConversationStatus({ conversationId, status }) {
-      if (!isUuid(conversationId) || !SUPPORT_CONVERSATION_STATUSES.has(status)) throw new TypeError("Choose a valid support status.");
+      if (!isUuid(conversationId) || !SUPPORT_CONVERSATION_STATUSES.has(status)) throw new TypeError(t("Choose a valid support status.", "Elige un estado de soporte válido."));
       const payload = await request(`/api/admin/support/conversations/${encodeURIComponent(conversationId)}`, {
         method: "PATCH", body: { status },
       });
       if (payload?.conversation?.id !== conversationId || payload.conversation.status !== status ||
         typeof payload.conversation.updatedAt !== "string" || !Number.isFinite(Date.parse(payload.conversation.updatedAt))) {
-        throw new Error("The support status could not be confirmed.");
+        throw new Error(t("The support status could not be confirmed.", "No se pudo confirmar el estado de soporte."));
       }
       return { conversation: payload.conversation };
     },
@@ -1203,26 +1392,26 @@ export function createBookingApi(authClient, { weeklyBookingsEnabled = false, li
         required.some((key) => !Number.isFinite(rates[key])) ||
         !(rates.stopFeePerStop === null || Number.isFinite(rates.stopFeePerStop))
       ) {
-        throw new TypeError("Enter a complete provisional USD rate schedule.");
+        throw new TypeError(t("Enter a complete provisional USD rate schedule.", "Escribe un esquema completo de tarifas provisionales en USD."));
       }
       const payload = await request("/api/admin/rates", { method: "PATCH", body: { rates } });
       const normalized = normalizeRatesResponse(payload);
-      if (!normalized) throw new Error("The pricing service returned an invalid rate schedule.");
+      if (!normalized) throw new Error(t("The pricing service returned an invalid rate schedule.", "El servicio de precios devolvió un esquema de tarifas no válido."));
       return normalized;
     },
 
     async listAdminAccounts({ search = "", cursor = null, signal } = {}) {
-      if (typeof search !== "string") throw new TypeError("Search accounts by name or email.");
+      if (typeof search !== "string") throw new TypeError(t("Search accounts by name or email.", "Busca cuentas por nombre o correo."));
       const normalizedSearch = search.trim();
       if (normalizedSearch.length > 120 || /[\u0000-\u001f\u007f]/.test(normalizedSearch)) {
-        throw new TypeError("Search with up to 120 letters or numbers.");
+        throw new TypeError(t("Search with up to 120 letters or numbers.", "Busca con hasta 120 letras o números."));
       }
       if (cursor !== null && (
         !cursor || typeof cursor !== "object" || Array.isArray(cursor) ||
         typeof cursor.createdAt !== "string" || !Number.isFinite(Date.parse(cursor.createdAt)) ||
         !isUuid(cursor.id)
       )) {
-        throw new TypeError("The account list cursor is invalid. Refresh and try again.");
+        throw new TypeError(t("The account list cursor is invalid. Refresh and try again.", "El cursor de la lista de cuentas no es válido. Actualiza e inténtalo de nuevo."));
       }
       const params = new URLSearchParams();
       if (normalizedSearch) params.set("search", normalizedSearch);
@@ -1234,14 +1423,14 @@ export function createBookingApi(authClient, { weeklyBookingsEnabled = false, li
       const suffix = query ? "?" + query : "";
       const payload = await request("/api/admin/accounts" + suffix, { signal });
       const page = normalizeAdminAccountPage(payload);
-      if (!page) throw new Error("The account list returned invalid details.");
+      if (!page) throw new Error(t("The account list returned invalid details.", "La lista de cuentas devolvió datos no válidos."));
       return page;
     },
 
     async updateAdminAccountRole({ accountId, role, checksAttested = false } = {}) {
-      if (!isUuid(accountId)) throw new TypeError("Choose a valid account.");
+      if (!isUuid(accountId)) throw new TypeError(t("Choose a valid account.", "Elige una cuenta válida."));
       if (!["passenger", "driver"].includes(role)) {
-        throw new TypeError("Choose passenger-only or driver and passenger access.");
+        throw new TypeError(t("Choose passenger-only or driver and passenger access.", "Elige acceso solo de pasajero o acceso de conductor y pasajero."));
       }
       if (typeof checksAttested !== "boolean" || checksAttested !== (role === "driver")) {
         throw new TypeError(
@@ -1258,26 +1447,26 @@ export function createBookingApi(authClient, { weeklyBookingsEnabled = false, li
       });
       const account = normalizeAdminAccount(payload?.account);
       if (!account || account.emailConfirmedAt === null || account.role !== role) {
-        throw new Error("The account role could not be confirmed.");
+        throw new Error(t("The account role could not be confirmed.", "No se pudo confirmar el rol de la cuenta."));
       }
       return { account };
     },
 
     async listAdminDriverAccessApplications({ status = "pending", search = "", cursor = null, signal } = {}) {
       if (!DRIVER_ACCESS_APPLICATION_STATUSES.has(status) && status !== "all") {
-        throw new TypeError("Choose a valid driver access status.");
+        throw new TypeError(t("Choose a valid driver access status.", "Elige un estado de acceso de conductor válido."));
       }
-      if (typeof search !== "string") throw new TypeError("Search driver access requests by name or email.");
+      if (typeof search !== "string") throw new TypeError(t("Search driver access requests by name or email.", "Busca solicitudes de acceso de conductor por nombre o correo."));
       const normalizedSearch = search.trim();
       if (normalizedSearch.length > 120 || /[\u0000-\u001f\u007f]/.test(normalizedSearch)) {
-        throw new TypeError("Search with up to 120 letters or numbers.");
+        throw new TypeError(t("Search with up to 120 letters or numbers.", "Busca con hasta 120 letras o números."));
       }
       if (cursor !== null && (
         !cursor || typeof cursor !== "object" || Array.isArray(cursor) ||
         typeof cursor.submittedAt !== "string" || !Number.isFinite(Date.parse(cursor.submittedAt)) ||
         !isUuid(cursor.id)
       )) {
-        throw new TypeError("The driver access list cursor is invalid. Refresh and try again.");
+        throw new TypeError(t("The driver access list cursor is invalid. Refresh and try again.", "El cursor de la lista de acceso de conductor no es válido. Actualiza e inténtalo de nuevo."));
       }
       const params = new URLSearchParams({ status });
       if (normalizedSearch) params.set("search", normalizedSearch);
@@ -1287,14 +1476,14 @@ export function createBookingApi(authClient, { weeklyBookingsEnabled = false, li
       }
       const payload = await request(`/api/admin/driver-access-applications?${params.toString()}`, { signal });
       const page = normalizeAdminDriverAccessApplicationPage(payload);
-      if (!page) throw new Error("The driver access list returned invalid details.");
+      if (!page) throw new Error(t("The driver access list returned invalid details.", "La lista de acceso de conductor devolvió datos no válidos."));
       return page;
     },
 
     async reviewAdminDriverAccessApplication({ applicationId, decision, checksAttested = false } = {}) {
-      if (!isUuid(applicationId)) throw new TypeError("Choose a valid driver access request.");
+      if (!isUuid(applicationId)) throw new TypeError(t("Choose a valid driver access request.", "Elige una solicitud de acceso de conductor válida."));
       if (!DRIVER_ACCESS_APPLICATION_DECISIONS.has(decision)) {
-        throw new TypeError("Choose approve or decline.");
+        throw new TypeError(t("Choose approve or decline.", "Elige aprobar o rechazar."));
       }
       if (typeof checksAttested !== "boolean" || checksAttested !== (decision === "approved")) {
         throw new TypeError(
@@ -1315,7 +1504,7 @@ export function createBookingApi(authClient, { weeklyBookingsEnabled = false, li
         application.checksAttested !== (decision === "approved") ||
         (decision === "approved" && application.emailConfirmedAt === null)
       ) {
-        throw new Error("The driver access decision could not be confirmed.");
+        throw new Error(t("The driver access decision could not be confirmed.", "No se pudo confirmar la decisión de acceso de conductor."));
       }
       return { application };
     },
@@ -1410,7 +1599,7 @@ export function createBookingApi(authClient, { weeklyBookingsEnabled = false, li
         body: { latitude, longitude, recordedAt },
       });
       const location = normalizeLiveLocation(payload?.location);
-      if (!location) throw new Error("The tracking service returned an invalid location.");
+      if (!location) throw new Error(t("The tracking service returned an invalid location.", "El servicio de seguimiento devolvió una ubicación no válida."));
       return { location };
     },
 
@@ -1418,22 +1607,91 @@ export function createBookingApi(authClient, { weeklyBookingsEnabled = false, li
       const payload = await request(`/api/bookings/${encodeURIComponent(bookingId)}/location`, {
         method: "DELETE",
       });
-      if (payload?.location !== null) throw new Error("The tracking service did not confirm location removal.");
+      if (payload?.location !== null) throw new Error(t("The tracking service did not confirm location removal.", "El servicio de seguimiento no confirmó la eliminación de la ubicación."));
       return { location: null };
     },
 
     async getBookingTracking({ bookingId }) {
       const payload = await request(`/api/bookings/${encodeURIComponent(bookingId)}/tracking`);
       const tracking = normalizeTracking(payload?.tracking);
-      if (!tracking) throw new Error("The tracking service returned an invalid ride update.");
+      if (!tracking) throw new Error(t("The tracking service returned an invalid ride update.", "El servicio de seguimiento devolvió una actualización de viaje no válida."));
       return { tracking };
+    },
+
+    async getQuickMessages({ bookingId }) {
+      if (!isUuid(bookingId)) throw new TypeError(t("Choose a valid ride to load quick messages.", "Elige un viaje válido para cargar los mensajes rápidos."));
+      const payload = await request(`/api/bookings/${encodeURIComponent(bookingId)}/messages`);
+      if (!Array.isArray(payload?.messages) || payload.messages.length > 50) {
+        throw new Error(t("The ride message service returned invalid messages.", "El servicio de mensajes del viaje devolvió mensajes no válidos."));
+      }
+      const messages = payload.messages.map(normalizeQuickMessage);
+      if (messages.some((message) => message === null)) {
+        throw new Error(t("The ride message service returned invalid messages.", "El servicio de mensajes del viaje devolvió mensajes no válidos."));
+      }
+      return { messages };
+    },
+
+    async sendQuickMessage({ bookingId, templateKey, clientMessageId }) {
+      if (!isUuid(bookingId)) throw new TypeError(t("Choose a valid ride to send a quick message.", "Elige un viaje válido para enviar un mensaje rápido."));
+      if (!QUICK_MESSAGE_TEMPLATE_SET.has(templateKey)) throw new TypeError(t("Choose a preset quick message.", "Elige un mensaje rápido predefinido."));
+      if (!isUuid(clientMessageId)) throw new TypeError(t("Choose a valid message ID.", "Elige un ID de mensaje válido."));
+      const payload = await request(`/api/bookings/${encodeURIComponent(bookingId)}/messages`, {
+        method: "POST",
+        body: { templateKey, clientMessageId },
+      });
+      const message = normalizeQuickMessage(payload?.message);
+      if (!message) throw new Error(t("The ride message service did not confirm the message.", "El servicio de mensajes del viaje no confirmó el mensaje."));
+      return { message };
     },
 
     async getDriverEarnings() {
       const payload = await request("/api/driver/earnings");
       const earnings = normalizeDriverEarnings(payload);
-      if (!earnings) throw new Error("The earnings service returned an invalid summary.");
+      if (!earnings) throw new Error(t("The earnings service returned an invalid summary.", "El servicio de ganancias devolvió un resumen no válido."));
       return earnings;
+    },
+
+    async getBookingSafety({ bookingId }) {
+      if (!isUuid(bookingId)) throw new TypeError(t("Choose a valid ride to load safety details.", "Elige un viaje válido para cargar los datos de seguridad."));
+      const payload = await request(`/api/bookings/${encodeURIComponent(bookingId)}/safety`);
+      const safety = normalizeBookingSafety(payload);
+      if (!safety) throw new Error(t("The safety service returned invalid details.", "El servicio de seguridad devolvió datos no válidos."));
+      return { safety };
+    },
+
+    async emailBookingReceipt({ bookingId }) {
+      if (!isUuid(bookingId)) throw new TypeError(t("Choose a valid ride to email a receipt.", "Elige un viaje válido para enviar el recibo por correo."));
+      const payload = await request(`/api/bookings/${encodeURIComponent(bookingId)}/receipt`, {
+        method: "POST",
+        body: {},
+      });
+      if (payload?.receipt?.sent !== true) throw new Error(t("The receipt service did not confirm the email.", "El servicio de recibos no confirmó el correo."));
+      return { receipt: { sent: true } };
+    },
+
+    async getAccountExport() {
+      const payload = await request("/api/account/export");
+      const accountExport = normalizeAccountExport(payload);
+      if (!accountExport) throw new Error(t("The account export returned invalid data.", "La exportación de la cuenta devolvió datos no válidos."));
+      return accountExport;
+    },
+
+    async getAdminOperations() {
+      const payload = await request("/api/admin/operations");
+      const operations = normalizeAdminOperations(payload);
+      if (!operations) throw new Error(t("The operations overview returned invalid data.", "El resumen de operaciones devolvió datos no válidos."));
+      return { operations };
+    },
+
+    async retryAdminOperation({ job }) {
+      if (!["card_releases", "tip_transfers", "refunds"].includes(job)) {
+        throw new TypeError(t("Choose a valid operations retry job.", "Elige una tarea de reintento de operaciones válida."));
+      }
+      const payload = await request("/api/admin/operations/retry", { method: "POST", body: { job } });
+      if (!payload?.result || typeof payload.result !== "object" || Array.isArray(payload.result) || payload.result.job !== job) {
+        throw new Error(t("The operations retry did not confirm the job.", "El reintento de operaciones no confirmó la tarea."));
+      }
+      return { result: payload.result };
     },
 
     async listSupportTickets({ bookingId } = {}) {
@@ -1445,7 +1703,7 @@ export function createBookingApi(authClient, { weeklyBookingsEnabled = false, li
         ? payload.tickets.map(normalizeSupportTicket)
         : null;
       if (!tickets || tickets.some((ticket) => ticket === null)) {
-        throw new Error("The support service returned invalid ticket history.");
+        throw new Error(t("The support service returned invalid ticket history.", "El servicio de soporte devolvió un historial de solicitudes no válido."));
       }
       return { tickets };
     },
@@ -1459,7 +1717,7 @@ export function createBookingApi(authClient, { weeklyBookingsEnabled = false, li
         body: { category, message },
       });
       const ticket = normalizeSupportTicket(payload?.ticket);
-      if (!ticket) throw new Error("The support service returned an invalid ticket.");
+      if (!ticket) throw new Error(t("The support service returned an invalid ticket.", "El servicio de soporte devolvió una solicitud no válida."));
       return { ticket };
     },
 
@@ -1477,7 +1735,7 @@ export function createBookingApi(authClient, { weeklyBookingsEnabled = false, li
     },
 
     async createRecurringBooking({ quoteId, idempotencyKey, weekdays, startDate, endDate, pickupTime, paymentMethod, requestedDriverId = null }) {
-      if (!weeklyBookingsEnabled || paymentMethod !== "card") throw new Error("Weekly ride requests are unavailable without enabled card checkout.");
+      if (!weeklyBookingsEnabled || paymentMethod !== "card") throw new Error(t("Weekly ride requests are unavailable without enabled card checkout.", "Las solicitudes de viajes semanales no están disponibles sin el pago con tarjeta activado."));
       const payload = await request("/api/recurring-bookings", {
         method: "POST",
         body: { quoteId, idempotencyKey, weekdays, startDate, endDate, pickupTime, paymentMethod, requestedDriverId },
@@ -1485,7 +1743,7 @@ export function createBookingApi(authClient, { weeklyBookingsEnabled = false, li
       const series = normalizeSeries(payload?.series);
       const bookings = Array.isArray(payload?.bookings) ? payload.bookings.map(normalizeBooking) : [];
       if (!series?.id || !bookings.length || bookings.some(ride => !ride?.id || ride.recurringSeriesId !== series.id)) {
-        throw new Error("Check your ride history before retrying this weekly request.");
+        throw new Error(t("Check your ride history before retrying this weekly request.", "Revisa tu historial de viajes antes de reintentar esta solicitud semanal."));
       }
       return { series, bookings };
     },

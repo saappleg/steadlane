@@ -137,6 +137,7 @@ test("GET /api/config exposes only the public Supabase URL and publishable key",
     supabasePublishableKey: PUBLISHABLE_KEY,
     bookingRequestsEnabled: false,
     rideLifecycleEnabled: false,
+    rideMessagesEnabled: false,
     driverTrackingEnabled: false,
     driverEarningsEnabled: false,
     supportTicketsEnabled: false,
@@ -5345,9 +5346,10 @@ test("PWA service worker and app include opt-in driver-status notifications", as
   const sw = await readFile(new URL("../service-worker.js", import.meta.url), "utf8");
   const html = await readFile(new URL("../index.html", import.meta.url), "utf8");
   const app = await readFile(new URL("../src/app.js", import.meta.url), "utf8");
-  assert.match(sw, /steadlane-shell-v33/);
-  assert.match(sw, /\/src\/app\.js\?v=33/);
-  assert.match(html, /src="\.\/src\/app\.js\?v=33"/);
+  const appVersion = /src="\.\/src\/app\.js\?v=(\d+)"/.exec(html)?.[1];
+  assert.ok(appVersion, "index.html must load a versioned app module");
+  assert.ok(sw.includes(`/src/app.js?v=${appVersion}`), "service worker shell must match the app version");
+  assert.match(sw, /steadlane-shell-v\d+/);
   assert.match(sw, /addEventListener\("push"/);
   assert.match(sw, /addEventListener\("notificationclick"/);
   assert.match(sw, /target\.origin === self\.location\.origin/);
@@ -5790,6 +5792,7 @@ function savedRideBookingRow(overrides = {}) {
     destination_label: "Cincinnati Union Terminal, Cincinnati, OH",
     destination_latitude: 39.1099,
     destination_longitude: -84.5182,
+    route_geometry: { type: "LineString", coordinates: [[-84.6678, 39.0488], [-84.5192, 39.1156], [-84.5182, 39.1099]] },
     stops: [{
       place_id: "gp_stop12345",
       label: "Findlay Market, Cincinnati, OH",
@@ -5819,6 +5822,11 @@ test("rebook quote rebuilds a fresh stored quote from the booking's saved route"
       assert.equal(headers.get("authorization"), `Bearer ${USER_TOKEN}`);
       return jsonResponse([savedRideBookingRow()]);
     }
+    if (url.origin === SUPABASE_URL && url.pathname === "/rest/v1/rpc/get_booking_dispatch_metadata") {
+      assert.equal(headers.get("authorization"), `Bearer ${USER_TOKEN}`);
+      assert.deepEqual(JSON.parse(init.body), { p_booking_ids: [bookingId] });
+      return jsonResponse({ metadata: [{ bookingId, isOwnRequest: true, requestedDriverName: null, driverName: null, dispatchEvents: [] }] });
+    }
     if (url.href === "https://routes.googleapis.com/directions/v2:computeRoutes") {
       routeRequest = { headers, body: JSON.parse(init.body) };
       return jsonResponse({ routes: [{
@@ -5837,7 +5845,7 @@ test("rebook quote rebuilds a fresh stored quote from the booking's saved route"
       return new Response(null, { status: 201 });
     }
     assert.fail(`Unexpected mocked request: ${method} ${url.href}`);
-  });
+  }, { handleDispatchMetadata: true });
 
   const response = await worker.fetch(apiRequest(`/api/bookings/${bookingId}/rebook-quote`, {
     method: "POST",
@@ -5849,8 +5857,9 @@ test("rebook quote rebuilds a fresh stored quote from the booking's saved route"
   assert.equal(response.status, 201, JSON.stringify(payload.error));
   assert.equal(bookingQuery.searchParams.get("id"), `eq.${bookingId}`);
   assert.equal(bookingQuery.searchParams.get("limit"), "1");
-  assert.match(bookingQuery.searchParams.get("select"), /pickup_latitude/);
+  assert.match(bookingQuery.searchParams.get("select"), /route_geometry/);
   assert.match(bookingQuery.searchParams.get("select"), /stops/);
+  assert.doesNotMatch(bookingQuery.searchParams.get("select"), /pickup_latitude|destination_latitude|passenger_id/);
   assert.equal(routeRequest.headers.get("X-Goog-Api-Key"), env.GOOGLE_MAPS_API_KEY);
   assert.deepEqual(routeRequest.body.origin, { location: { latLng: { latitude: 39.0488, longitude: -84.6678 } } });
   assert.deepEqual(routeRequest.body.intermediates, [{ placeId: "stop12345" }]);
@@ -5902,6 +5911,11 @@ test("rebook quote rejects missing bookings, bad saved routes and invalid input"
     if (url.href === `${SUPABASE_URL}/auth/v1/user`) return jsonResponse({ id: USER_ID, email: "passenger@example.test" });
     if (url.origin === SUPABASE_URL && url.pathname === "/rest/v1/profiles") return jsonResponse([{ id: USER_ID, role }]);
     if (url.origin === SUPABASE_URL && url.pathname === "/rest/v1/bookings") return jsonResponse(bookingRow ? [bookingRow] : []);
+    if (url.origin === SUPABASE_URL && url.pathname === "/rest/v1/rpc/get_booking_dispatch_metadata") {
+      return jsonResponse({ metadata: bookingRow && bookingRow.passenger_id === USER_ID
+        ? [{ bookingId, isOwnRequest: true, requestedDriverName: null, driverName: null, dispatchEvents: [] }]
+        : [] });
+    }
     if (url.href === "https://routes.googleapis.com/directions/v2:computeRoutes") {
       routeCalls += 1;
       return jsonResponse({ routes: [{
@@ -5915,7 +5929,7 @@ test("rebook quote rejects missing bookings, bad saved routes and invalid input"
       return new Response(null, { status: 201 });
     }
     assert.fail(`Unexpected mocked request: ${url.href}`);
-  });
+  }, { handleDispatchMetadata: true });
   const send = (body, { booking = bookingId, headers = { authorization: `Bearer ${USER_TOKEN}` } } = {}) => worker.fetch(
     apiRequest(`/api/bookings/${booking}/rebook-quote`, { method: "POST", headers, body }),
     env,
@@ -5939,7 +5953,7 @@ test("rebook quote rejects missing bookings, bad saved routes and invalid input"
   await expectError(await send({ pickupAt, passengerCount: 1 }), 404, "booking_not_found");
   bookingRow = savedRideBookingRow({ passenger_id: "99999999-9999-4999-8999-999999999999" });
   await expectError(await send({ pickupAt, passengerCount: 1 }), 404, "booking_not_found");
-  bookingRow = savedRideBookingRow({ pickup_latitude: null });
+  bookingRow = savedRideBookingRow({ route_geometry: null });
   await expectError(await send({ pickupAt, passengerCount: 1 }), 422, "saved_ride_unavailable");
   bookingRow = savedRideBookingRow({ stops: [{ label: "Broken stop", latitude: 91, longitude: -84.5 }] });
   await expectError(await send({ pickupAt, passengerCount: 1 }), 422, "saved_ride_unavailable");

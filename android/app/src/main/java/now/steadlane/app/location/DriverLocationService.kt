@@ -30,7 +30,11 @@ import now.steadlane.app.MainActivity
 import now.steadlane.app.R
 import now.steadlane.app.SteadlaneApplication
 import now.steadlane.app.data.SteadlaneApi
+import now.steadlane.app.ui.i18n.AppLanguage
+import now.steadlane.app.ui.i18n.AppLanguageStore
+import now.steadlane.app.ui.i18n.translate
 import java.time.Instant
+import java.util.Locale
 
 class DriverLocationService : Service() {
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -39,10 +43,14 @@ class DriverLocationService : Service() {
     private var bookingId: String? = null
     private val uploadMutex = Mutex()
     @Volatile private var stopping = false
-    @Volatile private var statusText = "Waiting for a precise location fix."
+    @Volatile private var statusText = ""
+
+    private fun t(english: String, spanish: String): String =
+        translate(AppLanguageStore.load(this), english, spanish)
 
     override fun onCreate() {
         super.onCreate()
+        statusText = t("Waiting for a precise location fix.", "Esperando una ubicación precisa.")
         createDriverChannel(this)
     }
 
@@ -74,13 +82,13 @@ class DriverLocationService : Service() {
 
     private fun beginLocationUpdates(rideId: String) {
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
-            statusText = "Precise location permission is required. Open Steadlane to start sharing."
+            statusText = t("Precise location permission is required. Open Steadlane to start sharing.", "Se necesita permiso de ubicación precisa. Abre Steadlane para empezar a compartir.")
             refreshDriverNotification(rideId)
             stopSelf()
             return
         }
         if (Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
-            statusText = "Notification permission is required to keep sharing visible."
+            statusText = t("Notification permission is required to keep sharing visible.", "Se necesita permiso de notificaciones para mantener visible el uso compartido.")
             refreshDriverNotification(rideId)
             stopSelf()
             return
@@ -88,7 +96,7 @@ class DriverLocationService : Service() {
         val app = application as SteadlaneApplication
         val graph = app.graph
         if (graph == null || !graph.config.driverTrackingEnabled) {
-            statusText = "Location sharing is not enabled for this ride."
+            statusText = t("Location sharing is not enabled for this ride.", "El uso compartido de ubicación no está activo para este viaje.")
             refreshDriverNotification(rideId)
             stopSelf()
             return
@@ -100,7 +108,7 @@ class DriverLocationService : Service() {
             override fun onLocationChanged(location: Location) {
                 if (stopping || activeRideId(this@DriverLocationService) != rideId) return
                 if (!location.latitude.isFinite() || !location.longitude.isFinite()) return
-                statusText = "Sharing your latest location with the passenger."
+                statusText = t("Sharing your latest location with the passenger.", "Compartiendo tu ubicación más reciente con el pasajero.")
                 refreshDriverNotification(rideId)
                 val recordedAt = Instant.ofEpochMilli(location.time).toString()
                 serviceScope.launch {
@@ -115,7 +123,7 @@ class DriverLocationService : Service() {
                             )
                         } catch (_: Exception) {
                             if (!stopping) {
-                                statusText = "Location upload is delayed. Check your connection."
+                                statusText = t("Location upload is delayed. Check your connection.", "La carga de ubicación está demorada. Revisa tu conexión.")
                                 refreshDriverNotification(rideId)
                             }
                         }
@@ -124,12 +132,12 @@ class DriverLocationService : Service() {
             }
 
             override fun onProviderDisabled(provider: String) {
-                statusText = "Location services are off. Turn them on to share your position."
+                statusText = t("Location services are off. Turn them on to share your position.", "Los servicios de ubicación están apagados. Actívalos para compartir tu posición.")
                 refreshDriverNotification(rideId)
             }
 
             override fun onProviderEnabled(provider: String) {
-                statusText = "Waiting for a precise location fix."
+                statusText = t("Waiting for a precise location fix.", "Esperando una ubicación precisa.")
                 refreshDriverNotification(rideId)
             }
         }
@@ -147,11 +155,11 @@ class DriverLocationService : Service() {
                 listener.onLocationChanged(previous)
             }
         } catch (_: SecurityException) {
-            statusText = "Precise location permission is required. Open Steadlane to start sharing."
+            statusText = t("Precise location permission is required. Open Steadlane to start sharing.", "Se necesita permiso de ubicación precisa. Abre Steadlane para empezar a compartir.")
             refreshDriverNotification(rideId)
             stopSelf()
         } catch (_: IllegalArgumentException) {
-            statusText = "GPS is unavailable on this device. Location is not being shared."
+            statusText = t("GPS is unavailable on this device. Location is not being shared.", "El GPS no está disponible en este dispositivo. No se está compartiendo la ubicación.")
             refreshDriverNotification(rideId)
             stopSelf()
         }
@@ -223,7 +231,7 @@ class DriverLocationService : Service() {
         fun start(context: Context, bookingId: String) {
             val activeRide = activeRideId(context)
             check(activeRide == null || activeRide == bookingId) {
-                "Stop sharing the current ride before starting another."
+                translate(AppLanguageStore.load(context), "Stop sharing the current ride before starting another.", "Deja de compartir el viaje actual antes de comenzar otro.")
             }
             val intent = Intent(context, DriverLocationService::class.java)
                 .setAction(ACTION_START)
@@ -286,12 +294,13 @@ class DriverLocationService : Service() {
 
 internal fun createDriverChannel(context: Context) {
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        val language = AppLanguageStore.load(context)
         val channel = NotificationChannel(
             "steadlane_driver_location",
-            "Driver location sharing",
+            translate(language, "Driver location sharing", "Ubicación del conductor compartida"),
             NotificationManager.IMPORTANCE_LOW,
         ).apply {
-            description = "Shows when location is being shared for an active Steadlane ride."
+            description = translate(language, "Shows when location is being shared for an active Steadlane ride.", "Muestra cuándo se comparte la ubicación para un viaje activo de Steadlane.")
             setShowBadge(false)
             lockscreenVisibility = Notification.VISIBILITY_PRIVATE
         }
@@ -300,6 +309,7 @@ internal fun createDriverChannel(context: Context) {
 }
 
 private fun driverNotification(context: Context, message: String, bookingId: String): Notification {
+    val language = AppLanguageStore.load(context)
     val openApp = PendingIntent.getActivity(
         context,
         2902,
@@ -316,7 +326,7 @@ private fun driverNotification(context: Context, message: String, bookingId: Str
     )
     return NotificationCompat.Builder(context, "steadlane_driver_location")
         .setSmallIcon(R.drawable.ic_steadlane)
-        .setContentTitle("Steadlane ride location is on")
+        .setContentTitle(translate(language, "Steadlane ride location is on", "La ubicación del viaje de Steadlane está activa"))
         .setContentText(message)
         .setStyle(NotificationCompat.BigTextStyle().bigText(message))
         .setCategory(NotificationCompat.CATEGORY_SERVICE)
@@ -324,17 +334,22 @@ private fun driverNotification(context: Context, message: String, bookingId: Str
         .setOngoing(true)
         .setOnlyAlertOnce(true)
         .setContentIntent(openApp)
-        .addAction(0, "Stop sharing", stop)
+        .addAction(0, translate(language, "Stop sharing", "Dejar de compartir"), stop)
         .build()
 }
 
 private fun postLocationClearWarning(context: Context) {
+    val language = AppLanguageStore.load(context)
     val manager = context.getSystemService(NotificationManager::class.java)
     val channelId = "steadlane_location_clear_warning"
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
         manager.createNotificationChannel(
-            NotificationChannel(channelId, "Location clear warnings", NotificationManager.IMPORTANCE_DEFAULT).apply {
-                description = "Alerts when Steadlane cannot clear a shared ride location."
+            NotificationChannel(
+                channelId,
+                translate(language, "Location clear warnings", "Avisos de borrado de ubicación"),
+                NotificationManager.IMPORTANCE_DEFAULT,
+            ).apply {
+                description = translate(language, "Alerts when Steadlane cannot clear a shared ride location.", "Avisa cuando Steadlane no puede borrar la ubicación compartida de un viaje.")
                 setShowBadge(false)
             },
         )
@@ -347,9 +362,17 @@ private fun postLocationClearWarning(context: Context) {
     )
     val warning = NotificationCompat.Builder(context, channelId)
         .setSmallIcon(R.drawable.ic_steadlane)
-        .setContentTitle("Location may still be visible")
-        .setContentText("Steadlane could not confirm that the last shared point was cleared. Reconnect and try again.")
-        .setStyle(NotificationCompat.BigTextStyle().bigText("Location sharing has stopped on this device, but the last reported point may still be visible to the passenger. Reconnect to Steadlane and try clearing it again."))
+        .setContentTitle(translate(language, "Location may still be visible", "La ubicación aún podría ser visible"))
+        .setContentText(translate(language, "Steadlane could not confirm that the last shared point was cleared. Reconnect and try again.", "Steadlane no pudo confirmar que se borró el último punto compartido. Vuelve a conectarte e inténtalo de nuevo."))
+        .setStyle(
+            NotificationCompat.BigTextStyle().bigText(
+                translate(
+                    language,
+                    "Location sharing has stopped on this device, but the last reported point may still be visible to the passenger. Reconnect to Steadlane and try clearing it again.",
+                    "El uso compartido de ubicación se detuvo en este dispositivo, pero el último punto informado aún podría ser visible para el pasajero. Vuelve a conectarte a Steadlane e intenta borrarlo de nuevo.",
+                ),
+            ),
+        )
         .setContentIntent(openApp)
         .setAutoCancel(true)
         .build()
@@ -361,11 +384,17 @@ internal object RideNotifications {
     private const val NOTIFICATION_ID = 2906
 
     fun showPassengerUpdate(context: Context, tracking: now.steadlane.app.data.RideTracking) {
+        val language = AppLanguageStore.load(context)
+        val numberLocale = if (language == AppLanguage.ES) Locale.forLanguageTag("es-US") else Locale.US
         val manager = context.getSystemService(NotificationManager::class.java)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             manager.createNotificationChannel(
-                NotificationChannel(CHANNEL_ID, "Active ride updates", NotificationManager.IMPORTANCE_LOW).apply {
-                    description = "Ongoing status and arrival updates for an active ride."
+                NotificationChannel(
+                    CHANNEL_ID,
+                    translate(language, "Active ride updates", "Novedades del viaje activo"),
+                    NotificationManager.IMPORTANCE_LOW,
+                ).apply {
+                    description = translate(language, "Ongoing status and arrival updates for an active ride.", "Estado y novedades de llegada de un viaje activo.")
                     setShowBadge(false)
                     lockscreenVisibility = Notification.VISIBILITY_PRIVATE
                 },
@@ -379,25 +408,39 @@ internal object RideNotifications {
         )
         val eta = tracking.etaSeconds?.let { seconds -> " · ${((seconds + 59) / 60).coerceAtLeast(1)} min" }.orEmpty()
         val distance = tracking.distanceMeters?.takeIf { it >= 0 }?.let { meters ->
-            if (meters < 1_609.344) "${(meters * 3.28084).toInt()} ft away" else "${"%.1f".format(java.util.Locale.US, meters / 1_609.344)} mi away"
+            if (meters < 1_609.344) {
+                val feet = (meters * 3.28084).toInt()
+                translate(language, "$feet ft away", "$feet pies de distancia")
+            } else {
+                val miles = "%.1f".format(numberLocale, meters / 1_609.344)
+                translate(language, "$miles mi away", "$miles millas de distancia")
+            }
         }.orEmpty()
         val locationLine = listOf(distance, eta.trimStart(' ', '·')).filter(String::isNotBlank).joinToString(" · ")
-        val currentStatus = statusTitle(tracking.status)
+        val currentStatus = statusTitle(tracking.status, language)
         val latestActivity = tracking.activity.lastOrNull()
-        val activityLine = latestActivity?.let { statusTitle(it.status) }
+        val activityLine = latestActivity?.let { statusTitle(it.status, language) }
             ?.takeUnless { it == currentStatus }
-            ?.let { "Latest update · $it" }
-        val driverLine = tracking.driverName?.trim()?.takeIf(String::isNotEmpty)?.let { "Driver · $it" }
+            ?.let { translate(language, "Latest update · $it", "Última novedad · $it") }
+        val driverLine = tracking.driverName?.trim()?.takeIf(String::isNotEmpty)?.let {
+            translate(language, "Driver · $it", "Conductor · $it")
+        }
         val detail = listOfNotNull(
             locationLine.takeIf(String::isNotBlank),
             activityLine,
             driverLine,
-        ).joinToString(" · ").ifBlank { "$currentStatus · waiting for driver location" }
+        ).joinToString(" · ").ifBlank {
+            translate(language, "$currentStatus · waiting for driver location", "$currentStatus · esperando la ubicación del conductor")
+        }
         val notification = NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_steadlane)
-            .setContentTitle("Steadlane ride · $currentStatus")
+            .setContentTitle(translate(language, "Steadlane ride · $currentStatus", "Viaje de Steadlane · $currentStatus"))
             .setContentText(detail)
-            .setStyle(NotificationCompat.BigTextStyle().bigText("$detail. Open Steadlane for the latest activity and route."))
+            .setStyle(
+                NotificationCompat.BigTextStyle().bigText(
+                    translate(language, "$detail. Open Steadlane for the latest activity and route.", "$detail. Abre Steadlane para ver la actividad y la ruta más recientes."),
+                ),
+            )
             .setCategory(NotificationCompat.CATEGORY_STATUS)
             .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
             .setOngoing(true)
@@ -412,11 +455,11 @@ internal object RideNotifications {
         context.getSystemService(NotificationManager::class.java).cancel(NOTIFICATION_ID)
     }
 
-    private fun statusTitle(status: String): String = when (status) {
-        "assigned" -> "Driver assigned"
-        "driver_en_route" -> "Driver on the way"
-        "arrived" -> "Driver arrived"
-        "in_progress" -> "Ride in progress"
+    private fun statusTitle(status: String, language: AppLanguage): String = when (status) {
+        "assigned" -> translate(language, "Driver assigned", "Conductor asignado")
+        "driver_en_route" -> translate(language, "Driver on the way", "Conductor en camino")
+        "arrived" -> translate(language, "Driver arrived", "Conductor llegó")
+        "in_progress" -> translate(language, "Ride in progress", "Viaje en curso")
         else -> status.replace('_', ' ').replaceFirstChar { it.uppercase() }
     }
 }

@@ -40,6 +40,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import now.steadlane.app.data.PlaceSuggestion
+import now.steadlane.app.ui.i18n.LocalAppLanguage
+import now.steadlane.app.ui.i18n.translate
 
 internal enum class AddressEndpoint {
     PICKUP,
@@ -57,7 +59,9 @@ internal fun AddressLookup(
     modifier: Modifier = Modifier,
     endpoint: AddressEndpoint? = null,
     initialSelection: PlaceSuggestion? = null,
+    selectionRevision: Int = 0,
 ) {
+    val language = LocalAppLanguage.current
     var query by rememberSaveable(label) { mutableStateOf("") }
     var selected by remember(label) { mutableStateOf<PlaceSuggestion?>(null) }
     var suggestions by remember(label) { mutableStateOf<List<PlaceSuggestion>>(emptyList()) }
@@ -66,8 +70,8 @@ internal fun AddressLookup(
     var autoSearchQuery by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
 
-    LaunchedEffect(initialSelection) {
-        if (initialSelection != null && selected != initialSelection) {
+    LaunchedEffect(initialSelection, selectionRevision) {
+        if (initialSelection != null && (selected != initialSelection || selectionRevision > 0)) {
             query = initialSelection.label
             selected = initialSelection
             suggestions = emptyList()
@@ -87,12 +91,12 @@ internal fun AddressLookup(
                 val results = onSearch(searchText)
                 if (query.trim() != searchText) return@launch
                 suggestions = results
-                if (results.isEmpty()) error = "No matching locations. Add a city or state and search again."
+                if (results.isEmpty()) error = translate(language, "No matching locations. Add a city or state and search again.", "No hay ubicaciones coincidentes. Agrega una ciudad o estado y busca de nuevo.")
             } catch (cause: CancellationException) {
                 throw cause
             } catch (cause: Exception) {
                 if (query.trim() != searchText) return@launch
-                error = cause.message ?: "Location search is unavailable. Try again."
+                error = cause.message ?: translate(language, "Location search is unavailable. Try again.", "La búsqueda de ubicaciones no está disponible. Inténtalo de nuevo.")
                 suggestions = emptyList()
             } finally {
                 loading = false
@@ -147,11 +151,11 @@ internal fun AddressLookup(
                 TextButton(
                     onClick = ::search,
                     modifier = Modifier.heightIn(min = 48.dp).semantics {
-                        contentDescription = "Search $label locations"
+                        contentDescription = translate(language, "Search $label locations", "Buscar ubicaciones de $label")
                     },
                     enabled = query.trim().length >= 2 && !loading,
                 ) {
-                    Text(if (loading) "Searching" else "Search")
+                    Text(if (loading) translate(language, "Searching", "Buscando") else translate(language, "Search", "Buscar"))
                 }
             },
             modifier = Modifier.fillMaxWidth(),
@@ -179,7 +183,7 @@ internal fun AddressLookup(
                             onSelectionChanged(null)
                         },
                         modifier = Modifier.heightIn(min = 48.dp),
-                    ) { Text("Change") }
+                    ) { Text(translate(language, "Change", "Cambiar")) }
                 }
             }
         }
@@ -190,9 +194,10 @@ internal fun AddressLookup(
                     .semantics { liveRegion = LiveRegionMode.Polite },
                 verticalArrangement = Arrangement.spacedBy(1.dp),
             ) {
+                val resultCount = suggestions.size.coerceAtMost(8)
                 Text(
-                    if (suggestions.first().placeId.startsWith("gp_")) "Google Maps · ${suggestions.size.coerceAtMost(8)} results"
-                    else "${suggestions.size.coerceAtMost(8)} results",
+                    if (suggestions.first().placeId.startsWith("gp_")) translate(language, "Google Maps · $resultCount results", "Google Maps · $resultCount resultados")
+                    else translate(language, "$resultCount results", "$resultCount resultados"),
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -203,7 +208,7 @@ internal fun AddressLookup(
                             .heightIn(min = 48.dp)
                             .semantics {
                                 role = Role.Button
-                                contentDescription = "Choose ${place.label}"
+                                contentDescription = translate(language, "Choose ${place.label}", "Elegir ${place.label}")
                             }
                             .clickable(enabled = !loading) {
                                 val original = query
@@ -222,7 +227,7 @@ internal fun AddressLookup(
                                         throw cause
                                     } catch (cause: Exception) {
                                         if (query == original) {
-                                            error = cause.message ?: "Could not resolve this location."
+                                            error = cause.message ?: translate(language, "Could not resolve this location.", "No se pudo resolver esta ubicación.")
                                         }
                                     } finally {
                                         loading = false
@@ -259,7 +264,7 @@ internal fun AddressLookup(
                         onClick = ::search,
                         enabled = !loading,
                         modifier = Modifier.heightIn(min = 48.dp),
-                    ) { Text(if (loading) "Searching" else "Retry") }
+                    ) { Text(if (loading) translate(language, "Searching", "Buscando") else translate(language, "Retry", "Reintentar")) }
                 }
             }
         }

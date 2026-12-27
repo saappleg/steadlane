@@ -56,9 +56,24 @@ const WEEKLY_SCHEDULE_TIME_ZONE = "America/New_York";
 const PAYMENT_METHODS = new Set(["card"]);
 const SUPPORT_ALERT_FROM = "Steadlane Support <no-reply@steadlane.now>";
 const SUPPORT_ALERT_RECIPIENT_PATTERN = /^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]{1,64}@[A-Za-z0-9](?:[A-Za-z0-9.-]{0,188}[A-Za-z0-9])?\.[A-Za-z]{2,63}$/;
+const RECEIPT_FROM_PATTERN = /^(?:[^<>\r\n]{1,80}\s*<[^<>\s@]+@[^<>\s@]+\.[A-Za-z]{2,63}>|[^<>\s@]+@[^<>\s@]+\.[A-Za-z]{2,63})$/;
+const CLIENT_EVENT_FIELDS = new Set(["type", "name", "message", "source", "path", "at"]);
+const CLIENT_EVENT_TYPES = new Set(["error", "funnel"]);
+const TRIP_SHARE_TTL_SECONDS = 12 * 60 * 60;
+const ADDRESS_CACHE_TTL_SECONDS = 12 * 60 * 60;
+const DEFAULT_ADDRESS_DAILY_LIMIT = 5000;
+const MAX_CLIENT_EVENTS = 10;
+const MAX_CLIENT_EVENT_FIELD_LENGTH = 300;
+const MAX_ADDRESS_BUDGET_TEXT_BYTES = 32;
 const RIDE_LIFECYCLE_STATUSES = new Set(["driver_en_route", "arrived", "in_progress", "completed"]);
 const SUPPORT_CATEGORIES = new Set(["safety", "ride", "payment", "account", "other"]);
 const SUPPORT_CONVERSATION_STATUSES = new Set(["open", "escalated", "resolved"]);
+const QUICK_MESSAGE_TEMPLATE_KEYS = new Set([
+  "at_pickup", "coming_out", "two_minutes", "on_my_way",
+  "rideshare_zone", "at_door", "running_late", "waiting",
+]);
+const QUICK_MESSAGE_SENDER_ROLES = new Set(["passenger", "driver"]);
+const QUICK_MESSAGE_MAX = 50;
 const DRIVER_PHOTO_BUCKET = "driver-profile-private";
 const DRIVER_PHOTO_MAX_BYTES = 2_097_152;
 const DRIVER_PHOTO_TYPES = new Map([
@@ -240,7 +255,9 @@ function publicStaticResponse(request) {
     ? { body: ROBOTS_CONTENT, contentType: "text/plain; charset=utf-8" }
     : path === "/sitemap.xml"
       ? { body: SITEMAP_CONTENT, contentType: "application/xml; charset=utf-8" }
-      : null;
+      : path === "/trip-share.css"
+        ? { body: TRIP_SHARE_CSS, contentType: "text/css; charset=utf-8" }
+        : null;
   if (!entry) return null;
   if (!new Set(["GET", "HEAD"]).has(request.method.toUpperCase())) {
     return new Response(null, {
@@ -362,6 +379,10 @@ function stripePaymentsAreEnabled(env) {
 
 function weeklyRequestsEnabled(env) {
   return !liveRides(env) && bookingRequestsEnabled(env) && env.WEEKLY_BOOKINGS_ENABLED === "true";
+}
+
+function rideMessagesEnabled(env) {
+  return featureEnabled(env, "RIDE_MESSAGES_ENABLED");
 }
 
 function bookingRequestsEnabled(env) {
@@ -658,6 +679,10 @@ async function readUpstreamJson(response, serviceName) {
     if (serviceName === "database" && response.status === 401) {
       fail(401, "sign_in_required", "Sign in again to continue.");
     }
+    if (serviceName === "database" && (response.status === 403 || payload?.code === "42501") &&
+        String(payload?.message || "").toLowerCase().includes("quick message")) {
+      fail(403, "booking_access_denied", "You do not have access to this ride.");
+    }
     if (serviceName === "database" && response.status === 403) {
       fail(403, "not_allowed", "You do not have permission to do that.");
     }
@@ -665,6 +690,9 @@ async function readUpstreamJson(response, serviceName) {
       fail(503, "database_rpc_unavailable", "The requested database feature is not installed yet.");
     }
     if (serviceName === "database" && payload?.code === "P0002") {
+      if (String(payload.message || "").toLowerCase().includes("quick message")) {
+        fail(404, "booking_not_found", "That ride could not be found.");
+      }
       if (String(payload.message || "").toLowerCase().includes("application")) {
         fail(404, "driver_access_application_not_found", "That driver access request could not be found.");
       }
@@ -674,6 +702,9 @@ async function readUpstreamJson(response, serviceName) {
       fail(409, "already_processed", "This request was already used or processed.");
     }
     if (serviceName === "database" && payload?.code === "42501") {
+      if (String(payload.message || "").toLowerCase().includes("quick message")) {
+        fail(403, "booking_access_denied", "You do not have access to this ride.");
+      }
       fail(404, "not_found", "The requested record was not found.");
     }
     if (serviceName === "database" && payload?.code === "22023") {
@@ -728,6 +759,8 @@ async function readUpstreamJson(response, serviceName) {
       if (message.includes("overlapping active ride")) fail(409, "driver_overlap", "This pickup overlaps another ride already assigned to you.");
       if (message.includes("location point is stale")) fail(409, "stale_location", "This location update is too old. Send a fresh position.");
       if (message.includes("limited to one every five seconds")) fail(429, "location_rate_limited", "Wait five seconds before sending another location update.");
+      if (message.includes("too many quick messages")) fail(429, "message_rate_limited", "Too many quick messages. Wait a moment and try again.");
+      if (message.includes("only for an active ride")) fail(409, "quick_message_unavailable", "Quick messages are available only for an active ride.");
       if (message.includes("support request details")) fail(400, "invalid_support_request", "Check the support category and message.");
       if (message.includes("role")) fail(403, "role_required", "This account is not authorized for that action.");
     }
@@ -825,6 +858,9 @@ async function supabaseRequest(env, path, { method = "GET", accessToken, secretK
     "/rest/v1/rpc/retry_ride_tip_transfer",
     "/rest/v1/rpc/get_ride_tip_event_context",
     "/rest/v1/rpc/record_ride_tip_payment_intent",
+    "/rest/v1/rpc/list_push_subscriptions_for_user",
+    "/rest/v1/rpc/delete_stale_push_subscription",
+    "/rest/v1/rpc/get_booking_push_recipients",
     "/rest/v1/rpc/append_support_assistant_reply",
     "/rest/v1/rpc/claim_support_alert",
     "/rest/v1/rpc/record_support_alert_attempt",
@@ -3247,15 +3283,21 @@ function savedBookingPoint(entry) {
 }
 
 function savedBookingRoutePlaces(booking) {
+  // Authenticated users can read route_geometry and stops snapshots, but not the
+  // top-level pickup/destination coordinate columns. The polyline endpoints are
+  // the saved pickup and destination.
+  const geometry = normalizeRouteGeometry(booking.route_geometry);
+  const start = geometry?.coordinates?.[0];
+  const end = geometry?.coordinates?.at(-1);
   const pickup = savedBookingPoint({
     label: booking.pickup_label,
-    latitude: booking.pickup_latitude,
-    longitude: booking.pickup_longitude,
+    latitude: start ? Number(start[1]) : NaN,
+    longitude: start ? Number(start[0]) : NaN,
   });
   const destination = savedBookingPoint({
     label: booking.destination_label,
-    latitude: booking.destination_latitude,
-    longitude: booking.destination_longitude,
+    latitude: end ? Number(end[1]) : NaN,
+    longitude: end ? Number(end[0]) : NaN,
   });
   const rawStops = booking.stops === undefined || booking.stops === null ? [] : booking.stops;
   if (!pickup || !destination || !Array.isArray(rawStops) || rawStops.length > 3) return null;
@@ -3292,13 +3334,25 @@ async function createRebookQuote(request, env, user, bookingId) {
     fail(400, "invalid_passenger_count", "Choose between one and six passengers.");
   }
   const query = new URLSearchParams({
-    select: "id,passenger_id,pickup_label,pickup_latitude,pickup_longitude,destination_label,destination_latitude,destination_longitude,stops",
+    select: "id,pickup_label,destination_label,stops,route_geometry",
     id: `eq.${bookingId}`,
     limit: "1",
   });
   const rows = await supabaseRequest(env, `/rest/v1/bookings?${query}`, { accessToken: user.token });
   const booking = Array.isArray(rows) ? rows[0] : null;
-  if (!isPlainObject(booking) || booking.passenger_id !== user.id) {
+  if (!isPlainObject(booking) || booking.id !== bookingId) {
+    fail(404, "booking_not_found", "That ride could not be found.");
+  }
+  const metadata = await supabaseRequest(env, "/rest/v1/rpc/get_booking_dispatch_metadata", {
+    method: "POST",
+    accessToken: user.token,
+    body: { p_booking_ids: [bookingId] },
+  });
+  if (!isPlainObject(metadata) || !Array.isArray(metadata.metadata)) {
+    fail(502, "booking_invalid_response", "That ride could not be checked.");
+  }
+  const ownEntry = metadata.metadata.find((item) => isPlainObject(item) && item.bookingId === bookingId);
+  if (ownEntry?.isOwnRequest !== true) {
     fail(404, "booking_not_found", "That ride could not be found.");
   }
   const routePlaces = savedBookingRoutePlaces(booking);
@@ -3486,6 +3540,9 @@ async function searchAddresses(request, env) {
   if (mode !== "autocomplete" && mode !== "full") {
     fail(400, "invalid_query", "Choose a supported location search mode.");
   }
+  if (!(await consumeAddressBudget(env))) {
+    fail(503, "address_search_limit", "Address search is busy right now. Try again later.");
+  }
   const gKey = googleMapsApiKey(env);
   if (gKey) {
     try {
@@ -3534,6 +3591,9 @@ async function reverseAddressLookup(request, env) {
     fail(400, "invalid_location", "A valid location is required.");
   }
   const apiKey = requireGeoapifyKey(env);
+  if (!(await consumeAddressBudget(env))) {
+    fail(503, "address_search_limit", "Address search is busy right now. Try again later.");
+  }
   const reverseUrl = new URL("https://api.geoapify.com/v1/geocode/reverse");
   reverseUrl.searchParams.set("lat", latitude.toFixed(6));
   reverseUrl.searchParams.set("lon", longitude.toFixed(6));
@@ -5486,6 +5546,899 @@ async function proxyMapTile(request, env, match) {
   });
 }
 
+const TRIP_SHARE_CSS = [
+  ":root { color-scheme: light; }",
+  "* { box-sizing: border-box; }",
+  "body { margin: 0; background: #f4f6f4; color: #17201c; font-family: system-ui, -apple-system, 'Segoe UI', sans-serif; line-height: 1.5; }",
+  ".trip-share { width: min(100% - 2rem, 34rem); margin: 2rem auto; padding-bottom: 2rem; }",
+  ".trip-share__brand { margin: 0 0 1.5rem; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; color: #1e4a3a; }",
+  ".trip-share__eyebrow { margin: 0; font-size: .875rem; color: #4a5c52; }",
+  ".trip-share__status { margin: .25rem 0 .5rem; font-size: 2rem; line-height: 1.15; }",
+  ".trip-share__updated { margin: 0 0 1.5rem; font-size: .875rem; color: #4a5c52; }",
+  ".trip-share__card { background: #fff; border: 1px solid #d8e2db; border-radius: 12px; padding: 1rem 1.25rem; margin-bottom: 1rem; }",
+  ".trip-share__card h2 { margin: 0 0 .5rem; font-size: 1rem; }",
+  ".trip-share__card dl, .trip-share__card p { margin: 0; }",
+  ".trip-share__card dl div + div { margin-top: .75rem; }",
+  ".trip-share__card dt { font-size: .8125rem; color: #4a5c52; }",
+  ".trip-share__card dd { margin: .125rem 0 0; overflow-wrap: anywhere; }",
+  ".trip-share__notice { font-size: .875rem; color: #4a5c52; }",
+  ".trip-share__call { display: inline-block; margin-top: .5rem; padding: .75rem 1.25rem; border-radius: 999px; background: #a61b1b; color: #fff; font-weight: 700; text-decoration: none; }",
+].join("\n");
+
+const TRIP_SHARE_STATUS_LABELS = new Map([
+  ["pending", "Waiting for a driver"],
+  ["assigned", "Driver assigned"],
+  ["driver_en_route", "Driver on the way"],
+  ["arrived", "Driver has arrived"],
+  ["in_progress", "Ride in progress"],
+  ["completed", "Ride completed"],
+  ["cancelled", "Ride cancelled"],
+]);
+
+function alertWebhookUrl(env) {
+  const raw = typeof env?.ALERT_WEBHOOK_URL === "string" ? env.ALERT_WEBHOOK_URL.trim() : "";
+  if (raw.length < 8 || raw.length > 2048) return null;
+  try {
+    const url = new URL(raw);
+    if (url.protocol !== "https:" || url.username || url.password) return null;
+    return url.toString();
+  } catch {
+    return null;
+  }
+}
+
+let lastClientErrorAlertAt = 0;
+
+async function allowClientErrorAlert(env) {
+  const now = Date.now();
+  if (now - lastClientErrorAlertAt < 60_000) return false;
+  const cache = edgeCache();
+  if (cache) {
+    try {
+      const key = new Request("https://steadlane.internal/alert/client-error", { method: "GET" });
+      if (await cache.match(key)) return false;
+      await cache.put(key, new Response("1", {
+        status: 200,
+        headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "public, max-age=60" },
+      }));
+    } catch {
+      // Fall back to the in-isolate cooldown below.
+    }
+  }
+  lastClientErrorAlertAt = now;
+  return true;
+}
+
+async function logOperationalAlert(env, kind, message) {
+  const safeKind = String(kind).slice(0, 60);
+  const safeMessage = String(message).replace(/\s+/g, " ").trim().slice(0, 300);
+  console.error(JSON.stringify({ event: "steadlane_alert", kind: safeKind, message: safeMessage }));
+  const webhook = alertWebhookUrl(env);
+  if (!webhook) return;
+  try {
+    await fetch(webhook, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ text: `Steadlane alert [${safeKind}]: ${safeMessage}` }),
+      signal: AbortSignal.timeout(4000),
+      cache: "no-store",
+    });
+  } catch {
+    // Alert delivery is best-effort. The structured log is always written first.
+  }
+}
+
+function edgeCache() {
+  try {
+    return typeof caches !== "undefined" && caches && typeof caches.default === "object" && caches.default !== null
+      ? caches.default
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+function addressBudgetLimit(env) {
+  if (String(env?.ADDRESS_DAILY_LIMIT ?? "") === "0") return 0;
+  const parsed = Number(env?.ADDRESS_DAILY_LIMIT);
+  return Number.isInteger(parsed) && parsed > 0 ? parsed : DEFAULT_ADDRESS_DAILY_LIMIT;
+}
+
+async function consumeAddressBudget(env) {
+  const limit = addressBudgetLimit(env);
+  const cache = edgeCache();
+  if (limit === 0 || !cache) return true;
+  try {
+    const now = Date.now();
+    const date = new Date(now);
+    const day = date.toISOString().slice(0, 10);
+    const nextMidnightUtc = Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate() + 1);
+    const ttl = Math.max(60, Math.ceil((nextMidnightUtc - now) / 1000) + 3600);
+    const key = new Request(`https://steadlane.internal/address-budget/${day}`, { method: "GET" });
+    const cached = await cache.match(key);
+    let used = 0;
+    if (cached) {
+      const text = (await cached.text()).trim();
+      const parsed = text.length <= MAX_ADDRESS_BUDGET_TEXT_BYTES ? Number(text) : Number.NaN;
+      if (Number.isInteger(parsed) && parsed >= 0) used = parsed;
+    }
+    if (used >= limit) return false;
+    await cache.put(key, new Response(String(used + 1), {
+      status: 200,
+      headers: { "content-type": "text/plain; charset=utf-8", "cache-control": `public, max-age=${ttl}` },
+    }));
+    return true;
+  } catch {
+    // Budget tracking is best-effort and must never break address search.
+    return true;
+  }
+}
+
+async function cachedAddressSearch(request, env) {
+  const url = new URL(request.url);
+  const query = (url.searchParams.get("q") || "").trim();
+  const mode = url.searchParams.get("mode") || "autocomplete";
+  if (query.length < 2 || query.length > 160 || /[\u0000-\u001f]/.test(query) || (mode !== "autocomplete" && mode !== "full")) {
+    return searchAddresses(request, env);
+  }
+  const cache = edgeCache();
+  if (!cache) return searchAddresses(request, env);
+  const key = new Request(`https://steadlane.internal/api/address-cache?q=${encodeURIComponent(query.toLowerCase())}&mode=${mode}`, { method: "GET" });
+  try {
+    const hit = await cache.match(key);
+    if (hit) {
+      const payload = await hit.json().catch(() => null);
+      if (isPlainObject(payload) && Array.isArray(payload.suggestions)) return payload;
+    }
+  } catch {
+    // Fall through to a fresh lookup.
+  }
+  const result = await searchAddresses(request, env);
+  try {
+    await cache.put(key, new Response(JSON.stringify(result), {
+      status: 200,
+      headers: { "content-type": "application/json; charset=utf-8", "cache-control": `public, max-age=${ADDRESS_CACHE_TTL_SECONDS}` },
+    }));
+  } catch {
+    // Caching is best-effort.
+  }
+  return result;
+}
+
+function bytesToBase64Url(bytes) {
+  let binary = "";
+  for (const byte of bytes) binary += String.fromCharCode(byte);
+  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
+function base64UrlToBytes(value) {
+  if (typeof value !== "string" || !value.length || value.length > 4096 || !/^[A-Za-z0-9_-]+$/.test(value)) return null;
+  const padded = value.replace(/-/g, "+").replace(/_/g, "/") + "=".repeat((4 - (value.length % 4)) % 4);
+  try {
+    const binary = atob(padded);
+    const bytes = new Uint8Array(binary.length);
+    for (let index = 0; index < binary.length; index += 1) bytes[index] = binary.charCodeAt(index);
+    return bytes;
+  } catch {
+    return null;
+  }
+}
+
+async function hmacSha256(secret, message) {
+  const key = await crypto.subtle.importKey(
+    "raw",
+    new TextEncoder().encode(secret),
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["sign"],
+  );
+  return new Uint8Array(await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(message)));
+}
+
+function constantTimeBytesEqual(left, right) {
+  if (left.length !== right.length) return false;
+  let diff = 0;
+  for (let index = 0; index < left.length; index += 1) diff |= left[index] ^ right[index];
+  return diff === 0;
+}
+
+function tripSafetySecret(env) {
+  const dedicated = typeof env?.TRIP_SHARE_SECRET === "string" ? env.TRIP_SHARE_SECRET.trim() : "";
+  if (dedicated.length >= 32) return dedicated;
+  const fallback = typeof env?.SUPABASE_SECRET_KEY === "string" ? env.SUPABASE_SECRET_KEY.trim() : "";
+  if (/^sb_secret_[A-Za-z0-9_-]{12,}$/.test(fallback)) return fallback;
+  fail(503, "trip_safety_unavailable", "Trip sharing is not configured yet.");
+}
+
+async function deriveBoardingCode(secret, bookingId) {
+  const digest = await hmacSha256(secret, `steadlane-boarding-v1:${bookingId}`);
+  const value = (((digest[0] << 24) | (digest[1] << 16) | (digest[2] << 8) | digest[3]) >>> 0) % 10000;
+  return String(value).padStart(4, "0");
+}
+
+async function tripShareSigningKey(secret) {
+  return bytesToBase64Url(await hmacSha256(secret, "steadlane-trip-share-v1"));
+}
+
+async function tripShareEncryptionKey(secret) {
+  const keyBytes = await hmacSha256(secret, "steadlane-trip-share-enc-v1");
+  return crypto.subtle.importKey("raw", keyBytes, { name: "AES-GCM" }, false, ["encrypt", "decrypt"]);
+}
+
+async function sealTripShareRoute(secret, bookingId, exp, route) {
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const addedData = new TextEncoder().encode(`${bookingId}.${exp}`);
+  const cipher = new Uint8Array(await crypto.subtle.encrypt(
+    { name: "AES-GCM", iv, additionalData: addedData },
+    await tripShareEncryptionKey(secret),
+    new TextEncoder().encode(JSON.stringify(route)),
+  ));
+  const combined = new Uint8Array(iv.length + cipher.length);
+  combined.set(iv);
+  combined.set(cipher, iv.length);
+  return bytesToBase64Url(combined);
+}
+
+async function openTripShareRoute(secret, bookingId, exp, sealed) {
+  const bytes = base64UrlToBytes(sealed);
+  if (!bytes || bytes.length < 28 || bytes.length > 4096) return null;
+  try {
+    const plain = await crypto.subtle.decrypt(
+      { name: "AES-GCM", iv: bytes.slice(0, 12), additionalData: new TextEncoder().encode(`${bookingId}.${exp}`) },
+      await tripShareEncryptionKey(secret),
+      bytes.slice(12),
+    );
+    const route = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(plain));
+    if (!isPlainObject(route) || Object.keys(route).some((key) => !["p", "d", "t"].includes(key)) ||
+        (route.p !== undefined && (typeof route.p !== "string" || route.p.length > MAX_LABEL_LENGTH)) ||
+        (route.d !== undefined && (typeof route.d !== "string" || route.d.length > MAX_LABEL_LENGTH)) ||
+        (route.t !== undefined && route.t !== null && (typeof route.t !== "string" || !Number.isFinite(Date.parse(route.t))))) {
+      return null;
+    }
+    return route;
+  } catch {
+    return null;
+  }
+}
+
+async function signTripSharePayload(secret, payload) {
+  const payloadPart = bytesToBase64Url(new TextEncoder().encode(JSON.stringify(payload)));
+  const signature = await hmacSha256(await tripShareSigningKey(secret), payloadPart);
+  return `${payloadPart}.${bytesToBase64Url(signature)}`;
+}
+
+async function verifyTripShareToken(secret, token) {
+  const parts = typeof token === "string" ? token.split(".") : [];
+  if (parts.length !== 2) return { error: "invalid" };
+  const [payloadPart, signaturePart] = parts;
+  const payloadBytes = base64UrlToBytes(payloadPart);
+  const signatureBytes = base64UrlToBytes(signaturePart);
+  if (!payloadBytes || !signatureBytes || signatureBytes.length !== 32) return { error: "invalid" };
+  const expected = await hmacSha256(await tripShareSigningKey(secret), payloadPart);
+  if (!constantTimeBytesEqual(signatureBytes, expected)) return { error: "invalid" };
+  let payload;
+  try {
+    payload = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(payloadBytes));
+  } catch {
+    return { error: "invalid" };
+  }
+  if (!isPlainObject(payload) || Object.keys(payload).some((key) => !["v", "b", "exp", "c"].includes(key)) ||
+      payload.v !== 1 || !validUuid(payload.b) || !Number.isSafeInteger(payload.exp) || payload.exp < 1 ||
+      typeof payload.c !== "string" || payload.c.length < 1 || payload.c.length > 4096) {
+    return { error: "invalid" };
+  }
+  if (payload.exp <= Math.floor(Date.now() / 1000)) return { error: "expired" };
+  const route = await openTripShareRoute(secret, payload.b, payload.exp, payload.c);
+  if (!route) return { error: "invalid" };
+  return { payload: { v: 1, b: payload.b, exp: payload.exp, ...route } };
+}
+
+function escapeHtml(value) {
+  return String(value ?? "").replace(/[&<>"']/g, (character) => ({
+    "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
+  }[character]));
+}
+
+function formatEasternDateTime(value) {
+  if (typeof value !== "string" || !value) return "Not available";
+  const date = new Date(value);
+  if (!Number.isFinite(date.getTime())) return "Not available";
+  try {
+    return new Intl.DateTimeFormat("en-US", {
+      timeZone: "America/New_York", weekday: "short", month: "short", day: "numeric",
+      hour: "numeric", minute: "2-digit", timeZoneName: "short",
+    }).format(date);
+  } catch {
+    return date.toISOString();
+  }
+}
+
+function tripShareHtmlResponse(body, status = 200) {
+  return new Response(body, {
+    status,
+    headers: {
+      "content-type": "text/html; charset=utf-8",
+      "cache-control": "no-store",
+      "x-robots-tag": "noindex, nofollow",
+    },
+  });
+}
+
+function buildTripShareHtml({ status, pickupLabel, destinationLabel, pickupAt, driverName, vehicle, expiresAt }) {
+  const statusLabel = TRIP_SHARE_STATUS_LABELS.get(status) || "Trip status unavailable";
+  const driverSection = driverName || vehicle
+    ? `\n    <section class="trip-share__card" aria-labelledby="driver-heading">\n      <h2 id="driver-heading">Driver</h2>\n      ${driverName ? `<p>${escapeHtml(driverName)}</p>` : ""}\n      ${vehicle ? `<p>${escapeHtml(vehicle)}</p>` : ""}\n    </section>`
+    : "";
+  return `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <meta http-equiv="refresh" content="20">
+  <title>Steadlane trip status</title>
+  <link rel="stylesheet" href="/trip-share.css">
+</head>
+<body>
+  <main class="trip-share">
+    <p class="trip-share__brand">Steadlane</p>
+    <p class="trip-share__eyebrow">Shared trip status</p>
+    <h1 class="trip-share__status">${escapeHtml(statusLabel)}</h1>
+    <p class="trip-share__updated">This page refreshes every 20 seconds. Last checked ${escapeHtml(formatEasternDateTime(new Date().toISOString()))}.</p>
+    <section class="trip-share__card" aria-labelledby="route-heading">
+      <h2 id="route-heading">Route</h2>
+      <dl>
+        <div><dt>Pickup</dt><dd>${escapeHtml(pickupLabel)}</dd></div>
+        <div><dt>Pickup time</dt><dd>${escapeHtml(formatEasternDateTime(pickupAt))}</dd></div>
+        <div><dt>Destination</dt><dd>${escapeHtml(destinationLabel)}</dd></div>
+      </dl>
+    </section>${driverSection}
+    <p class="trip-share__notice">This link is for a trusted contact. It expires ${escapeHtml(formatEasternDateTime(expiresAt))} and does not show the rider's name, email, or phone number.</p>
+    <a class="trip-share__call" href="tel:911">Call 911 for an emergency</a>
+  </main>
+</body>
+</html>`;
+}
+
+function tripShareUnavailableHtml(message) {
+  return `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>Steadlane trip link</title>
+  <link rel="stylesheet" href="/trip-share.css">
+</head>
+<body>
+  <main class="trip-share">
+    <p class="trip-share__brand">Steadlane</p>
+    <h1 class="trip-share__status">Trip link unavailable</h1>
+    <p>${escapeHtml(message)}</p>
+  </main>
+</body>
+</html>`;
+}
+
+async function loadAccessibleBooking(env, user, bookingId, { ownerOnly = false } = {}) {
+  if (!validUuid(bookingId)) fail(400, "invalid_booking_id", "The ride request ID is invalid.");
+  const query = new URLSearchParams({
+    select: "id,assigned_driver_id,pickup_label,destination_label,pickup_at,status,payment_status,payment_method,fare_total_cents,currency,created_at,completed_at,extra_time_cents,extra_time_paid_at,extra_time_failed,wait_fee_cents,pickup_fee_cents,duration_minutes,distance_miles,stop_count,dispatch_status",
+    id: `eq.${bookingId}`,
+    limit: "1",
+  });
+  const rows = await supabaseRequest(env, `/rest/v1/bookings?${query}`, { accessToken: user.token });
+  const booking = Array.isArray(rows) ? rows[0] : null;
+  if (!isPlainObject(booking) || booking.id !== bookingId) {
+    fail(404, "booking_not_found", "That ride could not be found.");
+  }
+  const metadata = await supabaseRequest(env, "/rest/v1/rpc/get_booking_dispatch_metadata", {
+    method: "POST",
+    accessToken: user.token,
+    body: { p_booking_ids: [bookingId] },
+  });
+  const entries = isPlainObject(metadata) && Array.isArray(metadata.metadata) ? metadata.metadata : null;
+  if (!entries) fail(502, "booking_invalid_response", "The ride details could not be loaded.");
+  const entry = entries.find((item) => isPlainObject(item) && item.bookingId === bookingId);
+  const isOwner = entry?.isOwnRequest === true;
+  const isAssignedDriver = booking.assigned_driver_id === user.id;
+  if (ownerOnly ? !isOwner : !(isOwner || isAssignedDriver)) {
+    fail(403, "booking_access_denied", "You do not have access to this ride.");
+  }
+  return { booking, isOwner, isAssignedDriver };
+}
+
+async function getUserBookingSafety(env, user, bookingId, origin) {
+  const secret = tripSafetySecret(env);
+  const { booking } = await loadAccessibleBooking(env, user, bookingId);
+  if (!BOOKING_STATUSES.has(booking.status)) {
+    fail(502, "booking_invalid_response", "The ride status could not be loaded.");
+  }
+  const exp = Math.floor(Date.now() / 1000) + TRIP_SHARE_TTL_SECONDS;
+  const pickupLabel = typeof booking.pickup_label === "string" ? booking.pickup_label.slice(0, MAX_LABEL_LENGTH) : "";
+  const destinationLabel = typeof booking.destination_label === "string" ? booking.destination_label.slice(0, MAX_LABEL_LENGTH) : "";
+  const sealedRoute = await sealTripShareRoute(secret, bookingId, exp, {
+    p: pickupLabel,
+    d: destinationLabel,
+    t: typeof booking.pickup_at === "string" && Number.isFinite(Date.parse(booking.pickup_at)) ? booking.pickup_at : null,
+  });
+  const token = await signTripSharePayload(secret, {
+    v: 1,
+    b: bookingId,
+    exp,
+    c: sealedRoute,
+  });
+  return {
+    safety: {
+      boardingCode: await deriveBoardingCode(secret, bookingId),
+      shareUrl: `${origin}/api/trip-share/${token}`,
+      shareExpiresAt: new Date(exp * 1000).toISOString(),
+    },
+  };
+}
+
+async function serveTripShare(env, token) {
+  let secret;
+  try {
+    secret = tripSafetySecret(env);
+  } catch {
+    return tripShareHtmlResponse(tripShareUnavailableHtml("Trip sharing is not available right now."), 503);
+  }
+  const verified = await verifyTripShareToken(secret, token);
+  if (verified.error === "expired") {
+    return tripShareHtmlResponse(tripShareUnavailableHtml("This trip link has expired. Ask the rider to share a new link."), 410);
+  }
+  if (verified.error || !verified.payload) {
+    return tripShareHtmlResponse(tripShareUnavailableHtml("This trip link is invalid. Ask the rider to share a new link."), 404);
+  }
+  const payload = verified.payload;
+  let info;
+  try {
+    info = await supabaseRequest(env, "/rest/v1/rpc/get_booking_push_recipients", {
+      method: "POST",
+      secretKey: requireSupabaseSecretKey(env),
+      body: { p_booking_id: payload.b },
+    });
+  } catch {
+    return tripShareHtmlResponse(tripShareUnavailableHtml("Trip status is temporarily unavailable. Refresh this page in a moment."), 503);
+  }
+  if (info === null) {
+    return tripShareHtmlResponse(tripShareUnavailableHtml("This trip link is no longer available."), 404);
+  }
+  if (!isPlainObject(info) || info.bookingId !== payload.b || !BOOKING_STATUSES.has(info.status) ||
+      typeof info.pickupLabel !== "string" || info.pickupLabel.length > MAX_LABEL_LENGTH) {
+    return tripShareHtmlResponse(tripShareUnavailableHtml("Trip status is temporarily unavailable. Refresh this page in a moment."), 503);
+  }
+  let driverName = null;
+  let vehicle = null;
+  if (validUuid(info.driverId) && validUuid(info.passengerId) &&
+      ["assigned", "driver_en_route", "arrived", "in_progress", "completed"].includes(info.status)) {
+    try {
+      const driver = await supabaseRequest(env, "/rest/v1/rpc/get_assigned_booking_driver_profile", {
+        method: "POST",
+        secretKey: requireSupabaseSecretKey(env),
+        body: { p_booking_id: payload.b, p_user_id: info.passengerId },
+      });
+      const profile = driver?.profile;
+      if (isPlainObject(profile) && typeof profile.displayName === "string" && profile.displayName.trim()) {
+        driverName = profile.displayName.trim().split(/\s+/)[0].slice(0, 60);
+      }
+      if (isPlainObject(profile?.vehicle)) {
+        const parts = [profile.vehicle.color, profile.vehicle.make, profile.vehicle.model]
+          .filter((part) => typeof part === "string" && part.trim())
+          .map((part) => part.trim());
+        if (parts.length) vehicle = parts.join(" ").slice(0, 120);
+      }
+    } catch {
+      // Driver details are optional on the public page.
+    }
+  }
+  const html = buildTripShareHtml({
+    status: info.status,
+    pickupLabel: info.pickupLabel.trim() || payload.p || "Pickup location",
+    destinationLabel: payload.d || "Destination",
+    pickupAt: payload.t,
+    driverName,
+    vehicle,
+    expiresAt: new Date(payload.exp * 1000).toISOString(),
+  });
+  return tripShareHtmlResponse(html, 200);
+}
+
+function receiptEmailSettings(env) {
+  const apiKey = typeof env?.RESEND_API_KEY === "string" ? env.RESEND_API_KEY.trim() : "";
+  if (!/^re_[A-Za-z0-9_]{20,}$/.test(apiKey)) return null;
+  const configuredFrom = typeof env?.RECEIPT_FROM_EMAIL === "string" ? env.RECEIPT_FROM_EMAIL.trim() : "";
+  const from = configuredFrom || "Steadlane <no-reply@steadlane.now>";
+  if (from.length > 200 || !RECEIPT_FROM_PATTERN.test(from)) return null;
+  return { apiKey, from };
+}
+
+function formatReceiptMoney(cents, currency = "USD") {
+  const amount = Number.isSafeInteger(cents) && cents >= 0 ? cents : 0;
+  const code = typeof currency === "string" && /^[A-Za-z]{3}$/.test(currency) ? currency.toUpperCase() : "USD";
+  try {
+    return new Intl.NumberFormat("en-US", { style: "currency", currency: code }).format(amount / 100);
+  } catch {
+    return `$${(amount / 100).toFixed(2)}`;
+  }
+}
+
+function receiptPaymentLabel(status) {
+  return ({
+    paid: "Paid",
+    authorized: "Card authorized",
+    cancelled: "Card hold released",
+    refunded: "Refunded",
+    partially_refunded: "Partially refunded",
+    reconciliation_required: "Payment under review",
+  }[status] || "Payment recorded");
+}
+
+function receiptMoneyField(value) {
+  return Number.isSafeInteger(value) && value >= 0 ? value : 0;
+}
+
+function buildReceiptEmail(booking) {
+  const currency = booking.currency;
+  const fareCents = receiptMoneyField(booking.fare_total_cents);
+  const extraCents = receiptMoneyField(booking.extra_time_cents);
+  const waitCents = receiptMoneyField(booking.wait_fee_cents);
+  const pickupCents = receiptMoneyField(booking.pickup_fee_cents);
+  const extraPaid = extraCents > 0 && typeof booking.extra_time_paid_at === "string" &&
+    Number.isFinite(Date.parse(booking.extra_time_paid_at));
+  const payment = receiptPaymentLabel(booking.payment_status);
+  const rows = [
+    ["Booking ID", String(booking.id)],
+    ["Ride status", "Completed"],
+    ["Pickup", String(booking.pickup_label || "")],
+    ["Pickup time", formatEasternDateTime(booking.pickup_at)],
+    ["Destination", String(booking.destination_label || "")],
+    ["Fare", formatReceiptMoney(fareCents, currency)],
+  ];
+  if (extraCents > 0) {
+    const status = extraPaid ? "paid" : booking.extra_time_failed === true ? "payment failed; not paid" : "not paid";
+    rows.push(["Extra time charge", `${formatReceiptMoney(extraCents, currency)} (${status})`]);
+  }
+  if (waitCents > 0) rows.push(["Wait fee recorded", formatReceiptMoney(waitCents, currency)]);
+  if (pickupCents > 0) rows.push(["Pickup distance fee recorded", formatReceiptMoney(pickupCents, currency)]);
+  rows.push(["Total charged", formatReceiptMoney(fareCents + (extraPaid ? extraCents : 0), currency)]);
+  rows.push(["Payment", payment]);
+  const note = "Total charged is the ride fare plus any paid extra-time charge. Tips are handled separately. Recorded wait or pickup distance fees are shown for reference and are not added here.";
+  const text = [
+    "Steadlane ride receipt",
+    "",
+    ...rows.map(([label, value]) => `${label}: ${value}`),
+    "",
+    note,
+    "This receipt is for your records. Questions? Email support@steadlane.now.",
+  ].join("\n");
+  const htmlRows = rows.map(([label, value]) => `<tr><th align="left" style="padding:6px 12px 6px 0;color:#4a5c52;font-weight:600;">${escapeHtml(label)}</th><td style="padding:6px 0;overflow-wrap:anywhere;">${escapeHtml(value)}</td></tr>`).join("");
+  const html = `<!doctype html><html lang="en"><body style="margin:0;padding:24px;background:#f4f6f4;color:#17201c;font-family:Arial,sans-serif;line-height:1.5;"><div style="max-width:560px;margin:0 auto;background:#fff;border:1px solid #d8e2db;border-radius:12px;padding:24px;"><p style="margin:0 0 4px;color:#1e4a3a;font-weight:700;letter-spacing:.04em;text-transform:uppercase;">Steadlane</p><h1 style="margin:0 0 16px;font-size:22px;">Ride receipt</h1><table role="presentation" style="width:100%;border-collapse:collapse;font-size:14px;">${htmlRows}</table><p style="margin:16px 0 0;font-size:13px;color:#4a5c52;">${escapeHtml(note)}</p><p style="margin:8px 0 0;font-size:13px;color:#4a5c52;">This receipt is for your records. Questions? Email <a href="mailto:support@steadlane.now">support@steadlane.now</a>.</p></div></body></html>`;
+  return { subject: "Your Steadlane ride receipt", text, html };
+}
+
+async function sendBookingReceipt(env, user, bookingId) {
+  const { booking } = await loadAccessibleBooking(env, user, bookingId, { ownerOnly: true });
+  if (booking.status !== "completed") {
+    fail(409, "receipt_not_ready", "A receipt is available after the ride is completed.");
+  }
+  const settings = receiptEmailSettings(env);
+  const recipient = typeof user.email === "string" ? user.email.trim() : "";
+  if (!settings || recipient.length > 320 || !SUPPORT_ALERT_RECIPIENT_PATTERN.test(recipient)) {
+    fail(503, "email_not_configured", "Email receipts are not set up yet. Use Print or save receipt instead.");
+  }
+  const message = buildReceiptEmail(booking);
+  let response;
+  try {
+    response = await fetch("https://api.resend.com/emails", {
+      method: "POST",
+      headers: { authorization: `Bearer ${settings.apiKey}`, "content-type": "application/json" },
+      body: JSON.stringify({ from: settings.from, to: [recipient], subject: message.subject, text: message.text, html: message.html }),
+      signal: AbortSignal.timeout(10_000),
+      cache: "no-store",
+    });
+  } catch {
+    fail(502, "receipt_delivery_failed", "The receipt email could not be sent. Use Print or save receipt instead.");
+  }
+  if (!response.ok) {
+    fail(502, "receipt_delivery_failed", "The receipt email could not be sent. Use Print or save receipt instead.");
+  }
+  return { receipt: { sent: true } };
+}
+
+async function exportAccountData(env, user) {
+  let profile = null;
+  try {
+    const query = new URLSearchParams({ select: "id,role,full_name,phone,created_at", id: `eq.${user.id}`, limit: "1" });
+    const rows = await supabaseRequest(env, `/rest/v1/profiles?${query}`, { accessToken: user.token });
+    if (Array.isArray(rows) && isPlainObject(rows[0])) profile = rows[0];
+  } catch (error) {
+    if (!(error instanceof HttpError)) throw error;
+  }
+  let bookings = [];
+  try {
+    const query = new URLSearchParams({ select: BOOKING_COLUMNS, order: "created_at.desc", limit: "1000" });
+    const rows = await supabaseRequest(env, `/rest/v1/bookings?${query}`, { accessToken: user.token });
+    if (Array.isArray(rows)) {
+      bookings = rows.filter(isPlainObject).map((row) => {
+        const { passenger_id: _passengerId, ...safeRow } = row;
+        return safeRow;
+      });
+    }
+  } catch (error) {
+    if (!(error instanceof HttpError)) throw error;
+  }
+  return {
+    exportedAt: new Date().toISOString(),
+    account: { profile, email: typeof user.email === "string" ? user.email : null },
+    bookings,
+  };
+}
+
+async function requireOwnerAccess(env, user) {
+  await getProfile(user, env);
+  if (!(await getPricingAdmin(user, env))) {
+    fail(403, "pricing_admin_required", "Owner access is required for this action.");
+  }
+}
+
+function operationText(value, fallback = "") {
+  return typeof value === "string" ? value.slice(0, 240) : fallback;
+}
+
+function operationTimestamp(value, fallback = null) {
+  if (typeof value !== "string" || !Number.isFinite(Date.parse(value))) return fallback;
+  return new Date(value).toISOString();
+}
+
+function operationCents(value) {
+  return Number.isSafeInteger(value) && value >= 0 ? value : 0;
+}
+
+async function ownerBookingsQuery(env, user, params, source) {
+  try {
+    const query = new URLSearchParams({
+      select: "id,status,pickup_label,destination_label,pickup_at,payment_status,payment_method,dispatch_status,fare_total_cents,currency,extra_time_cents,extra_time_failed,created_at",
+      limit: "50",
+      ...params,
+    });
+    const rows = await supabaseRequest(env, `/rest/v1/bookings?${query}`, { accessToken: user.token });
+    return Array.isArray(rows) ? rows.filter(isPlainObject) : [];
+  } catch (error) {
+    if (!(error instanceof HttpError)) throw error;
+    console.error(JSON.stringify({ event: "steadlane_operations_source_failed", source }));
+    return null;
+  }
+}
+
+async function getOwnerOperations(env, user) {
+  await requireOwnerAccess(env, user);
+  const [activeRows, pendingRows, reviewRows, failedRows] = await Promise.all([
+    ownerBookingsQuery(env, user, { status: "in.(assigned,driver_en_route,arrived,in_progress)", order: "pickup_at.asc" }, "active_rides"),
+    ownerBookingsQuery(env, user, { status: "eq.pending", order: "pickup_at.asc" }, "pending_requests"),
+    ownerBookingsQuery(env, user, { payment_status: "eq.reconciliation_required", order: "created_at.desc" }, "payment_review"),
+    ownerBookingsQuery(env, user, { extra_time_failed: "eq.true", order: "created_at.desc" }, "failed_extra_time"),
+  ]);
+  let tipItems = null;
+  try {
+    const result = await listAdminRideTipReconciliations(env, user);
+    tipItems = result.items;
+  } catch (error) {
+    if (!(error instanceof HttpError)) throw error;
+    console.error(JSON.stringify({ event: "steadlane_operations_source_failed", source: "tip_reconciliations" }));
+    tipItems = null;
+  }
+  if (activeRows === null && pendingRows === null && reviewRows === null && failedRows === null && tipItems === null) {
+    fail(502, "operations_unavailable", "Ride operations data is unavailable right now.");
+  }
+  const activeRides = (activeRows || []).filter((row) => validUuid(row.id)).map((row) => ({
+    id: row.id,
+    status: BOOKING_STATUSES.has(row.status) ? row.status : "pending",
+    pickupLabel: operationText(row.pickup_label),
+    destinationLabel: operationText(row.destination_label),
+    pickupAt: operationTimestamp(row.pickup_at),
+    paymentStatus: operationText(row.payment_status),
+    paymentMethod: operationText(row.payment_method),
+  }));
+  const pendingRequests = (pendingRows || []).filter((row) => validUuid(row.id)).map((row) => ({
+    id: row.id,
+    pickupLabel: operationText(row.pickup_label),
+    destinationLabel: operationText(row.destination_label),
+    pickupAt: operationTimestamp(row.pickup_at),
+    paymentStatus: operationText(row.payment_status),
+    dispatchStatus: operationText(row.dispatch_status),
+  }));
+  const paymentReview = (reviewRows || []).filter((row) => validUuid(row.id)).map((row) => ({
+    id: row.id,
+    bookingId: row.id,
+    kind: "card_payment",
+    label: `${operationText(row.pickup_label)} to ${operationText(row.destination_label)}`.slice(0, 240),
+    amountCents: operationCents(row.fare_total_cents),
+    currency: operationText(row.currency, "USD").toUpperCase().slice(0, 3),
+    createdAt: operationTimestamp(row.created_at),
+  }));
+  const failedExtraTime = (failedRows || []).filter((row) => validUuid(row.id)).map((row) => ({
+    id: row.id,
+    bookingId: row.id,
+    label: `${operationText(row.pickup_label)} to ${operationText(row.destination_label)}`.slice(0, 240),
+    amountCents: operationCents(row.extra_time_cents),
+    currency: operationText(row.currency, "USD").toUpperCase().slice(0, 3),
+    createdAt: operationTimestamp(row.created_at),
+  }));
+  const tipReconciliations = (tipItems || []).map((item) => ({
+    id: item.paymentAttemptId,
+    bookingId: item.bookingId,
+    amountCents: item.amountCents,
+    currency: "USD",
+    status: item.status,
+    createdAt: item.updatedAt,
+  }));
+  return {
+    operations: {
+      generatedAt: new Date().toISOString(),
+      counts: {
+        activeRides: activeRides.length,
+        pendingRequests: pendingRequests.length,
+        paymentReview: paymentReview.length,
+        failedExtraTime: failedExtraTime.length,
+        tipReconciliations: tipReconciliations.length,
+      },
+      activeRides,
+      pendingRequests,
+      paymentReview,
+      failedExtraTime,
+      tipReconciliations,
+    },
+  };
+}
+
+async function retryOwnerOperation(request, env, user) {
+  await requireOwnerAccess(env, user);
+  const body = await readJson(request);
+  if (!isPlainObject(body) || Object.keys(body).length !== 1 || !["card_releases", "tip_transfers", "refunds"].includes(body.job)) {
+    fail(400, "invalid_operation_job", "Choose card_releases, tip_transfers, or refunds.");
+  }
+  const job = body.job;
+  try {
+    if (job === "card_releases") {
+      const skipped = !liveRides(env) || !stripePaymentsAreEnabled({ ...env, STRIPE_PAYMENTS_ENABLED: "true" });
+      if (!skipped) await processPendingCardReleases(env);
+      return { result: { job, skipped, processed: null } };
+    }
+    if (job === "tip_transfers") {
+      const summary = await drainPendingRideTipTransfers(env);
+      return {
+        result: {
+          job,
+          skipped: summary?.skipped === true,
+          processed: Number.isSafeInteger(summary?.processed) && summary.processed >= 0 ? summary.processed : 0,
+        },
+      };
+    }
+    const skipped = env.STRIPE_REFUNDS_ENABLED !== "true" || !stripePaymentsAreEnabled({ ...env, STRIPE_PAYMENTS_ENABLED: "true" });
+    if (!skipped) await drainRideRefunds(env);
+    return { result: { job, skipped, processed: null } };
+  } catch {
+    await logOperationalAlert(env, "operations_retry_failed", `The ${job} job did not finish.`);
+    fail(502, "operations_retry_failed", "The job could not run. Try again later.");
+  }
+}
+
+function normalizeClientEvent(raw) {
+  if (!isPlainObject(raw) || Object.keys(raw).some((key) => !CLIENT_EVENT_FIELDS.has(key))) {
+    fail(400, "invalid_client_event", "Send a client event with allowed fields only.");
+  }
+  if (!CLIENT_EVENT_TYPES.has(raw.type)) {
+    fail(400, "invalid_client_event", "Client event type must be error or funnel.");
+  }
+  if (typeof raw.name !== "string" || !raw.name.trim()) {
+    fail(400, "invalid_client_event", "Client event name is required.");
+  }
+  const event = { type: raw.type, name: raw.name.trim().slice(0, MAX_CLIENT_EVENT_FIELD_LENGTH) };
+  for (const field of ["message", "source", "path", "at"]) {
+    if (raw[field] === undefined) continue;
+    if (typeof raw[field] !== "string") {
+      fail(400, "invalid_client_event", "Client event fields must be strings.");
+    }
+    event[field] = raw[field].slice(0, MAX_CLIENT_EVENT_FIELD_LENGTH);
+  }
+  return event;
+}
+
+async function handleClientEvents(request, env) {
+  const limiter = env?.EVENT_RATE_LIMITER;
+  if (limiter && typeof limiter.limit === "function") {
+    const ipAddress = request.headers.get("cf-connecting-ip")?.trim() || "unknown";
+    try {
+      const result = await limiter.limit({ key: `ip:${ipAddress}` });
+      if (result && result.success === false) {
+        fail(429, "rate_limit_exceeded", "Too many requests. Wait a minute and try again.");
+      }
+    } catch (error) {
+      if (error instanceof HttpError) throw error;
+      // Telemetry must not fail closed when the limiter is unavailable.
+    }
+  }
+  const body = await readJson(request);
+  let rawEvents;
+  if (Array.isArray(body.events)) {
+    if (Object.keys(body).some((key) => key !== "events") || body.events.length < 1 || body.events.length > MAX_CLIENT_EVENTS) {
+      fail(400, "invalid_client_event", "Send between 1 and 10 client events.");
+    }
+    rawEvents = body.events;
+  } else {
+    rawEvents = [body];
+  }
+  const events = rawEvents.map(normalizeClientEvent);
+  console.log(JSON.stringify({ event: "steadlane_client_event", events }));
+  const errorEvent = events.find((event) => event.type === "error");
+  if (errorEvent && await allowClientErrorAlert(env)) {
+    const where = [errorEvent.source, errorEvent.path].filter(Boolean).join(" ").slice(0, 120);
+    await logOperationalAlert(env, "client_error", `${where ? `${where}: ` : ""}${errorEvent.name}`);
+  }
+  return { accepted: events.length };
+}
+
+function normalizeQuickMessage(value, { expectedBookingId = null } = {}) {
+  if (!isPlainObject(value) || Object.keys(value).some((key) => !["id", "bookingId", "templateKey", "senderRole", "createdAt"].includes(key))) {
+    return null;
+  }
+  if (!validUuid(value.id) || !QUICK_MESSAGE_TEMPLATE_KEYS.has(value.templateKey) ||
+      !QUICK_MESSAGE_SENDER_ROLES.has(value.senderRole) ||
+      typeof value.createdAt !== "string" || !Number.isFinite(Date.parse(value.createdAt))) {
+    return null;
+  }
+  if (value.bookingId !== undefined && !validUuid(value.bookingId)) return null;
+  if (expectedBookingId !== null && value.bookingId !== expectedBookingId) return null;
+  return {
+    id: value.id,
+    templateKey: value.templateKey,
+    senderRole: value.senderRole,
+    createdAt: new Date(value.createdAt).toISOString(),
+  };
+}
+
+async function listBookingQuickMessages(env, user, bookingId) {
+  const result = await supabaseRequest(env, "/rest/v1/rpc/get_booking_quick_messages", {
+    method: "POST",
+    accessToken: user.token,
+    body: { p_booking_id: bookingId },
+  });
+  if (!Array.isArray(result) || result.length > QUICK_MESSAGE_MAX) {
+    fail(502, "quick_messages_invalid_response", "The ride messages could not be loaded.");
+  }
+  const messages = result.map((item) => normalizeQuickMessage(item));
+  if (messages.some((message) => message === null)) {
+    fail(502, "quick_messages_invalid_response", "The ride messages could not be loaded.");
+  }
+  messages.sort((left, right) => Date.parse(left.createdAt) - Date.parse(right.createdAt) || left.id.localeCompare(right.id));
+  return { messages };
+}
+
+async function sendBookingQuickMessage(request, env, user, bookingId) {
+  const body = await readJson(request);
+  if (!isPlainObject(body) || Object.keys(body).length !== 2 ||
+      typeof body.templateKey !== "string" || !QUICK_MESSAGE_TEMPLATE_KEYS.has(body.templateKey) ||
+      !validUuid(body.clientMessageId)) {
+    fail(400, "invalid_quick_message", "Choose a quick message and try again.");
+  }
+  const result = await supabaseRequest(env, "/rest/v1/rpc/send_booking_quick_message", {
+    method: "POST",
+    accessToken: user.token,
+    body: {
+      p_booking_id: bookingId,
+      p_template_key: body.templateKey,
+      p_client_message_id: body.clientMessageId,
+    },
+  });
+  const message = normalizeQuickMessage(result, { expectedBookingId: bookingId });
+  if (!message) {
+    fail(502, "quick_messages_invalid_response", "The quick message could not be confirmed.");
+  }
+  return { message };
+}
+
 async function handleApiRequest(request, env) {
   const url = new URL(request.url);
   const path = url.pathname;
@@ -5512,6 +6465,7 @@ async function handleApiRequest(request, env) {
       stripeTestMode: stripePaymentsAreEnabled(env) && !liveRides(env),
       stripePublishableKey: stripePaymentsAreEnabled(env) ? env.STRIPE_PUBLISHABLE_KEY.trim() : null,
       rideLifecycleEnabled: featureEnabled(env, "RIDE_LIFECYCLE_ENABLED"),
+      rideMessagesEnabled: featureEnabled(env, "RIDE_MESSAGES_ENABLED"),
       driverTrackingEnabled: featureEnabled(env, "DRIVER_TRACKING_ENABLED"),
       driverEarningsEnabled: featureEnabled(env, "DRIVER_EARNINGS_ENABLED"),
       supportTicketsEnabled: supportTicketsAreEnabled(env),
@@ -5523,6 +6477,14 @@ async function handleApiRequest(request, env) {
       supportAssistantEnabled: supportTicketsAreEnabled(env),
       webPushPublicKey: webPushConfigured(env) ? env.VAPID_PUBLIC_KEY.trim() : null,
     });
+  }
+
+  const tripShareMatch = /^\/api\/trip-share\/([^/]+)$/.exec(path);
+  if (tripShareMatch) {
+    if (request.method !== "GET") {
+      return jsonResponse({ error: { code: "method_not_allowed", message: "Method not allowed." } }, 405, { allow: "GET" });
+    }
+    return serveTripShare(env, tripShareMatch[1]);
   }
 
   if (path === "/api/push/subscribe" && request.method === "POST") {
@@ -5629,6 +6591,17 @@ async function handleApiRequest(request, env) {
     const user = await requireUser(request, env);
     const profile = await getProfile(user, env);
     return jsonResponse({ profile: formatProfile(user, profile, await getPricingAdmin(user, env)) });
+  }
+
+  if (path === "/api/account/export" && request.method === "GET") {
+    const user = await requireUser(request, env);
+    return jsonResponse(await exportAccountData(env, user), 200, {
+      "content-disposition": 'attachment; filename="steadlane-data-export.json"',
+    });
+  }
+
+  if (path === "/api/client-events" && request.method === "POST") {
+    return jsonResponse(await handleClientEvents(request, env), 202);
   }
 
   if (path === "/api/me" && request.method === "PATCH") {
@@ -5756,6 +6729,16 @@ async function handleApiRequest(request, env) {
     return jsonResponse(await updatePricingRates(request, env, user));
   }
 
+  if (path === "/api/admin/operations" && request.method === "GET") {
+    const user = await requireUser(request, env);
+    return jsonResponse(await getOwnerOperations(env, user));
+  }
+
+  if (path === "/api/admin/operations/retry" && request.method === "POST") {
+    const user = await requireUser(request, env);
+    return jsonResponse(await retryOwnerOperation(request, env, user));
+  }
+
   if (path === "/api/address/reverse" && request.method === "GET") {
     ensureSameOrigin(request);
     await enforceRateLimit(request, env, "ADDRESS_RATE_LIMITER");
@@ -5767,6 +6750,9 @@ async function handleApiRequest(request, env) {
     await enforceRateLimit(request, env, "ADDRESS_RATE_LIMITER");
     const id = validatePlaceId(url.searchParams.get("id"), "address");
     if (!id.startsWith("gp_")) fail(400, "invalid_place", "Choose a Google Maps suggestion.");
+    if (!(await consumeAddressBudget(env))) {
+      fail(503, "address_search_limit", "Address search is busy right now. Try again later.");
+    }
     const place = await getPlaceDetails(id, null, env);
     if (!isInsideServiceArea(place)) fail(422, "outside_service_area", "Choose a location in Ohio, Kentucky or Indiana.");
     return jsonResponse({ latitude: place.latitude, longitude: place.longitude, label: place.label });
@@ -5774,7 +6760,7 @@ async function handleApiRequest(request, env) {
 
   if (path === "/api/address" && request.method === "GET") {
     await enforceRateLimit(request, env, "ADDRESS_RATE_LIMITER");
-    return jsonResponse(await searchAddresses(request, env));
+    return jsonResponse(await cachedAddressSearch(request, env));
   }
 
   if (path === "/api/route-quote" && request.method === "POST") {
@@ -5817,6 +6803,43 @@ async function handleApiRequest(request, env) {
     if (!validUuid(bookingId)) fail(400, "invalid_booking_id", "The ride request ID is invalid.");
     const result = await createRebookQuote(request, env, user, bookingId);
     return jsonResponse(result, result.quote.id ? 201 : 200);
+  }
+
+  const bookingSafetyMatch = /^\/api\/bookings\/([^/]+)\/safety$/.exec(path);
+  if (bookingSafetyMatch && request.method === "GET") {
+    const user = await requireUser(request, env);
+    let bookingId;
+    try { bookingId = decodeURIComponent(bookingSafetyMatch[1]); } catch {
+      fail(400, "invalid_booking_id", "The ride request ID is invalid.");
+    }
+    return jsonResponse(await getUserBookingSafety(env, user, bookingId, url.origin));
+  }
+
+  const bookingReceiptMatch = /^\/api\/bookings\/([^/]+)\/receipt$/.exec(path);
+  if (bookingReceiptMatch && request.method === "POST") {
+    const user = await requireUser(request, env);
+    let bookingId;
+    try { bookingId = decodeURIComponent(bookingReceiptMatch[1]); } catch {
+      fail(400, "invalid_booking_id", "The ride request ID is invalid.");
+    }
+    return jsonResponse(await sendBookingReceipt(env, user, bookingId));
+  }
+
+  const bookingMessagesMatch = /^\/api\/bookings\/([^/]+)\/messages$/.exec(path);
+  if (bookingMessagesMatch && ["GET", "POST"].includes(request.method)) {
+    if (!rideMessagesEnabled(env)) {
+      fail(503, "ride_messages_not_enabled", "Ride messages are not available yet.");
+    }
+    const user = await requireUser(request, env);
+    let bookingId;
+    try { bookingId = decodeURIComponent(bookingMessagesMatch[1]); } catch {
+      fail(400, "invalid_booking_id", "The ride request ID is invalid.");
+    }
+    if (!validUuid(bookingId)) fail(400, "invalid_booking_id", "The ride request ID is invalid.");
+    if (request.method === "GET") {
+      return jsonResponse(await listBookingQuickMessages(env, user, bookingId));
+    }
+    return jsonResponse(await sendBookingQuickMessage(request, env, user, bookingId), 201);
   }
 
   if (path === "/api/bookings" && request.method === "POST") {
@@ -6136,9 +7159,35 @@ async function handleApiRequest(request, env) {
   return jsonResponse({ error: { code: "method_not_allowed", message: "Method not allowed." } }, 405, { allow: "GET, POST, PATCH" });
 }
 
+async function runScheduledJobs(env) {
+  const jobs = [
+    ["tip_transfers", () => drainPendingRideTipTransfers(env)],
+    ["refunds", () => drainRideRefunds(env)],
+    ...(liveRides(env) ? [["card_releases", () => processPendingCardReleases(env)]] : []),
+  ];
+  const failures = [];
+  for (const [name, run] of jobs) {
+    try {
+      await run();
+      console.log(JSON.stringify({ event: "steadlane_scheduled_job", job: name, ok: true }));
+    } catch (error) {
+      failures.push(name);
+      console.log(JSON.stringify({
+        event: "steadlane_scheduled_job",
+        job: name,
+        ok: false,
+        error: String(error?.message || error).replace(/\s+/g, " ").slice(0, 200),
+      }));
+    }
+  }
+  if (failures.length) {
+    await logOperationalAlert(env, "scheduled_jobs_failed", `Scheduled jobs failed: ${failures.join(", ")}`);
+  }
+}
+
 export default {
   async scheduled(_event, env, ctx) {
-    const job = Promise.all([drainPendingRideTipTransfers(env), drainRideRefunds(env), liveRides(env) && processPendingCardReleases(env)]);
+    const job = runScheduledJobs(env);
     if (ctx?.waitUntil) ctx.waitUntil(job);
     else await job;
   },
@@ -6168,6 +7217,13 @@ export default {
         if (error instanceof HttpError) {
           response = jsonResponse({ error: { code: error.code, message: error.message } }, error.status);
         } else {
+          console.error(JSON.stringify({
+            event: "steadlane_request_error",
+            method: request.method,
+            path: url.pathname,
+            name: String(error?.name || "Error").slice(0, 60),
+            message: String(error?.message || "").replace(/\s+/g, " ").slice(0, 300),
+          }));
           response = jsonResponse({ error: { code: "internal_error", message: "The request could not be completed." } }, 500);
         }
       }

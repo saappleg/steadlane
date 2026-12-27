@@ -12,6 +12,8 @@ import now.steadlane.app.MainActivity
 import now.steadlane.app.NotificationLinks
 import now.steadlane.app.R
 import now.steadlane.app.SteadlaneApplication
+import now.steadlane.app.ui.i18n.AppLanguageStore
+import now.steadlane.app.ui.i18n.translate
 
 /** Passenger-initiated pickup monitoring. Never requests the passenger's location. */
 class PassengerRideService : Service() {
@@ -21,6 +23,9 @@ class PassengerRideService : Service() {
     private val manager by lazy { getSystemService(NotificationManager::class.java) }
     override fun onBind(intent: Intent?) = null
 
+    private fun t(english: String, spanish: String): String =
+        translate(AppLanguageStore.load(this), english, spanish)
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val ride = intent?.getStringExtra("ride")
         if (ride == null) {
@@ -29,7 +34,14 @@ class PassengerRideService : Service() {
         }
         ensureChannels(this)
         completionAlertShown = false
-        startForeground(WATCH, notification("Checking your ride", "Open Steadlane for the live map", rideId = ride))
+        startForeground(
+            WATCH,
+            notification(
+                t("Checking your ride", "Revisando tu viaje"),
+                t("Open Steadlane for the live map", "Abre Steadlane para ver el mapa en vivo"),
+                rideId = ride,
+            ),
+        )
         watching?.cancel()
         manager.cancel(ALERT)
         active.value = ride
@@ -44,28 +56,29 @@ class PassengerRideService : Service() {
                     ensureActive()
                     if (info.bookingId != ride || info.status !in setOf("assigned", "driver_en_route", "arrived", "in_progress", "completed")) break
                     val title = when (info.status) {
-                        "driver_en_route" -> "Your driver is on the way"
-                        "arrived" -> "Your driver has arrived"
-                        "in_progress" -> "Ride in progress"
-                        "completed" -> "Ride completed"
-                        else -> "Driver assigned"
+                        "driver_en_route" -> t("Your driver is on the way", "Tu conductor va en camino")
+                        "arrived" -> t("Your driver has arrived", "Tu conductor llegó")
+                        "in_progress" -> t("Ride in progress", "Viaje en curso")
+                        "completed" -> t("Ride completed", "Viaje completado")
+                        else -> t("Driver assigned", "Conductor asignado")
                     }
                     val etaMinutes = info.etaSeconds?.takeIf { info.location != null && it > 0 }?.let { (it + 59) / 60 }
                     val detail = when (info.status) {
-                        "arrived" -> "Meet your driver at the pickup point."
-                        "in_progress" -> etaMinutes?.let { "About $it min to drop-off" } ?: "Open Steadlane for the live trip map."
-                        "completed" -> "Thanks for riding with Steadlane."
+                        "arrived" -> t("Meet your driver at the pickup point.", "Reúnete con tu conductor en el punto de recogida.")
+                        "in_progress" -> etaMinutes?.let { t("About $it min to drop-off", "Aprox. $it min hasta el destino") }
+                            ?: t("Open Steadlane for the live trip map.", "Abre Steadlane para ver el mapa del viaje en vivo.")
+                        "completed" -> t("Thanks for riding with Steadlane.", "Gracias por viajar con Steadlane.")
                         "driver_en_route" -> etaMinutes?.let {
-                            "About $it min to pickup"
-                        } ?: "Open Steadlane for the latest ride status."
-                        else -> "Waiting for your driver to leave."
+                            t("About $it min to pickup", "Aprox. $it min hasta la recogida")
+                        } ?: t("Open Steadlane for the latest ride status.", "Abre Steadlane para ver el estado más reciente del viaje.")
+                        else -> t("Waiting for your driver to leave.", "Esperando a que tu conductor salga.")
                     }
                     val criticalText = when (info.status) {
-                        "arrived" -> "Arrived"
-                        "in_progress" -> etaMinutes?.let { "$it min" } ?: "In ride"
-                        "completed" -> "Done"
-                        "driver_en_route" -> etaMinutes?.let { "$it min" } ?: "En route"
-                        else -> "Assigned"
+                        "arrived" -> t("Arrived", "Llegó")
+                        "in_progress" -> etaMinutes?.let { "$it min" } ?: t("In ride", "En viaje")
+                        "completed" -> t("Done", "Listo")
+                        "driver_en_route" -> etaMinutes?.let { "$it min" } ?: t("En route", "En camino")
+                        else -> t("Assigned", "Asignado")
                     }
                     val progress = when (info.status) {
                         "completed" -> 100
@@ -89,7 +102,14 @@ class PassengerRideService : Service() {
                     throw cancelled
                 } catch (_: Exception) {
                     if (++failures >= 4 || !manager.areNotificationsEnabled()) break
-                    manager.notify(WATCH, notification("Reconnecting", "Open Steadlane to refresh your ride.", rideId = ride))
+                    manager.notify(
+                        WATCH,
+                        notification(
+                            t("Reconnecting", "Reconectando"),
+                            t("Open Steadlane to refresh your ride.", "Abre Steadlane para actualizar tu viaje."),
+                            rideId = ride,
+                        ),
+                    )
                 }
                 delay(if (previous in setOf("driver_en_route", "in_progress")) 5_000 else 10_000)
             }
@@ -138,7 +158,7 @@ class PassengerRideService : Service() {
                                 ),
                         )
                     }
-                    addAction(0, "Stop alerts", stop)
+                    addAction(0, t("Stop alerts", "Detener alertas"), stop)
                 } else {
                     setTimeoutAfter(120_000L)
                 }
@@ -161,8 +181,21 @@ class PassengerRideService : Service() {
         val active = MutableStateFlow<String?>(null)
         fun ensureChannels(context: Context) {
             val nm = context.getSystemService(NotificationManager::class.java) ?: return
-            nm.createNotificationChannel(NotificationChannel("pickup_watch", "Live ride updates", NotificationManager.IMPORTANCE_LOW))
-            nm.createNotificationChannel(NotificationChannel("pickup_alerts", "Driver on the way, arrival & trip alerts", NotificationManager.IMPORTANCE_HIGH))
+            val language = AppLanguageStore.load(context)
+            nm.createNotificationChannel(
+                NotificationChannel(
+                    "pickup_watch",
+                    translate(language, "Live ride updates", "Novedades del viaje en vivo"),
+                    NotificationManager.IMPORTANCE_LOW,
+                ),
+            )
+            nm.createNotificationChannel(
+                NotificationChannel(
+                    "pickup_alerts",
+                    translate(language, "Driver on the way, arrival & trip alerts", "Alertas de conductor en camino, llegada y viaje"),
+                    NotificationManager.IMPORTANCE_HIGH,
+                ),
+            )
         }
         fun start(context: Context, ride: String) {
             check(context.getSystemService(NotificationManager::class.java).areNotificationsEnabled())

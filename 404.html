@@ -7,7 +7,7 @@
     <meta name="robots" content="noindex, nofollow">
     <title>Page not found | Steadlane</title>
     <link rel="icon" type="image/svg+xml" href="/assets/steadlane-icon.svg">
-    <link rel="stylesheet" href="/src/styles.css?v=22">
+    <link rel="stylesheet" href="/src/styles.css?v=25">
   </head>
   <body>
     <a class="skip-link" href="#main-content">Skip to main content</a>
@@ -15,6 +15,13 @@
       <div class="site-header__inner">
         <a class="brand" href="/" aria-label="Steadlane home">steadlane</a>
         <p class="header-note">Passenger and driver beta</p>
+        <div class="language-picker">
+          <label class="sr-only" for="language-select">Language</label>
+          <select id="language-select" class="language-select" aria-label="Language" autocomplete="off">
+            <option value="en" data-no-i18n>English</option>
+            <option value="es" data-no-i18n>Español</option>
+          </select>
+        </div>
       </div>
     </header>
     <main id="main-content" class="page-shell">
@@ -25,5 +32,6 @@
         <a class="button button--primary" href="/">Go to the ride planner</a>
       </section>
     </main>
+    <script type="module" src="/src/i18n-page.js"></script>
   </body>
 </html>
