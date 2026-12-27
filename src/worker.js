@@ -6439,6 +6439,97 @@ async function sendBookingQuickMessage(request, env, user, bookingId) {
   return { message };
 }
 
+const ANDROID_RELEASE_TAG_PATTERN = /^v\d+\.\d+\.\d+(?:-beta\.\d+)?$/;
+const ANDROID_RELEASE_ASSET = "steadlane-android-release.apk";
+const ANDROID_RELEASES_URL = "https://github.com/saappleg/steadlane/releases";
+
+function androidReleaseInfo(tagName) {
+  return {
+    tagName,
+    versionName: tagName.replace(/^v/, ""),
+    downloadUrl: `https://github.com/saappleg/steadlane/releases/download/${tagName}/${ANDROID_RELEASE_ASSET}`,
+    releaseUrl: `https://github.com/saappleg/steadlane/releases/tag/${tagName}`,
+  };
+}
+
+async function androidReleaseAssetExists(downloadUrl) {
+  const response = await fetch(downloadUrl, {
+    method: "HEAD",
+    redirect: "manual",
+    headers: { "User-Agent": "steadlane-worker" },
+  });
+  return response.status === 200 || (response.status >= 300 && response.status < 400);
+}
+
+async function latestAndroidReleaseFromFeed() {
+  const response = await fetch("https://github.com/saappleg/steadlane/releases.atom", {
+    headers: { Accept: "application/atom+xml", "User-Agent": "steadlane-worker" },
+  });
+  if (!response.ok) return null;
+  const feed = await response.text();
+  const entries = [...feed.matchAll(/<entry>([\s\S]*?)<\/entry>/g)].slice(0, 8);
+  for (const [, entry] of entries) {
+    const link = entry.match(/<link[^>]+href="([^"]+)"/);
+    const tagName = link ? link[1].split("/releases/tag/")[1] : "";
+    if (!tagName || !ANDROID_RELEASE_TAG_PATTERN.test(tagName)) continue;
+    const info = androidReleaseInfo(tagName);
+    if (await androidReleaseAssetExists(info.downloadUrl)) return info;
+  }
+  return null;
+}
+
+async function latestAndroidReleaseFromApi() {
+  const response = await fetch("https://api.github.com/repos/saappleg/steadlane/releases?per_page=15", {
+    headers: {
+      Accept: "application/vnd.github+json",
+      "User-Agent": "steadlane-worker",
+    },
+  });
+  if (!response.ok) return null;
+  const releases = await response.json();
+  if (!Array.isArray(releases)) return null;
+  const match = releases
+    .filter((release) => release && !release.draft && Array.isArray(release.assets))
+    .map((release) => {
+      const asset = release.assets.find((item) => item.name === ANDROID_RELEASE_ASSET)
+        || release.assets.find((item) => typeof item.name === "string" && item.name.endsWith(".apk") && !item.name.includes("debug"));
+      return asset ? { release, asset } : null;
+    })
+    .filter(Boolean)[0];
+  if (!match) return null;
+  const tagName = String(match.release.tag_name || "");
+  if (!tagName) return null;
+  return {
+    tagName,
+    versionName: tagName.replace(/^v/, ""),
+    downloadUrl: String(match.asset.browser_download_url || ANDROID_RELEASES_URL),
+    releaseUrl: String(match.release.html_url || ANDROID_RELEASES_URL),
+  };
+}
+
+async function latestAndroidRelease() {
+  try {
+    const fromFeed = await latestAndroidReleaseFromFeed();
+    if (fromFeed) return fromFeed;
+  } catch (error) {
+    console.warn(JSON.stringify({
+      event: "steadlane_android_release_lookup_failed",
+      source: "feed",
+      message: String(error?.message || error).slice(0, 160),
+    }));
+  }
+  try {
+    return await latestAndroidReleaseFromApi();
+  } catch (error) {
+    console.warn(JSON.stringify({
+      event: "steadlane_android_release_lookup_failed",
+      source: "api",
+      message: String(error?.message || error).slice(0, 160),
+    }));
+    return null;
+  }
+}
+
 async function handleApiRequest(request, env) {
   const url = new URL(request.url);
   const path = url.pathname;
@@ -6500,57 +6591,27 @@ async function handleApiRequest(request, env) {
   }
 
   if ((path === "/api/app/android/latest" || path === "/download/android") && request.method === "GET") {
-    const fallbackReleasesUrl = "https://github.com/saappleg/steadlane/releases";
-    try {
-      const ghResponse = await fetch("https://api.github.com/repos/saappleg/steadlane/releases?per_page=15", {
+    const release = await latestAndroidRelease();
+    if (!release) {
+      if (path === "/download/android") return Response.redirect(ANDROID_RELEASES_URL, 302);
+      return jsonResponse({ error: { code: "release_unavailable", message: "Could not check latest Android release." } }, 502);
+    }
+    if (path === "/download/android") {
+      return new Response(null, {
+        status: 302,
         headers: {
-          Accept: "application/vnd.github+json",
-          "User-Agent": "steadlane-worker",
-        },
-      });
-      if (!ghResponse.ok) {
-        if (path === "/download/android") return Response.redirect(fallbackReleasesUrl, 302);
-        return jsonResponse({ error: { code: "release_unavailable", message: "Could not check latest Android release." } }, 502);
-      }
-      const releases = await ghResponse.json();
-      const match = Array.isArray(releases)
-        ? releases
-            .filter((r) => r && !r.draft && Array.isArray(r.assets))
-            .map((r) => {
-              const asset = r.assets.find((a) => a.name === "steadlane-android-release.apk")
-                || r.assets.find((a) => typeof a.name === "string" && a.name.endsWith(".apk") && !a.name.includes("debug"));
-              return asset ? { r, asset } : null;
-            })
-            .filter(Boolean)[0]
-        : null;
-      if (!match) {
-        if (path === "/download/android") return Response.redirect(fallbackReleasesUrl, 302);
-        return jsonResponse({ error: { code: "release_not_found", message: "No Android APK release found." } }, 404);
-      }
-      const tagName = String(match.r.tag_name || "");
-      const versionName = tagName.replace(/^v/, "");
-      const downloadUrl = String(match.asset.browser_download_url || fallbackReleasesUrl);
-      const releaseUrl = String(match.r.html_url || fallbackReleasesUrl);
-      if (path === "/download/android") {
-        return new Response(null, {
-          status: 302,
-          headers: {
-            Location: downloadUrl,
-            "Cache-Control": "public, max-age=60",
-          },
-        });
-      }
-      return new Response(JSON.stringify({ tagName, versionName, downloadUrl, releaseUrl }), {
-        status: 200,
-        headers: {
-          "Content-Type": "application/json; charset=utf-8",
+          Location: release.downloadUrl,
           "Cache-Control": "public, max-age=60",
         },
       });
-    } catch {
-      if (path === "/download/android") return Response.redirect(fallbackReleasesUrl, 302);
-      return jsonResponse({ error: { code: "release_unavailable", message: "Could not check latest Android release." } }, 502);
     }
+    return new Response(JSON.stringify(release), {
+      status: 200,
+      headers: {
+        "Content-Type": "application/json; charset=utf-8",
+        "Cache-Control": "public, max-age=60",
+      },
+    });
   }
 
   if (path === "/api/rates" && request.method === "GET") {
@@ -7208,7 +7269,7 @@ export default {
     }
 
     let response;
-    if (url.pathname !== "/api" && !url.pathname.startsWith("/api/")) {
+    if (url.pathname !== "/api" && !url.pathname.startsWith("/api/") && url.pathname !== "/download/android") {
       response = publicStaticResponse(request) || await fetchAssetWithBrandedNotFound(request, env);
     } else {
       try {

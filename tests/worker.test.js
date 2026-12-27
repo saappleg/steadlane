@@ -5648,6 +5648,47 @@ test("the passenger fare clock ships with the offline app and Cloudflare assets"
   assert.ok(sw.includes('"/src/travel-time.js?v=32"'));
 });
 
+test("Android release checks use the public release feed when the GitHub API is rate limited", async (t) => {
+  const requested = [];
+  installFetchMock(t, async (input, init = {}) => {
+    const url = new URL(input);
+    requested.push(`${init.method || "GET"} ${url.href}`);
+    if (url.href === "https://github.com/saappleg/steadlane/releases.atom") {
+      return new Response(`<?xml version="1.0"?><feed>
+        <entry><link rel="alternate" type="text/html" href="https://github.com/saappleg/steadlane/releases/tag/v0.1.0-beta.28"/></entry>
+        <entry><link rel="alternate" type="text/html" href="https://github.com/saappleg/steadlane/releases/tag/v0.1.0-beta.27"/></entry>
+      </feed>`, { status: 200, headers: { "content-type": "application/atom+xml" } });
+    }
+    if (
+      url.href === "https://github.com/saappleg/steadlane/releases/download/v0.1.0-beta.28/steadlane-android-release.apk" &&
+      init.method === "HEAD"
+    ) {
+      return new Response(null, { status: 302, headers: { location: "https://release-assets.githubusercontent.com/asset" } });
+    }
+    if (url.hostname === "api.github.com") {
+      return jsonResponse({ message: "API rate limit exceeded" }, 403);
+    }
+    throw new Error(`Unexpected fetch ${url.href}`);
+  });
+
+  const latest = await worker.fetch(apiRequest("/api/app/android/latest"), makeEnv());
+  assert.equal(latest.status, 200);
+  assert.deepEqual(await latest.json(), {
+    tagName: "v0.1.0-beta.28",
+    versionName: "0.1.0-beta.28",
+    downloadUrl: "https://github.com/saappleg/steadlane/releases/download/v0.1.0-beta.28/steadlane-android-release.apk",
+    releaseUrl: "https://github.com/saappleg/steadlane/releases/tag/v0.1.0-beta.28",
+  });
+
+  const download = await worker.fetch(apiRequest("/download/android"), makeEnv());
+  assert.equal(download.status, 302);
+  assert.equal(
+    download.headers.get("location"),
+    "https://github.com/saappleg/steadlane/releases/download/v0.1.0-beta.28/steadlane-android-release.apk",
+  );
+  assert.equal(requested.some((entry) => entry === "GET https://api.github.com/repos/saappleg/steadlane/releases?per_page=15"), false);
+});
+
 test("Google full address search uses Places Text Search and keeps the service-area filter", async t => {
   const env = googleEnv();
   const requests = [];

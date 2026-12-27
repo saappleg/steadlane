@@ -146,6 +146,23 @@ await check("app shell assets load", async () => {
   return `${paths.length} entries`;
 });
 
+await check("Android update check and download link work", async () => {
+  const latest = await request("/api/app/android/latest");
+  assert(latest.status === 200, `latest status ${latest.status}`);
+  const payload = await readJson(latest);
+  assert(/^v\d+\.\d+\.\d+/.test(payload.tagName || ""), "tagName missing");
+  assert(
+    /^https:\/\/github\.com\/saappleg\/steadlane\/releases\/download\//.test(payload.downloadUrl || ""),
+    "downloadUrl missing",
+  );
+  const download = await request("/download/android", { redirect: "manual" });
+  await download.body?.cancel?.();
+  assert([301, 302, 307, 308].includes(download.status), `download status ${download.status}`);
+  const location = download.headers.get("location") || "";
+  assert(location.includes(payload.tagName), "download redirect does not match the latest release");
+  return `${payload.tagName}`;
+});
+
 await check("GET /api/bookings/{id}/safety rejects anonymous callers", async () => {
   const response = await request("/api/bookings/00000000-0000-0000-0000-000000000000/safety");
   await response.body?.cancel?.();
