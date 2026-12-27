@@ -860,3 +860,31 @@ test("booking API requests a rebook quote for a saved ride and retries once when
   assert.equal(quote.fare.total, 25.5);
   await assert.rejects(api.createRebookQuote("", input), /valid ride/);
 });
+
+test("booking API looks up a place from coordinates", async (t) => {
+  installBrowserWindow(t);
+  installFetchMock(t, async (input, init = {}) => {
+    const url = new URL(input);
+    assert.equal(url.pathname, "/api/address/reverse");
+    assert.equal(url.searchParams.get("lat"), "39.1099");
+    assert.equal(url.searchParams.get("lon"), "-84.5371");
+    assert.equal(new Headers(init.headers).get("authorization"), null);
+    return jsonResponse({
+      place: {
+        placeId: "reverse-ohio-001",
+        label: "1301 Western Ave, Cincinnati, OH 45203, USA",
+        latitude: 39.1099,
+        longitude: -84.5371,
+      },
+    });
+  });
+  const api = createBookingApi(null);
+  const place = await api.lookupCoordinates(39.1099, -84.5371);
+  assert.deepEqual(place, {
+    placeId: "reverse-ohio-001",
+    label: "1301 Western Ave, Cincinnati, OH 45203, USA",
+    latitude: 39.1099,
+    longitude: -84.5371,
+  });
+  await assert.rejects(api.lookupCoordinates(Number.NaN, -84.5), /valid location/);
+});

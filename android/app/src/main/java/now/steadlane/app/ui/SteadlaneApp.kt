@@ -203,7 +203,9 @@ object SteadlaneApp {
     ) {
         val sessionStatus by graph.supabase.auth.sessionStatus.collectAsState()
         var showSignIn by rememberSaveable { mutableStateOf(false) }
-        var guestPlannerDraft by remember { mutableStateOf<PlannerDraft?>(null) }
+        var guestPlannerDraft by rememberSaveable(stateSaver = PlannerDraftSaver) {
+            mutableStateOf<PlannerDraft?>(null)
+        }
         LaunchedEffect(sessionStatus) {
             if (sessionStatus is SessionStatus.Authenticated) showSignIn = false
         }
@@ -405,16 +407,28 @@ private fun SignedInShell(
     } else {
         PortalMode.CUSTOMER
     }
+    val supportEnabled = graph.config.supportTicketsEnabled || graph.config.supportAssistantEnabled
     val tabs = if (mode == PortalMode.DRIVER) {
         listOf(AppTab.QUEUE, AppTab.AVAILABILITY, AppTab.EARNINGS, AppTab.ACCOUNT)
     } else {
-        listOf(AppTab.PLAN, AppTab.RIDES, AppTab.SUPPORT, AppTab.ACCOUNT)
+        // The Support tab is hidden while both support features are off, so
+        // riders do not land on a tab with only closed notices.
+        buildList {
+            add(AppTab.PLAN)
+            add(AppTab.RIDES)
+            if (supportEnabled) add(AppTab.SUPPORT)
+            add(AppTab.ACCOUNT)
+        }
     }
     var selectedTabName by rememberSaveable(profile.id, mode.name) { mutableStateOf(tabs.first().name) }
     var openBookingId by rememberSaveable(profile.id) { mutableStateOf<String?>(null) }
     var rebookDraft by remember(profile.id) { mutableStateOf<now.steadlane.app.data.Booking?>(null) }
     var pendingPlannerDraft by remember(profile.id) { mutableStateOf(initialPlannerDraft) }
+    var plannerDraft by rememberSaveable(profile.id, stateSaver = PlannerDraftSaver) {
+        mutableStateOf<PlannerDraft?>(null)
+    }
     var pendingNotification by remember(profile.id) { mutableStateOf<NotificationDestination?>(null) }
+    var focusDriverBookingId by rememberSaveable(profile.id) { mutableStateOf<String?>(null) }
     var showDriverSettings by rememberSaveable(profile.id, mode.name) { mutableStateOf(false) }
     val selected = tabs.firstOrNull { it.name == selectedTabName } ?: tabs.first()
 
@@ -433,6 +447,7 @@ private fun SignedInShell(
             } else {
                 selectedTabName = AppTab.QUEUE.name
                 openBookingId = null
+                focusDriverBookingId = destination.bookingId
                 pendingNotification = null
             }
         } else if (mode != PortalMode.CUSTOMER) {
@@ -664,13 +679,14 @@ private fun SignedInShell(
                                 AppTab.PLAN -> PassengerPlanScreen(
                                     graph = graph,
                                     onOpenRide = { bookingId -> openBookingId = bookingId },
-                                    initialDraft = pendingPlannerDraft,
+                                    initialDraft = pendingPlannerDraft ?: plannerDraft,
                                     onInitialDraftConsumed = {
                                         if (pendingPlannerDraft != null) {
                                             pendingPlannerDraft = null
                                             onPlannerDraftConsumed()
                                         }
                                     },
+                                    onDraftChanged = { plannerDraft = it },
                                     rebookBooking = rebookDraft,
                                     onRebookConsumed = { rebookDraft = null },
                                 )
@@ -692,6 +708,8 @@ private fun SignedInShell(
                                             showDriverSettings = true
                                             selectedTabName = AppTab.ACCOUNT.name
                                         },
+                                        focusBookingId = focusDriverBookingId,
+                                        onFocusConsumed = { focusDriverBookingId = null },
                                     )
                                 }
                                 AppTab.AVAILABILITY -> DriverAvailabilityScreen(graph)

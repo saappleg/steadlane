@@ -3526,6 +3526,36 @@ async function searchAddresses(request, env) {
   return { suggestions: mergeAddressSuggestions(prioritizedPlaceMatches, addressMatches) };
 }
 
+async function reverseAddressLookup(request, env) {
+  const requestUrl = new URL(request.url);
+  const latitude = Number(requestUrl.searchParams.get("lat"));
+  const longitude = Number(requestUrl.searchParams.get("lon"));
+  if (!validCoordinate(latitude, longitude)) {
+    fail(400, "invalid_location", "A valid location is required.");
+  }
+  const apiKey = requireGeoapifyKey(env);
+  const reverseUrl = new URL("https://api.geoapify.com/v1/geocode/reverse");
+  reverseUrl.searchParams.set("lat", latitude.toFixed(6));
+  reverseUrl.searchParams.set("lon", longitude.toFixed(6));
+  reverseUrl.searchParams.set("limit", "1");
+  reverseUrl.searchParams.set("lang", "en");
+  reverseUrl.searchParams.set("format", "geojson");
+  reverseUrl.searchParams.set("apiKey", apiKey);
+  const result = await fetchGeoapifyJson(reverseUrl);
+  const [place] = addressSuggestions(result?.features);
+  if (!place) {
+    fail(422, "outside_service_area", "Your current location is outside the Ohio, Kentucky, or Indiana service area.");
+  }
+  return {
+    place: {
+      placeId: place.placeId,
+      label: place.label,
+      latitude: place.lat,
+      longitude: place.lon,
+    },
+  };
+}
+
 function isCvgAirportSuggestion({ label }) {
   const normalizedLabel = label.toLowerCase();
   const officialName = CVG_AIRPORT_OFFICIAL_NAME.toLowerCase();
@@ -5724,6 +5754,12 @@ async function handleApiRequest(request, env) {
   if (path === "/api/admin/rates" && request.method === "PATCH") {
     const user = await requireUser(request, env);
     return jsonResponse(await updatePricingRates(request, env, user));
+  }
+
+  if (path === "/api/address/reverse" && request.method === "GET") {
+    ensureSameOrigin(request);
+    await enforceRateLimit(request, env, "ADDRESS_RATE_LIMITER");
+    return jsonResponse(await reverseAddressLookup(request, env));
   }
 
   if (path === "/api/address/details" && request.method === "GET") {

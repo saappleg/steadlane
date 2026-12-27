@@ -820,6 +820,30 @@ export function createBookingApi(authClient, { weeklyBookingsEnabled = false, li
       return { suggestions: Array.isArray(payload?.suggestions) ? payload.suggestions : [] };
     },
 
+    async lookupCoordinates(latitude, longitude) {
+      if (!Number.isFinite(latitude) || !Number.isFinite(longitude) || Math.abs(latitude) > 90 || Math.abs(longitude) > 180) {
+        throw new TypeError("A valid location is required.");
+      }
+      const params = new URLSearchParams({ lat: String(latitude), lon: String(longitude) });
+      const payload = await request(`/api/address/reverse?${params}`, { auth: "optional" });
+      const place = payload?.place;
+      if (
+        !place ||
+        typeof place.placeId !== "string" || !place.placeId.trim() ||
+        typeof place.label !== "string" || !place.label.trim() ||
+        !Number.isFinite(place.latitude) || !Number.isFinite(place.longitude) ||
+        Math.abs(place.latitude) > 90 || Math.abs(place.longitude) > 180
+      ) {
+        throw new Error("The location lookup returned an invalid place.");
+      }
+      return {
+        placeId: place.placeId.trim(),
+        label: place.label.trim(),
+        latitude: place.latitude,
+        longitude: place.longitude,
+      };
+    },
+
     async createRouteQuote(input, { isCurrent = () => true, onRetry = () => {} } = {}) {
       const fetchQuote = () => request("/api/route-quote", { method: "POST", body: input, auth: "optional" });
       let payload;

@@ -51,6 +51,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.input.KeyboardType
@@ -77,6 +78,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withTimeoutOrNull
 import now.steadlane.app.AppGraph
 import now.steadlane.app.MainActivity
+import now.steadlane.app.NotificationLinks
 import now.steadlane.app.data.AvailabilityWindow
 import now.steadlane.app.data.Booking
 import now.steadlane.app.data.DriverDirectoryProfile
@@ -114,6 +116,8 @@ internal fun DriverQueueScreen(
     profileId: String,
     onOpenRide: (String) -> Unit,
     onOpenDriverProfile: () -> Unit = {},
+    focusBookingId: String? = null,
+    onFocusConsumed: () -> Unit = {},
 ) {
     val backdropBlurEnabled = rememberBackdropBlurEnabled()
     var bookings by remember { mutableStateOf<List<Booking>?>(null) }
@@ -265,6 +269,32 @@ internal fun DriverQueueScreen(
         lastAutoEstimateLocationTime = fix.time
     }
 
+    val activeQueueRows = bookings.orEmpty().filter { it.isOwnRequest == false && it.status !in setOf("completed", "cancelled") }
+    var handledFocusId by remember(profileId) { mutableStateOf<String?>(null) }
+    // Opens the request a notification points to when it is still in the queue.
+    LaunchedEffect(focusBookingId, bookings, completedInitialLoad) {
+        val targetId = focusBookingId ?: return@LaunchedEffect
+        if (handledFocusId == targetId) return@LaunchedEffect
+        val list = bookings ?: return@LaunchedEffect
+        val match = list.firstOrNull {
+            it.id == targetId && it.isOwnRequest == false && it.status !in setOf("completed", "cancelled")
+        }
+        if (match == null) {
+            if (completedInitialLoad) {
+                handledFocusId = targetId
+                onFocusConsumed()
+            }
+            return@LaunchedEffect
+        }
+        handledFocusId = targetId
+        if (match.status in setOf("pending", "requested")) {
+            if (offersToReview.none { it.id == match.id }) offersToReview.add(match)
+        } else {
+            onOpenRide(match.id)
+        }
+        onFocusConsumed()
+    }
+
     ScreenContent(modifier = Modifier.verticalScroll(rememberScrollState())) {
         ScreenHeading("Driver", "Your next ride", "Review offers, passenger route details, and upcoming reservations.")
         if (graph.config.driverProfilesEnabled) {
@@ -347,7 +377,7 @@ internal fun DriverQueueScreen(
         refreshWarning?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium) }
         if (loading && bookings == null) LoadingMessage("Loading ride requests…")
         error?.let { ErrorMessage(it, title = "Ride requests unavailable", retry = ::refresh) }
-        val rows = bookings.orEmpty().filter { it.isOwnRequest == false && it.status !in setOf("completed", "cancelled") }
+        val rows = activeQueueRows
         if (!loading && error == null && rows.isEmpty()) {
             EmptyMessage("No active rides", "New requests will appear here when they are available to you.")
         }
@@ -630,7 +660,11 @@ private fun DriverReservationPanel(
     }
 
     SolidPanel {
-        Text("Reservation planner", style = MaterialTheme.typography.titleLarge)
+        Text(
+            "Reservation planner",
+            style = MaterialTheme.typography.titleLarge,
+            modifier = Modifier.semantics { heading() },
+        )
         Text(
             "Set a home base on this phone, compare the road to your next pickup, and optionally monitor your route while you are away.",
             style = MaterialTheme.typography.bodyMedium,
@@ -647,7 +681,7 @@ private fun DriverReservationPanel(
                     estimateErrors.clear()
                     message = "Home base removed from this phone."
                 },
-                modifier = Modifier.height(44.dp),
+                modifier = Modifier.height(48.dp),
             ) { Text("Remove home base") }
         }
         AddressLookup(
@@ -1063,7 +1097,11 @@ private object DriverOfferNotifications {
         val openApp = PendingIntent.getActivity(
             context,
             31_000 + (booking.id.hashCode() and 0x3fff),
-            Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
+            Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP).apply {
+                putExtra(NotificationLinks.EXTRA_URL, NotificationLinks.DRIVER_PANEL)
+                putExtra(NotificationLinks.EXTRA_BOOKING_ID, booking.id)
+                putExtra(NotificationLinks.EXTRA_TAG, "steadlane-offer-${booking.id}")
+            },
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
         val approach = pickupRoute?.let { "Pickup ${formatDistance(it.distanceMeters)} · ${formatEta(it.durationSeconds)}" }
@@ -1586,9 +1624,13 @@ private fun DriverFeedbackPanel(graph: AppGraph) {
     LaunchedEffect(graph.api) { refresh() }
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Divider(color = MaterialTheme.colorScheme.outlineVariant)
-        Text("Passenger feedback", style = MaterialTheme.typography.titleLarge)
+        Text(
+            "Passenger feedback",
+            style = MaterialTheme.typography.titleLarge,
+            modifier = Modifier.semantics { heading() },
+        )
         Text("Star ratings are public. Written comments are private to you.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        TextButton(onClick = ::refresh, enabled = !loading && !loadingMore, modifier = Modifier.height(44.dp)) { Text(if (loading) "Refreshing…" else "Refresh feedback") }
+        TextButton(onClick = ::refresh, enabled = !loading && !loadingMore, modifier = Modifier.height(48.dp)) { Text(if (loading) "Refreshing…" else "Refresh feedback") }
         if (loading && feedback == null) LoadingMessage("Loading driver feedback…")
         error?.let { ErrorMessage(it) { if (retryingMore) loadMore() else refresh() } }
         val rows = feedback?.feedback.orEmpty()

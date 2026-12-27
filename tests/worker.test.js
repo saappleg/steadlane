@@ -1602,6 +1602,56 @@ test("public address autocomplete filters to Ohio, Kentucky, and Indiana without
   }
 });
 
+test("reverse address lookup turns coordinates into a service-area place", async (t) => {
+  installFetchMock(t, async (input) => {
+    const url = new URL(input);
+    assert.equal(url.origin, "https://api.geoapify.com");
+    assert.equal(url.pathname, "/v1/geocode/reverse");
+    assert.equal(url.searchParams.get("lat"), "39.109900");
+    assert.equal(url.searchParams.get("lon"), "-84.537100");
+    assert.equal(url.searchParams.get("limit"), "1");
+    assert.equal(url.searchParams.get("apiKey"), GEOAPIFY_API_KEY);
+    return jsonResponse({
+      features: [
+        { properties: { place_id: "reverse-ohio-001", formatted: "1301 Western Ave, Cincinnati, OH 45203, USA", lat: 39.1099, lon: -84.5371, country_code: "us", state_code: "OH" } },
+      ],
+    });
+  });
+  const response = await worker.fetch(apiRequest("/api/address/reverse?lat=39.1099&lon=-84.5371"), makeEnv());
+  const payload = await response.json();
+  assert.equal(response.status, 200);
+  assert.deepEqual(payload, {
+    place: {
+      placeId: "reverse-ohio-001",
+      label: "1301 Western Ave, Cincinnati, OH 45203, USA",
+      latitude: 39.1099,
+      longitude: -84.5371,
+    },
+  });
+});
+
+test("reverse address lookup rejects bad coordinates and locations outside the service area", async (t) => {
+  let calls = 0;
+  installFetchMock(t, async (input) => {
+    calls += 1;
+    const url = new URL(input);
+    assert.equal(url.pathname, "/v1/geocode/reverse");
+    return jsonResponse({
+      features: [
+        { properties: { place_id: "reverse-illinois-001", formatted: "233 S Wacker Dr, Chicago, IL 60606, USA", lat: 41.8789, lon: -87.6359, country_code: "us", state_code: "IL" } },
+      ],
+    });
+  });
+  const bad = await worker.fetch(apiRequest("/api/address/reverse?lat=abc&lon=-84.5"), makeEnv());
+  assert.equal(bad.status, 400);
+  assert.equal((await bad.json()).error.code, "invalid_location");
+  assert.equal(calls, 0);
+  const outside = await worker.fetch(apiRequest("/api/address/reverse?lat=41.8789&lon=-87.6359"), makeEnv());
+  assert.equal(outside.status, 422);
+  assert.equal((await outside.json()).error.code, "outside_service_area");
+  assert.equal(calls, 1);
+});
+
 test("named-place search finds the Cincinnati airport and filters other states", async (t) => {
   const requests = [];
   installFetchMock(t, async (input) => {
@@ -5295,9 +5345,9 @@ test("PWA service worker and app include opt-in driver-status notifications", as
   const sw = await readFile(new URL("../service-worker.js", import.meta.url), "utf8");
   const html = await readFile(new URL("../index.html", import.meta.url), "utf8");
   const app = await readFile(new URL("../src/app.js", import.meta.url), "utf8");
-  assert.match(sw, /steadlane-shell-v31/);
-  assert.match(sw, /\/src\/app\.js\?v=31/);
-  assert.match(html, /src="\.\/src\/app\.js\?v=31"/);
+  assert.match(sw, /steadlane-shell-v33/);
+  assert.match(sw, /\/src\/app\.js\?v=33/);
+  assert.match(html, /src="\.\/src\/app\.js\?v=33"/);
   assert.match(sw, /addEventListener\("push"/);
   assert.match(sw, /addEventListener\("notificationclick"/);
   assert.match(sw, /target\.origin === self\.location\.origin/);
@@ -5593,7 +5643,7 @@ test("the passenger fare clock ships with the offline app and Cloudflare assets"
   const assets = await readFile(new URL("../.assetsignore",import.meta.url),"utf8");
   const sw = await readFile(new URL("../service-worker.js",import.meta.url),"utf8");
   assert.ok(assets.split("\n").includes("!src/travel-time.js"));
-  assert.ok(sw.includes('"/src/travel-time.js"'));
+  assert.ok(sw.includes('"/src/travel-time.js?v=32"'));
 });
 
 test("Google full address search uses Places Text Search and keeps the service-area filter", async t => {

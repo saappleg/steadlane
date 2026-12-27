@@ -28,12 +28,16 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import now.steadlane.app.data.PlaceSuggestion
 
@@ -41,6 +45,8 @@ internal enum class AddressEndpoint {
     PICKUP,
     DESTINATION,
 }
+
+private const val SEARCH_DEBOUNCE_MILLIS = 350L
 
 @Composable
 internal fun AddressLookup(
@@ -57,6 +63,7 @@ internal fun AddressLookup(
     var suggestions by remember(label) { mutableStateOf<List<PlaceSuggestion>>(emptyList()) }
     var loading by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
+    var autoSearchQuery by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
 
     LaunchedEffect(initialSelection) {
@@ -65,19 +72,26 @@ internal fun AddressLookup(
             selected = initialSelection
             suggestions = emptyList()
             error = null
+            autoSearchQuery = null
         }
     }
 
     fun search() {
         val searchText = query.trim()
         if (searchText.length < 2 || loading) return
+        autoSearchQuery = null
         error = null
         loading = true
         scope.launch {
             try {
-                suggestions = onSearch(searchText)
-                if (suggestions.isEmpty()) error = "No matching locations. Add a city or state and search again."
+                val results = onSearch(searchText)
+                if (query.trim() != searchText) return@launch
+                suggestions = results
+                if (results.isEmpty()) error = "No matching locations. Add a city or state and search again."
+            } catch (cause: CancellationException) {
+                throw cause
             } catch (cause: Exception) {
+                if (query.trim() != searchText) return@launch
                 error = cause.message ?: "Location search is unavailable. Try again."
                 suggestions = emptyList()
             } finally {
@@ -86,15 +100,33 @@ internal fun AddressLookup(
         }
     }
 
+    // Search while the user types after a short pause, so they do not need to
+    // press Search for every address. The Search button and keyboard action remain.
+    LaunchedEffect(autoSearchQuery) {
+        val pending = autoSearchQuery ?: return@LaunchedEffect
+        if (pending.trim().length < 2) return@LaunchedEffect
+        delay(SEARCH_DEBOUNCE_MILLIS)
+        // Wait for any in-flight search before running the queued search, so
+        // typing during a request does not drop the latest query.
+        while (loading && autoSearchQuery == pending) delay(100)
+        if (autoSearchQuery == pending && query.trim() == pending.trim()) {
+            autoSearchQuery = null
+            search()
+        }
+    }
+
     Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         OutlinedTextField(
             value = query,
             onValueChange = { value ->
-                query = value.take(160)
+                val next = value.take(160)
+                val changed = next != query
+                query = next
                 selected = null
                 suggestions = emptyList()
                 error = null
-                onSelectionChanged(null)
+                if (changed) onSelectionChanged(null)
+                autoSearchQuery = if (changed && next.trim().length >= 2) next else null
             },
             label = {
                 Row(horizontalArrangement = Arrangement.spacedBy(7.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -126,7 +158,6 @@ internal fun AddressLookup(
             singleLine = true,
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
             keyboardActions = KeyboardActions(onSearch = { search() }),
-            enabled = !loading,
         )
         selected?.let { place ->
             Surface(
@@ -137,11 +168,12 @@ internal fun AddressLookup(
             ) {
                 Row(
                     modifier = Modifier.padding(start = 14.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
-                    verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(place.label, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
                     TextButton(
                         onClick = {
+                            autoSearchQuery = null
                             selected = null
                             suggestions = emptyList()
                             onSelectionChanged(null)
@@ -153,10 +185,17 @@ internal fun AddressLookup(
         }
         if (suggestions.isNotEmpty() && selected == null) {
             Column(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .semantics { liveRegion = LiveRegionMode.Polite },
                 verticalArrangement = Arrangement.spacedBy(1.dp),
             ) {
-                if (suggestions.first().placeId.startsWith("gp_")) Text("Google Maps")
+                Text(
+                    if (suggestions.first().placeId.startsWith("gp_")) "Google Maps · ${suggestions.size.coerceAtMost(8)} results"
+                    else "${suggestions.size.coerceAtMost(8)} results",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
                 suggestions.take(8).forEach { place ->
                     Surface(
                         modifier = Modifier
@@ -168,6 +207,7 @@ internal fun AddressLookup(
                             }
                             .clickable(enabled = !loading) {
                                 val original = query
+                                autoSearchQuery = null
                                 loading = true
                                 scope.launch {
                                     try {
@@ -178,8 +218,12 @@ internal fun AddressLookup(
                                         suggestions = emptyList()
                                         error = null
                                         onSelectionChanged(result)
+                                    } catch (cause: CancellationException) {
+                                        throw cause
                                     } catch (cause: Exception) {
-                                        error = cause.message ?: "Could not resolve this location."
+                                        if (query == original) {
+                                            error = cause.message ?: "Could not resolve this location."
+                                        }
                                     } finally {
                                         loading = false
                                     }
@@ -197,7 +241,27 @@ internal fun AddressLookup(
             }
         }
         if (error != null) {
-            Text(error.orEmpty(), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    error.orEmpty(),
+                    modifier = Modifier
+                        .weight(1f)
+                        .semantics { liveRegion = LiveRegionMode.Polite },
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.error,
+                )
+                if (query.trim().length >= 2) {
+                    TextButton(
+                        onClick = ::search,
+                        enabled = !loading,
+                        modifier = Modifier.heightIn(min = 48.dp),
+                    ) { Text(if (loading) "Searching" else "Retry") }
+                }
+            }
         }
     }
 }

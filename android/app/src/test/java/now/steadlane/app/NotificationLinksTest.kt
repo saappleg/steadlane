@@ -26,6 +26,15 @@ class NotificationLinksTest {
     }
 
     @Test
+    fun normalizesOnlyValidBookingIds() {
+        assertEquals(bookingId, NotificationLinks.normalizeBookingId(bookingId))
+        assertEquals(bookingId, NotificationLinks.normalizeBookingId("  $bookingId  "))
+        assertNull(NotificationLinks.normalizeBookingId(null))
+        assertNull(NotificationLinks.normalizeBookingId(""))
+        assertNull(NotificationLinks.normalizeBookingId("not-a-uuid"))
+    }
+
+    @Test
     fun keepsValidBookingIdAndFallsBackToTag() {
         assertEquals(
             NotificationDestination(NotificationTarget.RIDE_TRACKING, bookingId),

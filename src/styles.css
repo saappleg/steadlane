@@ -176,6 +176,16 @@ button {
   line-height: 1.2;
 }
 
+#quote-heading:focus,
+#booking-heading:focus,
+#history-heading:focus,
+#support-heading:focus,
+#driver-access-heading:focus,
+#driver-heading:focus {
+  outline: 3px solid var(--focus);
+  outline-offset: 2px;
+}
+
 .section-caption {
   margin: 4px 0 0;
   color: var(--muted);
@@ -306,6 +316,89 @@ a:focus-visible {
   border-left: 3px solid var(--error);
   color: var(--error);
   background: var(--error-bg);
+}
+
+.field-error {
+  margin-top: 6px;
+  padding: 8px 10px;
+  font-size: 0.9rem;
+}
+
+.recent-places {
+  display: grid;
+  padding-top: 14px;
+  gap: 8px;
+  border-top: 1px solid var(--border);
+}
+
+.recent-places__heading-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.recent-places__heading {
+  margin: 0;
+  font-size: 1rem;
+  font-weight: 680;
+  letter-spacing: -0.015em;
+}
+
+.recent-places__clear {
+  padding: 6px 10px;
+  font-size: 0.85rem;
+}
+
+.recent-places__list {
+  display: grid;
+  margin: 0;
+  padding: 0;
+  gap: 8px;
+  list-style: none;
+}
+
+.recent-place {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 10px;
+  gap: 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface-subtle);
+}
+
+.recent-place__label {
+  min-width: 0;
+  flex: 1 1 180px;
+  overflow-wrap: anywhere;
+  font-size: 0.9rem;
+}
+
+.recent-place__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.recent-place__button {
+  padding: 6px 10px;
+  font-size: 0.85rem;
+}
+
+.quote-expired {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.quote-expired p {
+  margin: 0;
 }
 
 .form-actions,
@@ -982,6 +1075,22 @@ a:focus-visible {
   gap: 4px;
 }
 
+.nav-more {
+  display: contents;
+}
+
+.nav-more__toggle {
+  display: none;
+}
+
+.nav-more__menu {
+  display: contents;
+}
+
+.nav-button--install {
+  border-color: #76938a;
+}
+
 .nav-button,
 .local-nav__button,
 .auth-tab {
@@ -1045,6 +1154,25 @@ a:focus-visible {
 }
 
 .offline-notice p {
+  margin: 0;
+}
+
+.update-notice {
+  color: var(--notice-ink);
+  background: var(--notice-bg);
+  border-bottom: 1px solid var(--notice-border);
+}
+
+.update-notice__inner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding-block: 10px;
+}
+
+.update-notice p {
   margin: 0;
 }
 
@@ -1615,6 +1743,56 @@ a:focus-visible {
   .site-nav .nav-button {
     flex: 0 1 auto;
     max-width: 100%;
+  }
+
+  .nav-more {
+    position: relative;
+    display: inline-flex;
+  }
+
+  .nav-more__toggle {
+    display: inline-flex;
+  }
+
+  .nav-more__menu {
+    position: absolute;
+    z-index: 10;
+    top: calc(100% + 4px);
+    right: 0;
+    display: flex;
+    min-width: 200px;
+    padding: 6px;
+    flex-direction: column;
+    gap: 4px;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    background: var(--surface);
+    box-shadow: 0 10px 28px rgb(15 34 27 / 20%);
+  }
+
+  .nav-more__menu .nav-button {
+    width: 100%;
+    justify-content: flex-start;
+    border-color: transparent;
+    color: var(--ink);
+    background: var(--surface);
+    text-align: left;
+  }
+
+  .nav-more__menu .nav-button:hover {
+    border-color: var(--border);
+    background: var(--surface-subtle);
+  }
+
+  .nav-more__menu .nav-button.is-active {
+    color: var(--brand);
+    background: var(--surface-subtle);
+  }
+
+  .nav-more__menu .nav-button--signout {
+    margin-left: 0;
+    border-top: 1px solid var(--border);
+    border-radius: 0 0 5px 5px;
   }
 
   .account-label {
@@ -3018,6 +3196,7 @@ a:focus-visible {
 .driver-profile-fields textarea,
 .support-assistant__form textarea,
 .owner-support-dialog textarea,
+.receipt-dialog textarea,
 .ride-feedback textarea {
   width: 100%;
   min-height: 96px;
@@ -3043,6 +3222,7 @@ a:focus-visible {
 .driver-profile-fields :is(input, textarea):focus-visible,
 .support-assistant__form textarea:focus-visible,
 .owner-support-dialog textarea:focus-visible,
+.receipt-dialog textarea:focus-visible,
 .ride-feedback textarea:focus-visible {
   outline: 3px solid var(--focus);
   outline-offset: 2px;
@@ -3289,7 +3469,8 @@ a:focus-visible {
 
 .driver-profile-dialog,
 .payment-dialog,
-.owner-support-dialog {
+.owner-support-dialog,
+.receipt-dialog {
   width: min(100% - 28px, 620px);
   max-height: min(88vh, 760px);
   padding: 0;
@@ -3303,22 +3484,38 @@ a:focus-visible {
 
 .driver-profile-dialog::backdrop,
 .payment-dialog::backdrop,
-.owner-support-dialog::backdrop {
+.owner-support-dialog::backdrop,
+.receipt-dialog::backdrop {
   background: rgb(11 24 20 / 62%);
 }
 
 .driver-profile-dialog__content,
 .payment-dialog__content,
-.owner-support-dialog__content {
+.owner-support-dialog__content,
+.receipt-dialog__content {
   padding: clamp(20px, 5vw, 32px);
 }
 
 .driver-profile-dialog h2,
 .payment-dialog h2,
-.owner-support-dialog h2 {
+.owner-support-dialog h2,
+.receipt-dialog h2 {
   margin: 0 0 10px;
   font-size: clamp(1.4rem, 4vw, 1.8rem);
   letter-spacing: -0.025em;
+}
+
+.receipt-dialog .form-field span {
+  display: block;
+  margin-bottom: 6px;
+  font-size: 0.92rem;
+  font-weight: 650;
+}
+
+.receipt-dialog textarea {
+  min-height: 180px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.85rem;
 }
 
 .driver-profile-rating,
@@ -3503,3 +3700,14 @@ a:focus-visible {
 [data-travel-meter] strong { font-size: 1.1rem; }
 [data-travel-meter] p { margin: 0; }
 [data-travel-meter] small { line-height: 1.5; }
+
+.location-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.location-actions .input-hint {
+  margin: 0;
+}

@@ -20,6 +20,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import now.steadlane.app.location.SteadlaneMessagingService
 import now.steadlane.app.ui.SteadlaneApp
 import now.steadlane.app.ui.theme.AppearancePreference
 import now.steadlane.app.ui.theme.AppearanceSettings
@@ -31,6 +32,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        SteadlaneMessagingService.ensureNotificationChannel(this)
         if (savedInstanceState == null) handleNotificationIntent(intent)
         val preferences = getSharedPreferences("steadlane_appearance", Context.MODE_PRIVATE)
         setContent {

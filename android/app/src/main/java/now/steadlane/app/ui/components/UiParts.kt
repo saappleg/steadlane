@@ -22,9 +22,13 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import kotlin.math.roundToInt
 import now.steadlane.app.R
 
 @Composable
@@ -53,11 +57,28 @@ internal fun ScreenHeading(eyebrow: String, title: String, detail: String? = nul
             style = MaterialTheme.typography.labelLarge,
             color = MaterialTheme.colorScheme.primary,
         )
-        Text(title, style = MaterialTheme.typography.displaySmall, color = MaterialTheme.colorScheme.onBackground)
+        Text(
+            title,
+            style = MaterialTheme.typography.displaySmall,
+            color = MaterialTheme.colorScheme.onBackground,
+            modifier = Modifier.semantics { heading() },
+        )
         if (detail != null) {
             Text(detail, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
+}
+
+// Caps route maps by available screen height instead of a fixed tall map, so
+// compact and landscape screens still show the fare and request actions.
+@Composable
+internal fun responsiveMapHeightDp(maxDp: Int, minDp: Int = 180): Int {
+    val configuration = LocalConfiguration.current
+    val screenHeight = configuration.screenHeightDp
+    if (screenHeight <= 0) return maxDp
+    val landscape = configuration.screenWidthDp > screenHeight
+    val fraction = if (landscape) 0.42f else 0.45f
+    return minOf(maxDp, (screenHeight * fraction).roundToInt().coerceAtLeast(minDp))
 }
 
 @Composable

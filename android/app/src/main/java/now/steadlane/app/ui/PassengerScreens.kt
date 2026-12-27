@@ -30,14 +30,20 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.compose.ui.Alignment
 import java.time.Instant
 import java.time.LocalDate
@@ -45,15 +51,23 @@ import java.time.LocalDateTime
 import java.time.LocalTime
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
+import java.util.Date
 import java.util.Locale
 import java.util.UUID
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import now.steadlane.app.AppGraph
 import now.steadlane.app.data.Booking
 import now.steadlane.app.data.CustomerDriver
+import now.steadlane.app.data.Fare
 import now.steadlane.app.data.PlaceSuggestion
 import now.steadlane.app.data.PaymentIntentDetails
+import now.steadlane.app.data.RouteGeometry
+import now.steadlane.app.data.RoutePoint
 import now.steadlane.app.data.RouteQuote
+import now.steadlane.app.data.RouteStop
 import now.steadlane.app.ui.components.AddressEndpoint
 import now.steadlane.app.ui.components.AddressLookup
 import now.steadlane.app.ui.components.BrandLockup
@@ -63,6 +77,7 @@ import now.steadlane.app.ui.components.FeatureClosed
 import now.steadlane.app.ui.components.LoadingMessage
 import now.steadlane.app.ui.components.RouteMapPanel
 import now.steadlane.app.ui.components.RideMetricWell
+import now.steadlane.app.ui.components.responsiveMapHeightDp
 import now.steadlane.app.ui.components.ScreenContent
 import now.steadlane.app.ui.components.ScreenHeading
 import now.steadlane.app.ui.components.SolidPanel
@@ -70,11 +85,162 @@ import now.steadlane.app.ui.components.SolidPanel
 internal const val NO_DRIVER_CANCELLATION_MESSAGE =
     "All eligible drivers declined or were unavailable, so this request was cancelled. Steadlane is releasing or reconciling the card authorization; check the payment status below. Please check another rideshare app for this trip."
 
+internal const val BOOK_AGAIN_STOPS_REASON =
+    "Book again is not available for rides with stops. Search for the addresses again to book a similar ride."
+
 internal data class PlannerDraft(
     val pickup: PlaceSuggestion?,
     val destination: PlaceSuggestion?,
     val pickupAt: Instant,
     val passengerCount: Int,
+    val quote: RouteQuote? = null,
+    val editingTrip: Boolean = true,
+    val rebookSourceId: String? = null,
+    val rebookSourceAt: String? = null,
+)
+
+internal fun encodePlannerDraft(draft: PlannerDraft): List<String> {
+    val out = ArrayList<String>()
+    fun putFlag(value: Boolean) { out += if (value) "1" else "0" }
+    fun putText(value: String?) {
+        putFlag(value != null)
+        if (value != null) out += value
+    }
+    fun putDouble(value: Double?) { putText(value?.toString()) }
+    fun putPlace(place: PlaceSuggestion?) {
+        putFlag(place != null)
+        if (place != null) {
+            out += place.placeId
+            out += place.label
+            out += place.latitude.toString()
+            out += place.longitude.toString()
+        }
+    }
+    putPlace(draft.pickup)
+    putPlace(draft.destination)
+    out += draft.pickupAt.toEpochMilli().toString()
+    out += draft.passengerCount.toString()
+    putFlag(draft.editingTrip)
+    putText(draft.rebookSourceId)
+    putText(draft.rebookSourceAt)
+    val quote = draft.quote
+    putFlag(quote != null)
+    if (quote != null) {
+        putText(quote.id)
+        putText(quote.expiresAt)
+        putFlag(quote.bookingEligible)
+        out += quote.distanceMiles.toString()
+        out += quote.durationMinutes.toString()
+        // Route geometry can hold thousands of points. Keep it out of saved
+        // instance state so rotation stays fast; a restored quote keeps the
+        // fare and stops but redraws the map without the route line.
+        out += "0"
+        out += quote.stops.size.toString()
+        quote.stops.forEach { stop ->
+            putText(stop.placeId)
+            out += stop.label
+            out += stop.latitude.toString()
+            out += stop.longitude.toString()
+        }
+        val fare = quote.fare
+        putDouble(fare.baseFare)
+        putDouble(fare.distanceCharge)
+        putDouble(fare.durationCharge)
+        putDouble(fare.minimumAdjustment)
+        putDouble(fare.bookingFee)
+        putDouble(fare.stopCharge)
+        putDouble(fare.knownSubtotal)
+        putDouble(fare.total)
+        out += fare.currency
+        putFlag(fare.provisional)
+    }
+    return out
+}
+
+internal fun decodePlannerDraft(values: List<String>): PlannerDraft? {
+    if (values.isEmpty()) return null
+    var index = 0
+    fun next(): String = values.getOrNull(index++) ?: error("Missing planner draft value")
+    fun readFlag(): Boolean = next() == "1"
+    fun readText(): String? = if (readFlag()) next() else null
+    fun readDouble(): Double = next().toDouble()
+    fun readDoubleOrNull(): Double? = readText()?.toDouble()
+    fun readPlace(): PlaceSuggestion? {
+        if (!readFlag()) return null
+        val placeId = next()
+        val label = next()
+        val latitude = readDouble()
+        val longitude = readDouble()
+        return PlaceSuggestion(placeId, label, latitude, longitude)
+    }
+    return runCatching {
+        val pickup = readPlace()
+        val destination = readPlace()
+        val pickupAt = Instant.ofEpochMilli(next().toLong())
+        val passengerCount = next().toInt()
+        val editingTrip = readFlag()
+        val rebookSourceId = readText()
+        val rebookSourceAt = readText()
+        val quote = if (readFlag()) {
+            val id = readText()
+            val expiresAt = readText()
+            val bookingEligible = readFlag()
+            val distanceMiles = readDouble()
+            val durationMinutes = readDouble()
+            val pointCount = next().toInt()
+            val points = List(pointCount) { RoutePoint(longitude = readDouble(), latitude = readDouble()) }
+            val stopCount = next().toInt()
+            val stops = List(stopCount) {
+                val placeId = readText()
+                val label = next()
+                val latitude = readDouble()
+                val longitude = readDouble()
+                RouteStop(placeId = placeId, label = label, latitude = latitude, longitude = longitude)
+            }
+            val fare = Fare(
+                baseFare = readDoubleOrNull(),
+                distanceCharge = readDoubleOrNull(),
+                durationCharge = readDoubleOrNull(),
+                minimumAdjustment = readDoubleOrNull(),
+                bookingFee = readDoubleOrNull(),
+                stopCharge = readDoubleOrNull(),
+                knownSubtotal = readDoubleOrNull(),
+                total = readDoubleOrNull(),
+                currency = next(),
+                provisional = readFlag(),
+            )
+            RouteQuote(
+                id = id,
+                expiresAt = expiresAt,
+                bookingEligible = bookingEligible,
+                distanceMiles = distanceMiles,
+                durationMinutes = durationMinutes,
+                geometry = RouteGeometry(points),
+                stops = stops,
+                fare = fare,
+            )
+        } else null
+        PlannerDraft(
+            pickup = pickup,
+            destination = destination,
+            pickupAt = pickupAt,
+            passengerCount = passengerCount,
+            quote = quote,
+            editingTrip = editingTrip,
+            rebookSourceId = rebookSourceId,
+            rebookSourceAt = rebookSourceAt,
+        )
+    }.getOrNull()
+}
+
+// Keeps the planner form, quote and rebook source across rotation and process
+// recreation while the signed-in rider moves between tabs.
+internal val PlannerDraftSaver: Saver<PlannerDraft?, Any> = Saver(
+    save = { draft -> if (draft == null) emptyList<String>() else encodePlannerDraft(draft) },
+    restore = { saved ->
+        val values = (saved as? List<*>)?.mapNotNull { it as? String }.orEmpty()
+        if (values.isEmpty()) null else decodePlannerDraft(values)
+    },
 )
 
 @Composable
@@ -96,20 +262,52 @@ internal fun PassengerPlanScreen(
     var prefillDestination by remember { mutableStateOf(initialDraft?.destination) }
     var pickupCount by remember { mutableStateOf(initialDraft?.passengerCount?.coerceIn(1, 6) ?: 1) }
     var pickupAt by remember { mutableStateOf(initialDraft?.pickupAt ?: Instant.now().plusSeconds(3_600)) }
-    var quote by remember { mutableStateOf<RouteQuote?>(null) }
-    var editingTrip by rememberSaveable { mutableStateOf(true) }
-    var rebookSourceId by remember { mutableStateOf<String?>(null) }
+    var quote by remember { mutableStateOf(initialDraft?.quote) }
+    var editingTrip by rememberSaveable { mutableStateOf(initialDraft?.editingTrip ?: true) }
+    var rebookSourceId by remember { mutableStateOf(initialDraft?.rebookSourceId) }
+    var rebookSourceAt by remember { mutableStateOf(initialDraft?.rebookSourceAt) }
     var error by remember { mutableStateOf<String?>(null) }
     var loading by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var activeRide by remember { mutableStateOf<Booking?>(null) }
 
     LaunchedEffect(Unit) {
         if (initialDraft != null) onInitialDraftConsumed()
     }
 
-    LaunchedEffect(guestMode, pickup, destination, pickupAt, pickupCount) {
-        if (guestMode) onDraftChanged?.invoke(PlannerDraft(pickup, destination, pickupAt, pickupCount))
+    LaunchedEffect(lifecycleOwner, graph.api, guestMode) {
+        if (guestMode) {
+            activeRide = null
+            return@LaunchedEffect
+        }
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            while (isActive) {
+                val latest = runCatching { graph.api.listBookings() }.getOrNull()
+                if (latest != null) {
+                    activeRide = latest
+                        .filter { it.isOwnRequest == true && it.status in activeRideStatuses }
+                        .minByOrNull { it.pickupAt.orEmpty() }
+                }
+                delay(15_000)
+            }
+        }
+    }
+
+    LaunchedEffect(pickup, destination, pickupAt, pickupCount, quote, editingTrip, rebookSourceId, rebookSourceAt) {
+        onDraftChanged?.invoke(
+            PlannerDraft(
+                pickup = pickup,
+                destination = destination,
+                pickupAt = pickupAt,
+                passengerCount = pickupCount,
+                quote = quote,
+                editingTrip = editingTrip,
+                rebookSourceId = rebookSourceId,
+                rebookSourceAt = rebookSourceAt,
+            ),
+        )
     }
 
     LaunchedEffect(rebookBooking?.id) {
@@ -117,7 +315,9 @@ internal fun PassengerPlanScreen(
         val savedPickupLabel = source.pickupLabel.trim()
         val savedDestinationLabel = source.destinationLabel.trim()
         if (source.stops.isNotEmpty()) {
-            error = "Book again is not available for rides with stops here. Search for the addresses again."
+            error = BOOK_AGAIN_STOPS_REASON
+            rebookSourceId = null
+            rebookSourceAt = null
         } else if (savedPickupLabel.isNotEmpty() && savedDestinationLabel.isNotEmpty()) {
             // Pickup and destination place IDs are not saved on a booking. The
             // rebook-quote endpoint resolves them on the server from the saved
@@ -144,8 +344,11 @@ internal fun PassengerPlanScreen(
             editingTrip = true
             error = null
             rebookSourceId = source.id
+            rebookSourceAt = source.pickupAt
         } else {
             error = "This ride’s pickup or destination is unavailable. Search for the addresses again."
+            rebookSourceId = null
+            rebookSourceAt = null
         }
         onRebookConsumed()
     }
@@ -188,6 +391,8 @@ internal fun PassengerPlanScreen(
     if (showingEstimate) {
         ScreenContent(modifier = modifier.verticalScroll(rememberScrollState())) {
             if (guestMode) GuestPlannerHeader(onSignIn)
+            ActiveRideBanner(activeRide, onOpenRide)
+            if (rebookSourceId != null) RebookNotice(rebookSourceAt)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -195,7 +400,11 @@ internal fun PassengerPlanScreen(
             ) {
                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text("ROUTE ESTIMATE", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
-                    Text("Your route", style = MaterialTheme.typography.headlineMedium)
+                    Text(
+                        "Your route",
+                        style = MaterialTheme.typography.headlineMedium,
+                        modifier = Modifier.semantics { heading() },
+                    )
                 }
                 TextButton(onClick = { editingTrip = true }, modifier = Modifier.height(48.dp)) {
                     Text("Edit trip")
@@ -218,24 +427,30 @@ internal fun PassengerPlanScreen(
     } else {
         ScreenContent(modifier = modifier.verticalScroll(rememberScrollState())) {
             if (guestMode) GuestPlannerHeader(onSignIn)
+            ActiveRideBanner(activeRide, onOpenRide)
+            if (rebookSourceId != null) RebookNotice(rebookSourceAt)
             ScreenHeading(
                 eyebrow = "Ride",
                 title = "Where to?",
                 detail = "Search for an address or place to check its route and fare estimate.",
             )
             SolidPanel {
-                Text("Choose your stops", style = MaterialTheme.typography.titleLarge)
+                Text(
+                    "Choose your stops",
+                    style = MaterialTheme.typography.titleLarge,
+                    modifier = Modifier.semantics { heading() },
+                )
                 AddressLookup(
                     label = "Pickup",
                     onSearch = graph.api::searchAddresses,
-                    onSelectionChanged = { selected -> pickup = selected; rebookSourceId = null; quote = null; editingTrip = true },
+                    onSelectionChanged = { selected -> pickup = selected; rebookSourceId = null; rebookSourceAt = null; quote = null; editingTrip = true },
                     endpoint = AddressEndpoint.PICKUP,
                     initialSelection = prefillPickup,
                 )
                 AddressLookup(
                     label = "Destination",
                     onSearch = graph.api::searchAddresses,
-                    onSelectionChanged = { selected -> destination = selected; rebookSourceId = null; quote = null; editingTrip = true },
+                    onSelectionChanged = { selected -> destination = selected; rebookSourceId = null; rebookSourceAt = null; quote = null; editingTrip = true },
                     endpoint = AddressEndpoint.DESTINATION,
                     initialSelection = prefillDestination,
                 )
@@ -338,6 +553,53 @@ internal fun PassengerPlanScreen(
 }
 
 @Composable
+private fun ActiveRideBanner(ride: Booking?, onOpenRide: (String) -> Unit) {
+    val active = ride ?: return
+    Surface(
+        color = MaterialTheme.colorScheme.primaryContainer,
+        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+        shape = MaterialTheme.shapes.medium,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text("RIDE IN PROGRESS", style = MaterialTheme.typography.labelLarge)
+            Text(statusLabel(active.status, active.driverOnOtherRideAt), style = MaterialTheme.typography.titleMedium)
+            Text(
+                "To ${active.destinationLabel}",
+                style = MaterialTheme.typography.bodyMedium,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            OutlinedButton(onClick = { onOpenRide(active.id) }, modifier = Modifier.height(48.dp)) {
+                Text("View ride")
+            }
+        }
+    }
+}
+
+@Composable
+private fun RebookNotice(rebookSourceAt: String?) {
+    Surface(
+        color = MaterialTheme.colorScheme.secondaryContainer,
+        contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+        shape = MaterialTheme.shapes.medium,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Text("Booking again from an earlier ride", style = MaterialTheme.typography.titleSmall)
+            Text(
+                if (!rebookSourceAt.isNullOrBlank()) {
+                    "This quote uses the pickup and destination from ${formatRideTime(rebookSourceAt)}. The pickup time and passenger count are new."
+                } else {
+                    "This quote uses the pickup and destination from an earlier ride. The pickup time and passenger count are new."
+                },
+                style = MaterialTheme.typography.bodyMedium,
+            )
+        }
+    }
+}
+
+@Composable
 private fun GuestPlannerHeader(onSignIn: () -> Unit) {
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -366,6 +628,7 @@ private fun EstimateResult(
     var showFareBreakdown by remember(quote.id) { mutableStateOf(false) }
     val backdropBlurEnabled = rememberBackdropBlurEnabled()
     val fareLabel = moneyFromDollars(quote.fare.total ?: quote.fare.knownSubtotal, quote.fare.currency)
+    val mapHeightDp = responsiveMapHeightDp(maxDp = 420)
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text("Five extra minutes are free. Additional travel is $0.30/min, one cent per two seconds. Stop waits are excluded. Pay separately after the ride. A failed extra payment pauses new bookings until paid. Balances under $0.50 are waived.", style = MaterialTheme.typography.bodyMedium)
         RouteMapPanel(
@@ -373,7 +636,7 @@ private fun EstimateResult(
             geometry = quote.geometry,
             stops = quote.stops,
             mapDescription = "Map for the selected driving route, ${"%.1f".format(Locale.US, quote.distanceMiles)} miles.",
-            heightDp = 420,
+            heightDp = mapHeightDp,
             overlay = {
                 FrostedOverlayPanel(
                     blurEnabled = backdropBlurEnabled,
@@ -407,7 +670,11 @@ private fun EstimateResult(
             },
         )
         SolidPanel {
-            Text("Trip details", style = MaterialTheme.typography.titleLarge)
+            Text(
+                "Trip details",
+                style = MaterialTheme.typography.titleLarge,
+                modifier = Modifier.semantics { heading() },
+            )
             Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
                 RouteStopSummary("Pickup", pickupLabel)
                 RouteStopSummary("Destination", destinationLabel)
@@ -451,7 +718,11 @@ private fun EstimateResult(
         }
         if (guestMode) {
             SolidPanel {
-                Text("Ready to request this ride?", style = MaterialTheme.typography.titleLarge)
+                Text(
+                    "Ready to request this ride?",
+                    style = MaterialTheme.typography.titleLarge,
+                    modifier = Modifier.semantics { heading() },
+                )
                 Text(
                     "Sign in to choose a driver, save favorites, and continue to secure card authorization.",
                     style = MaterialTheme.typography.bodyMedium,
@@ -558,7 +829,11 @@ private fun CustomerDispatchRequestSection(
         if (!graph.config.driverProfilesEnabled) {
             FeatureClosed("Driver selection is closed", "The public driver directory and favorites stay off until their launch gate passes.")
         } else {
-        Text("Choose a driver", style = MaterialTheme.typography.titleLarge)
+        Text(
+            "Choose a driver",
+            style = MaterialTheme.typography.titleLarge,
+            modifier = Modifier.semantics { heading() },
+        )
         Text(
             "Only drivers who chose to appear publicly are listed. Availability is checked for this pickup time.",
             style = MaterialTheme.typography.bodyMedium,
@@ -632,18 +907,18 @@ private fun CustomerDispatchRequestSection(
                         TextButton(
                             onClick = { saveFavorites(favoriteIds.toMutableList().apply { add(index - 1, removeAt(index)) }) },
                             enabled = !savingFavorites && index > 0,
-                            modifier = Modifier.size(44.dp).semantics { contentDescription = "Move $favoriteName up in favorites" },
+                            modifier = Modifier.size(48.dp).semantics { contentDescription = "Move $favoriteName up in favorites" },
                         ) { Text("↑") }
                         TextButton(
                             onClick = { saveFavorites(favoriteIds.toMutableList().apply { add(index + 1, removeAt(index)) }) },
                             enabled = !savingFavorites && index < favoriteIds.lastIndex,
-                            modifier = Modifier.size(44.dp).semantics { contentDescription = "Move $favoriteName down in favorites" },
+                            modifier = Modifier.size(48.dp).semantics { contentDescription = "Move $favoriteName down in favorites" },
                         ) { Text("↓") }
                     }
                     TextButton(
                         onClick = { saveFavorites(favoriteIds.filterNot { it == id }) },
                         enabled = !savingFavorites,
-                        modifier = Modifier.height(44.dp).semantics { contentDescription = "Remove $favoriteName from favorites" },
+                        modifier = Modifier.height(48.dp).semantics { contentDescription = "Remove $favoriteName from favorites" },
                     ) { Text("Remove favorite") }
                 }
                 if (index != favoriteIds.lastIndex) Divider(color = MaterialTheme.colorScheme.outlineVariant)
@@ -651,49 +926,53 @@ private fun CustomerDispatchRequestSection(
             if (sortedDrivers.isNotEmpty()) {
                 sortedDrivers.forEachIndexed { driverIndex, driver ->
                     val isFavorite = driver.id in favoriteIds
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        DriverNameMark(driver.displayName, modifier = Modifier.size(42.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(driver.displayName, style = MaterialTheme.typography.titleMedium)
-                            Text(
-                                "${driver.vehicle.color} ${driver.vehicle.make} ${driver.vehicle.model} · from ${driver.hometown}",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                            Text(
-                                if (driver.ratingCount > 0) "★ ${"%.1f".format(Locale.US, driver.averageRating)} · ${driver.ratingCount} rides rated"
-                                else "New driver · no ratings yet",
-                                style = MaterialTheme.typography.labelLarge,
-                                color = MaterialTheme.colorScheme.primary,
-                            )
-                            if (driver.languages.isNotEmpty()) Text("Languages · ${driver.languages.joinToString()}", style = MaterialTheme.typography.bodySmall)
-                            if (driver.drivingStory.isNotBlank()) Text(driver.drivingStory, style = MaterialTheme.typography.bodySmall, maxLines = 3)
-                            Text(
-                                when (driver.available) {
-                                    true -> "Available for this pickup time"
-                                    false -> "Unavailable for this pickup time"
-                                    null -> "Availability not confirmed"
-                                },
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            DriverNameMark(driver.displayName, modifier = Modifier.size(42.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(driver.displayName, style = MaterialTheme.typography.titleMedium)
+                                Text(
+                                    "${driver.vehicle.color} ${driver.vehicle.make} ${driver.vehicle.model} · from ${driver.hometown}",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                Text(
+                                    if (driver.ratingCount > 0) "★ ${"%.1f".format(Locale.US, driver.averageRating)} · ${driver.ratingCount} rides rated"
+                                    else "New driver · no ratings yet",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = MaterialTheme.colorScheme.primary,
+                                )
+                                if (driver.languages.isNotEmpty()) Text("Languages · ${driver.languages.joinToString()}", style = MaterialTheme.typography.bodySmall)
+                                if (driver.drivingStory.isNotBlank()) Text(driver.drivingStory, style = MaterialTheme.typography.bodySmall, maxLines = 3)
+                                Text(
+                                    when (driver.available) {
+                                        true -> "Available for this pickup time"
+                                        false -> "Unavailable for this pickup time"
+                                        null -> "Availability not confirmed"
+                                    },
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             TextButton(
                                 onClick = { profileDriver = driver },
-                                modifier = Modifier.height(44.dp),
+                                modifier = Modifier.height(48.dp),
                             ) { Text("View driver profile") }
+                            TextButton(
+                                onClick = {
+                                    val next = if (isFavorite) favoriteIds.filterNot { it == driver.id } else favoriteIds + driver.id
+                                    saveFavorites(next)
+                                },
+                                enabled = !savingFavorites && (isFavorite || favoriteIds.size < 20),
+                                modifier = Modifier.height(48.dp),
+                            ) { Text(if (isFavorite) "Remove favorite" else "Add favorite") }
                         }
-                        TextButton(
-                            onClick = {
-                                val next = if (isFavorite) favoriteIds.filterNot { it == driver.id } else favoriteIds + driver.id
-                                saveFavorites(next)
-                            },
-                            enabled = !savingFavorites && (isFavorite || favoriteIds.size < 20),
-                            modifier = Modifier.height(48.dp),
-                        ) { Text(if (isFavorite) "Remove favorite" else "Add favorite") }
                     }
                     if (driverIndex < sortedDrivers.lastIndex) Divider(color = MaterialTheme.colorScheme.outlineVariant)
                 }
@@ -710,7 +989,11 @@ private fun CustomerDispatchRequestSection(
             FeatureClosed("In-app card payment is closed", "Ride requests stay unavailable until card authorization and the payment launch checks are ready.")
         } else {
             Divider(color = MaterialTheme.colorScheme.outlineVariant)
-            Text("Pay in Steadlane", style = MaterialTheme.typography.titleLarge)
+            Text(
+                "Pay in Steadlane",
+                style = MaterialTheme.typography.titleLarge,
+                modifier = Modifier.semantics { heading() },
+            )
             Text(
                 "Your card is authorized before your driver receives the request. You are charged when your driver accepts.",
                 style = MaterialTheme.typography.bodyMedium,
@@ -922,27 +1205,67 @@ internal fun PassengerRidesScreen(
     var bookings by remember { mutableStateOf<List<Booking>?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     var loading by remember { mutableStateOf(true) }
+    var refreshInFlight by remember { mutableStateOf(false) }
+    var lastUpdatedAt by remember { mutableStateOf<Long?>(null) }
     val scope = rememberCoroutineScope()
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val context = LocalContext.current
 
-    fun refresh() {
-        loading = true
-        error = null
+    fun refresh(quiet: Boolean = false) {
+        if (refreshInFlight) return
+        refreshInFlight = true
+        if (!quiet) {
+            loading = true
+            error = null
+        }
         scope.launch {
             try {
                 bookings = graph.api.listBookings()
+                lastUpdatedAt = System.currentTimeMillis()
+                if (quiet) error = null
+            } catch (cause: CancellationException) {
+                throw cause
             } catch (cause: Exception) {
-                error = cause.message ?: "Your rides could not be loaded."
+                // A background refresh keeps the rides already on screen.
+                if (!quiet || bookings == null) {
+                    error = cause.message ?: "Your rides could not be loaded."
+                }
             } finally {
-                loading = false
+                if (!quiet) loading = false
+                refreshInFlight = false
             }
         }
     }
-    androidx.compose.runtime.LaunchedEffect(Unit) { refresh() }
+    LaunchedEffect(lifecycleOwner, graph.api) {
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            refresh()
+            while (isActive) {
+                delay(15_000)
+                refresh(quiet = true)
+            }
+        }
+    }
 
     ScreenContent(modifier = Modifier.verticalScroll(rememberScrollState())) {
         ScreenHeading("Passenger", "Your rides", "Ride status and payment records from your account.")
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-            TextButton(onClick = ::refresh, enabled = !loading) { Text("Refresh") }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                when {
+                    loading -> "Refreshing rides…"
+                    lastUpdatedAt != null -> "Updated ${DateFormat.getTimeFormat(context).format(Date(lastUpdatedAt ?: 0L))}"
+                    else -> ""
+                },
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.weight(1f),
+            )
+            TextButton(onClick = ::refresh, enabled = !loading, modifier = Modifier.height(48.dp)) {
+                Text(if (loading) "Refreshing…" else "Refresh")
+            }
         }
         if (loading && bookings == null) LoadingMessage("Loading your rides…")
         error?.let { ErrorMessage(it, ::refresh) }
@@ -950,16 +1273,23 @@ internal fun PassengerRidesScreen(
         if (!loading && error == null && rows.isNullOrEmpty()) {
             EmptyMessage("No rides yet", "When rides are available, they’ll appear here.")
         }
-        val visibleRows = rows.orEmpty()
+        // Show rides in progress first so an active ride is easy to find.
+        val visibleRows = rows.orEmpty().let { list ->
+            val (active, rest) = list.partition { it.status in activeRideStatuses }
+            active + rest
+        }
         visibleRows.forEachIndexed { index, booking ->
+            val eligibleForBookAgain = onBookAgain != null &&
+                booking.status in setOf("completed", "cancelled", "declined") &&
+                booking.pickupLabel.isNotBlank() && booking.destinationLabel.isNotBlank()
             BookingRow(
                 booking = booking,
                 onOpen = { onOpenRide(booking.id) },
-                onBookAgain = if (onBookAgain != null &&
-                    booking.status in setOf("completed", "cancelled", "declined") &&
-                    booking.pickupLabel.isNotBlank() && booking.destinationLabel.isNotBlank() && booking.stops.isEmpty()
-                ) {
+                onBookAgain = if (eligibleForBookAgain && booking.stops.isEmpty()) {
                     { onBookAgain(booking) }
+                } else null,
+                bookAgainDisabledReason = if (eligibleForBookAgain && booking.stops.isNotEmpty()) {
+                    BOOK_AGAIN_STOPS_REASON
                 } else null,
             )
             if (index != visibleRows.lastIndex) Divider(color = MaterialTheme.colorScheme.outlineVariant)
@@ -968,7 +1298,13 @@ internal fun PassengerRidesScreen(
 }
 
 @Composable
-private fun BookingRow(booking: Booking, onOpen: () -> Unit, onBookAgain: (() -> Unit)? = null) {
+private fun BookingRow(
+    booking: Booking,
+    onOpen: () -> Unit,
+    onBookAgain: (() -> Unit)? = null,
+    bookAgainDisabledReason: String? = null,
+) {
+    var cancellationExpanded by rememberSaveable(booking.id) { mutableStateOf(false) }
     Column(verticalArrangement = Arrangement.spacedBy(5.dp), modifier = Modifier.fillMaxWidth()) {
         Text(booking.destinationLabel, style = MaterialTheme.typography.titleLarge)
         Text("From ${booking.pickupLabel}", style = MaterialTheme.typography.bodyMedium)
@@ -977,11 +1313,17 @@ private fun BookingRow(booking: Booking, onOpen: () -> Unit, onBookAgain: (() ->
         when (booking.dispatchStatus) {
             "waiting" -> Text("Waiting for the requested driver.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             "fallback" -> Text("The request is being offered to other available drivers.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            "cancelled_no_drivers" -> Text(
-                NO_DRIVER_CANCELLATION_MESSAGE,
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.error,
-            )
+            "cancelled_no_drivers" -> {
+                Text(
+                    if (cancellationExpanded) NO_DRIVER_CANCELLATION_MESSAGE else "All eligible drivers declined or were unavailable.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.error,
+                )
+                TextButton(
+                    onClick = { cancellationExpanded = !cancellationExpanded },
+                    modifier = Modifier.height(48.dp),
+                ) { Text(if (cancellationExpanded) "Hide cancellation details" else "Cancellation details") }
+            }
         }
         booking.dispatchMessage?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant) }
         if (booking.dispatchStatus != "cancelled_no_drivers") {
@@ -1000,7 +1342,12 @@ private fun BookingRow(booking: Booking, onOpen: () -> Unit, onBookAgain: (() ->
             TextButton(onClick = onOpen, modifier = Modifier.height(48.dp)) { Text("Ride details") }
             if (onBookAgain != null) {
                 TextButton(onClick = onBookAgain, modifier = Modifier.height(48.dp)) { Text("Book again") }
+            } else if (bookAgainDisabledReason != null) {
+                TextButton(onClick = {}, enabled = false, modifier = Modifier.height(48.dp)) { Text("Book again") }
             }
+        }
+        bookAgainDisabledReason?.let {
+            Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
 }

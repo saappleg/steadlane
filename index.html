@@ -28,8 +28,8 @@
     <link rel="manifest" href="./manifest.webmanifest">
     <link rel="icon" type="image/svg+xml" href="./assets/steadlane-icon.svg">
     <link rel="apple-touch-icon" href="./assets/steadlane-icon.svg">
-    <link rel="stylesheet" href="./src/styles.css?v=20">
-    <script type="module" src="./src/app.js?v=31"></script>
+    <link rel="stylesheet" href="./src/styles.css?v=22">
+    <script type="module" src="./src/app.js?v=33"></script>
   </head>
   <body>
     <a class="skip-link" href="#main-content">Skip to main content</a>
@@ -57,22 +57,6 @@
               hidden
             >Ride history</button>
             <button
-              id="nav-mode-customer"
-              class="nav-button"
-              type="button"
-              data-portal-mode="customer"
-              aria-pressed="false"
-              hidden
-            >Customer mode</button>
-            <button
-              id="nav-mode-driver"
-              class="nav-button"
-              type="button"
-              data-portal-mode="driver"
-              aria-pressed="true"
-              hidden
-            >Driver mode</button>
-            <button
               id="nav-driver"
               class="nav-button"
               type="button"
@@ -82,7 +66,36 @@
             >Driver requests</button>
             <span id="account-label" class="account-label" hidden></span>
             <button id="nav-signin" class="nav-button nav-button--signin" type="button" data-action="signin">Sign in</button>
-            <button id="sign-out-button" class="nav-button nav-button--signout" type="button" data-action="signout" hidden>Sign out</button>
+            <button id="install-app-button" class="nav-button nav-button--install" type="button" hidden>Install app</button>
+            <div id="nav-more" class="nav-more">
+              <button
+                id="nav-more-button"
+                class="nav-button nav-more__toggle"
+                type="button"
+                aria-expanded="false"
+                aria-controls="nav-more-menu"
+                hidden
+              >More</button>
+              <div id="nav-more-menu" class="nav-more__menu" hidden>
+                <button
+                  id="nav-mode-customer"
+                  class="nav-button"
+                  type="button"
+                  data-portal-mode="customer"
+                  aria-pressed="false"
+                  hidden
+                >Customer mode</button>
+                <button
+                  id="nav-mode-driver"
+                  class="nav-button"
+                  type="button"
+                  data-portal-mode="driver"
+                  aria-pressed="true"
+                  hidden
+                >Driver mode</button>
+                <button id="sign-out-button" class="nav-button nav-button--signout" type="button" data-action="signout" hidden>Sign out</button>
+              </div>
+            </div>
           </nav>
           <p id="header-beta-note" class="header-note">Passenger and driver beta</p>
         </div>
@@ -91,6 +104,13 @@
       <div id="offline-notice" class="offline-notice" role="status" aria-live="polite" hidden>
         <div class="page-shell offline-notice__inner">
           <p>You’re offline. Saved pages may open, but routes, fare quotes, and ride requests need a connection.</p>
+        </div>
+      </div>
+
+      <div id="pwa-update-notice" class="update-notice" role="status" aria-live="polite" hidden>
+        <div class="page-shell update-notice__inner">
+          <p>Update available. Refresh to load the newest version of Steadlane.</p>
+          <button id="pwa-update-button" class="button button--quiet" type="button">Refresh</button>
         </div>
       </div>
 
@@ -359,7 +379,7 @@
                 <div class="section-heading">
                   <div>
                     <p class="step-label">Trip details</p>
-                    <h2 id="booking-heading">Where and when?</h2>
+                    <h2 id="booking-heading" tabindex="-1">Where and when?</h2>
                   </div>
                 </div>
 
@@ -374,15 +394,20 @@
                       aria-autocomplete="list"
                       aria-expanded="false"
                       aria-controls="pickup-options"
-                      aria-describedby="pickup-help"
-                      autocomplete="street-address"
+                      aria-describedby="pickup-help pickup-error"
+                      autocomplete="off"
                       maxlength="160"
                       placeholder="Street address, terminal, or landmark"
                       required
                     >
                     <p id="pickup-help" class="input-hint">Choose from the suggestions. Pickup, stops, and destination must be in Ohio, Kentucky, or Indiana.</p>
+                    <p id="pickup-error" class="form-error field-error" role="alert" hidden></p>
                     <ul id="pickup-options" class="suggestion-list" role="listbox" aria-label="Pickup suggestions" hidden></ul>
                     <p id="pickup-search-status" class="input-hint address-search-status" role="status" aria-atomic="true"></p>
+                    <div class="location-actions">
+                      <button id="use-my-location-button" class="button button--quiet" type="button">Use my location</button>
+                      <p id="use-my-location-status" class="input-hint" role="status" aria-atomic="true"></p>
+                    </div>
                     <button id="pickup-full-search" class="button button--quiet address-full-search" type="button" aria-label="Search full address for pickup" hidden>Search full address</button>
                   </div>
 
@@ -396,16 +421,26 @@
                       aria-autocomplete="list"
                       aria-expanded="false"
                       aria-controls="destination-options"
-                      aria-describedby="destination-help"
+                      aria-describedby="destination-help destination-error"
                       autocomplete="off"
                       maxlength="160"
                       placeholder="Where should we take you?"
                       required
                     >
                     <p id="destination-help" class="input-hint">Choose a matching address from the suggestions.</p>
+                    <p id="destination-error" class="form-error field-error" role="alert" hidden></p>
                     <ul id="destination-options" class="suggestion-list" role="listbox" aria-label="Destination suggestions" hidden></ul>
                     <p id="destination-search-status" class="input-hint address-search-status" role="status" aria-atomic="true"></p>
                     <button id="destination-full-search" class="button button--quiet address-full-search" type="button" aria-label="Search full address for destination" hidden>Search full address</button>
+                  </div>
+
+                  <div id="recent-places" class="recent-places" aria-labelledby="recent-places-heading" hidden>
+                    <div class="recent-places__heading-row">
+                      <h3 id="recent-places-heading" class="recent-places__heading">Recent places</h3>
+                      <button id="recent-places-clear" class="button button--quiet recent-places__clear" type="button">Clear recent places</button>
+                    </div>
+                    <p class="input-hint">Places you chose on this device. Choose one to use it as pickup or destination.</p>
+                    <ul id="recent-places-list" class="recent-places__list" aria-label="Recent places"></ul>
                   </div>
 
                   <fieldset class="stops-fieldset">
@@ -505,7 +540,6 @@
 
                   <div id="route-status" class="route-status" role="status" aria-live="polite"></div>
                   <p id="route-loading" class="state-message state-message--loading" role="status" hidden>Finding a route…</p>
-                  <p id="route-empty" class="state-message" hidden>Choose a pickup and destination to find a route.</p>
                   <p id="route-error" class="state-message state-message--error" role="alert" hidden>We couldn’t find a route. Check both addresses and try again.</p>
 
                   <p class="input-hint">Your quote includes five extra minutes. After that, travel time costs $0.30/minute, prorated at one cent per two seconds. Stop waits are excluded. Pay separately after the ride. A failed extra payment pauses new bookings until paid. Extra balances under $0.50 are waived.</p>
@@ -521,7 +555,7 @@
                 <div class="section-heading section-heading--estimate">
                   <div>
                     <p class="step-label">Route fare</p>
-                    <h2 id="quote-heading">Your estimate</h2>
+                    <h2 id="quote-heading" tabindex="-1">Your estimate</h2>
                   </div>
                 </div>
 
@@ -551,8 +585,11 @@
                     <p>Choose addresses and a pickup time to get a route and fare estimate.</p>
                 </div>
                 <p id="quote-loading" class="state-message state-message--loading" role="status" hidden>Calculating your fare…</p>
-                <p id="quote-error" class="state-message state-message--error" role="alert" hidden>We couldn’t calculate a fare. Please try again.</p>
-                <p id="quote-expired" class="state-message state-message--warning" role="alert" hidden>This fare estimate has expired. Request a new estimate before continuing.</p>
+                <p id="quote-error" class="state-message state-message--error" hidden>We couldn’t calculate a fare. Please try again.</p>
+                <div id="quote-expired" class="state-message state-message--warning quote-expired" role="alert" hidden>
+                  <p>This fare estimate has expired. Request a new estimate before continuing.</p>
+                  <button id="quote-refresh-button" class="button button--quiet" type="button">Refresh fare</button>
+                </div>
 
                 <div id="quote-details" class="quote-details" hidden>
                   <dl class="trip-review" aria-label="Trip review">
@@ -720,7 +757,7 @@
             <div class="history-heading">
               <div>
                 <p class="step-label">Your trips</p>
-                <h2 id="history-heading">Ride history</h2>
+                <h2 id="history-heading" tabindex="-1">Ride history</h2>
               </div>
             </div>
             <section id="ride-tracking-section" class="ride-tracking-section" aria-labelledby="ride-tracking-heading">
@@ -835,6 +872,7 @@
             <p id="history-loading" class="state-message state-message--loading" role="status" hidden>Loading your rides…</p>
             <p id="history-empty" class="state-message" hidden>You don’t have any rides yet.</p>
             <p id="history-error" class="state-message state-message--error" role="alert" hidden>We couldn’t load your rides. Try again.</p>
+            <button id="history-retry-button" class="button button--quiet" type="button" hidden>Retry loading rides</button>
             <ul id="history-list" class="ride-history-list" aria-label="Your rides" hidden></ul>
             <template id="ride-history-template">
               <li class="history-item">
@@ -904,8 +942,8 @@
             <div class="view-intro">
               <div>
                 <p class="eyebrow">Passenger support</p>
-                <h2 id="support-heading">How can we help?</h2>
-                <p class="intro__copy">Send a message about your account or a ride.</p>
+                <h2 id="support-heading" tabindex="-1">How can we help?</h2>
+                <p class="intro__copy">Send a message about your account or a ride. <strong>Ask Steadlane</strong> gives an automated reply and can send your message to the Steadlane owner. <strong>Contact Steadlane</strong> sends a support request directly to the Steadlane team.</p>
               </div>
             </div>
 
@@ -1018,7 +1056,7 @@
             <div class="view-intro">
               <div>
                 <p class="eyebrow">Driver access</p>
-                <h2 id="driver-access-heading">Request access to drive</h2>
+                <h2 id="driver-access-heading" tabindex="-1">Request access to drive</h2>
                 <p class="intro__copy">Use the name, email, and phone number already on your account. No extra application details or documents are collected here.</p>
               </div>
             </div>
@@ -1045,7 +1083,7 @@
           <div class="view-intro">
             <div>
               <p class="eyebrow">Driver workspace</p>
-              <h1 id="driver-heading">Ride requests</h1>
+              <h1 id="driver-heading" tabindex="-1">Ride requests</h1>
               <p class="intro__copy">Review trip details and accept or decline each request.</p>
             </div>
             <p id="driver-account-label" class="role-label">Driver account</p>
@@ -1144,6 +1182,7 @@
             <p id="driver-loading" class="state-message state-message--loading" role="status" hidden>Loading requests…</p>
             <p id="driver-empty" class="state-message" hidden>No active rides are assigned to you, and no new requests are waiting.</p>
             <p id="driver-error" class="state-message state-message--error" role="alert" hidden>We couldn’t load requests. Try again.</p>
+            <button id="driver-retry-button" class="button button--quiet" type="button" hidden>Retry loading requests</button>
             <ul id="driver-list" class="driver-request-list" aria-label="Active rides and new ride requests" hidden></ul>
             <p id="driver-action-status" class="form-status" role="status" aria-live="polite"></p>
           </section>
@@ -1455,6 +1494,22 @@
             </dl>
             <button id="assigned-driver-dialog-retry" class="button button--quiet" type="button" hidden>Retry driver details</button>
             <button id="assigned-driver-dialog-close" class="button button--quiet" type="button">Close details</button>
+          </div>
+        </dialog>
+
+        <dialog id="receipt-dialog" class="receipt-dialog" aria-labelledby="receipt-dialog-heading">
+          <div class="receipt-dialog__content">
+            <p class="step-label">Ride receipt</p>
+            <h2 id="receipt-dialog-heading">Copy your receipt</h2>
+            <p id="receipt-dialog-copy" class="input-hint">Copy failed in this browser. Select or copy the receipt text below.</p>
+            <label class="form-field" for="receipt-dialog-text">
+              <span>Receipt text</span>
+              <textarea id="receipt-dialog-text" rows="10" readonly></textarea>
+            </label>
+            <div class="request-actions">
+              <button id="receipt-dialog-select" class="button button--primary" type="button">Select text</button>
+              <button id="receipt-dialog-close" class="button button--quiet" type="button">Close</button>
+            </div>
           </div>
         </dialog>
 

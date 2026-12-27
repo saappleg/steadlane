@@ -30,18 +30,12 @@ class SteadlaneMessagingService : FirebaseMessagingService() {
         val body = message.notification?.body ?: message.data["body"] ?: "Open Steadlane to check your ride."
         val tag = message.data["tag"] ?: "steadlane-ride-status"
 
-        val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val channel = NotificationChannel(
-                CHANNEL_ID,
-                "Ride updates",
-                NotificationManager.IMPORTANCE_HIGH,
-            )
-            manager.createNotificationChannel(channel)
-        }
+        ensureNotificationChannel(this)
         val intent = Intent(this, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
             message.data["url"]?.takeIf { it.isNotBlank() }?.let { putExtra(NotificationLinks.EXTRA_URL, it) }
+            NotificationLinks.normalizeBookingId(message.data["bookingId"])
+                ?.let { putExtra(NotificationLinks.EXTRA_BOOKING_ID, it) }
             putExtra(NotificationLinks.EXTRA_TAG, tag)
         }
         val pendingIntent = PendingIntent.getActivity(
@@ -54,17 +48,35 @@ class SteadlaneMessagingService : FirebaseMessagingService() {
             .setSmallIcon(R.drawable.ic_steadlane)
             .setContentTitle(title)
             .setContentText(body)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+            .setCategory(NotificationCompat.CATEGORY_STATUS)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setWhen(System.currentTimeMillis())
+            .setShowWhen(true)
             .setAutoCancel(true)
             .setContentIntent(pendingIntent)
             .build()
-        manager.notify(tag.hashCode(), notification)
+        (getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).notify(tag.hashCode(), notification)
     }
 
     companion object {
-        private const val CHANNEL_ID = "steadlane_ride_updates"
+        const val CHANNEL_ID = "steadlane_ride_updates"
+        private const val CHANNEL_NAME = "Ride updates"
         private const val PREFS_NAME = "steadlane_fcm"
         private const val KEY_TOKEN = "token"
+
+        /** Creates the ride-updates channel early so background FCM notifications use it. */
+        fun ensureNotificationChannel(context: Context) {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+            val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            manager.createNotificationChannel(
+                NotificationChannel(
+                    CHANNEL_ID,
+                    CHANNEL_NAME,
+                    NotificationManager.IMPORTANCE_HIGH,
+                ),
+            )
+        }
 
         fun savePendingFcmToken(context: Context, token: String) {
             context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)

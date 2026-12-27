@@ -57,6 +57,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
@@ -98,6 +99,7 @@ import now.steadlane.app.ui.components.FeatureClosed
 import now.steadlane.app.ui.components.LoadingMessage
 import now.steadlane.app.ui.components.RouteMapPanel
 import now.steadlane.app.ui.components.RideMetricWell
+import now.steadlane.app.ui.components.responsiveMapHeightDp
 import now.steadlane.app.ui.components.ScreenContent
 import now.steadlane.app.ui.components.ScreenHeading
 import now.steadlane.app.ui.components.SolidPanel
@@ -107,7 +109,7 @@ import java.util.Locale
 import java.util.UUID
 import java.time.Instant
 
-private val activeRideStatuses = setOf("assigned", "driver_en_route", "arrived", "in_progress")
+internal val activeRideStatuses = setOf("assigned", "driver_en_route", "arrived", "in_progress")
 
 @Composable
 internal fun RideDetailScreen(
@@ -379,7 +381,7 @@ internal fun RideDetailScreen(
                     stops = ride.stops,
                     driverLocation = tracking?.location?.let { now.steadlane.app.data.MapLocation(it.latitude, it.longitude) },
                     mapDescription = "Map showing the ride route${if (tracking?.location != null) " and the driver's latest shared location" else ""}.",
-                    heightDp = if (mapLedActiveRide) 400 else 360,
+                    heightDp = responsiveMapHeightDp(maxDp = if (mapLedActiveRide) 400 else 360),
                     overlay = if (liveTrackActive && graph.config.driverTrackingEnabled) {
                         {
                             tracking?.let { liveTracking ->
@@ -436,37 +438,42 @@ internal fun RideDetailScreen(
                 Text("${ride.passengerCount} passenger${if (ride.passengerCount == 1) "" else "s"}", style = MaterialTheme.typography.bodyMedium)
                 if (mapLedActiveRide) {
                     ride.driverName?.let { Text("Driver · $it", style = MaterialTheme.typography.bodyMedium) }
+                } else {
                     ride.requestedDriverName?.let { Text("Requested driver · $it", style = MaterialTheme.typography.bodyMedium) }
+                    ride.driverName?.let { Text("Driver · $it", style = MaterialTheme.typography.bodyMedium) }
                 }
-                if (!mapLedActiveRide || rideDetailsExpanded) {
-                    if (!mapLedActiveRide) ride.requestedDriverName?.let { Text("Requested driver · $it", style = MaterialTheme.typography.bodyMedium) }
-                    if (!mapLedActiveRide) ride.driverName?.let { Text("Driver · $it", style = MaterialTheme.typography.bodyMedium) }
-                    when (ride.dispatchStatus) {
-                        "waiting" -> Text("Waiting for your requested driver.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        "fallback" -> Text("The request is being offered to other available drivers.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        "cancelled_no_drivers" -> Text(
-                            NO_DRIVER_CANCELLATION_MESSAGE,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.error,
-                        )
-                    }
-                    if (ride.dispatchStatus != "cancelled_no_drivers") {
-                        ride.dispatchMessage?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant) }
-                    }
-                    if (ride.dispatchStatus != "cancelled_no_drivers") {
-                        ride.cancellationReason?.let { Text("Cancellation reason · $it", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error) }
-                    }
-                    Text(
-                        ride.fareTotalCents?.let { "Fare record: ${formatMoneyCents(it, ride.currency)}" } ?: "Fare record unavailable",
+                // Fare, payment and dispatch status stay visible while a ride is
+                // active; only secondary details sit behind the details toggle.
+                when (ride.dispatchStatus) {
+                    "waiting" -> Text("Waiting for your requested driver.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    "fallback" -> Text("The request is being offered to other available drivers.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    "cancelled_no_drivers" -> Text(
+                        NO_DRIVER_CANCELLATION_MESSAGE,
                         style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.error,
                     )
-                    Text(paymentStatusLabel(ride.paymentStatus), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
+                if (ride.dispatchStatus != "cancelled_no_drivers") {
+                    ride.dispatchMessage?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                }
+                Text(
+                    ride.fareTotalCents?.let { "Fare record: ${formatMoneyCents(it, ride.currency)}" } ?: "Fare record unavailable",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+                Text(paymentStatusLabel(ride.paymentStatus), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 if (mapLedActiveRide) {
                     TextButton(
                         onClick = { rideDetailsExpanded = !rideDetailsExpanded },
                         modifier = Modifier.height(48.dp),
                     ) { Text(if (rideDetailsExpanded) "Hide ride details" else "More ride details") }
+                    if (rideDetailsExpanded) {
+                        ride.requestedDriverName?.let { Text("Requested driver · $it", style = MaterialTheme.typography.bodyMedium) }
+                        if (ride.dispatchStatus != "cancelled_no_drivers") {
+                            ride.cancellationReason?.let { Text("Cancellation reason · $it", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error) }
+                        }
+                    }
+                } else if (ride.dispatchStatus != "cancelled_no_drivers") {
+                    ride.cancellationReason?.let { Text("Cancellation reason · $it", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error) }
                 }
             }
 
@@ -500,7 +507,11 @@ internal fun RideDetailScreen(
                                 }
                             }
                             Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                                Text(driver.displayName, style = MaterialTheme.typography.headlineSmall)
+                                Text(
+                                    driver.displayName,
+                                    style = MaterialTheme.typography.headlineSmall,
+                                    modifier = Modifier.semantics { heading() },
+                                )
                                 Text("From ${driver.hometown}", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                         }
@@ -956,7 +967,11 @@ internal fun RideDetailScreen(
                 if (!graph.config.driverTrackingEnabled) {
                     FeatureClosed("Live tracking is closed", "Live driver location and arrival estimates stay unavailable until the tracking launch gate passes.")
                 } else {
-                    Text("Live ride updates", style = MaterialTheme.typography.headlineSmall)
+                    Text(
+                        "Live ride updates",
+                        style = MaterialTheme.typography.headlineSmall,
+                        modifier = Modifier.semantics { heading() },
+                    )
                     Text("Updates refresh while this ride is open. Location appears only when the driver shares it.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     if (trackingError != null) ErrorMessage(trackingError!!)
                     val liveTracking = tracking
@@ -999,7 +1014,11 @@ internal fun RideDetailScreen(
                     }
             if (tracking?.activity?.isNotEmpty() == true) {
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text("Ride activity", style = MaterialTheme.typography.titleLarge)
+                            Text(
+                                "Ride activity",
+                                style = MaterialTheme.typography.titleLarge,
+                                modifier = Modifier.semantics { heading() },
+                            )
                             tracking?.activity.orEmpty().forEachIndexed { index, activity ->
                                 Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                                     Text(statusLabel(activity.status), style = MaterialTheme.typography.titleMedium)
@@ -1032,14 +1051,27 @@ internal fun RideDetailScreen(
             if (graph.config.supportTicketsEnabled) {
                 TextButton(onClick = { showSupport = true }, modifier = Modifier.height(48.dp)) { Text("Contact ride support") }
             }
-            if (!driverMode && ride.isOwnRequest == true && onBookAgain != null &&
+            val bookAgainEligible = !driverMode && ride.isOwnRequest == true && onBookAgain != null &&
                 ride.status in setOf("completed", "cancelled", "declined") &&
-                ride.pickupLabel.isNotBlank() && ride.destinationLabel.isNotBlank() && ride.stops.isEmpty()
-            ) {
-                Button(
-                    onClick = { onBookAgain(ride) },
-                    modifier = Modifier.fillMaxWidth().height(52.dp),
-                ) { Text("Book again") }
+                ride.pickupLabel.isNotBlank() && ride.destinationLabel.isNotBlank()
+            if (bookAgainEligible) {
+                if (ride.stops.isEmpty()) {
+                    Button(
+                        onClick = { onBookAgain(ride) },
+                        modifier = Modifier.fillMaxWidth().height(52.dp),
+                    ) { Text("Book again") }
+                } else {
+                    OutlinedButton(
+                        onClick = {},
+                        enabled = false,
+                        modifier = Modifier.fillMaxWidth().height(52.dp),
+                    ) { Text("Book again") }
+                    Text(
+                        BOOK_AGAIN_STOPS_REASON,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
             }
             if (!driverMode && ride.isOwnRequest == true) {
                 RideCompletionActions(graph, ride) { updated -> booking = updated }
@@ -1365,7 +1397,7 @@ private fun RideCompletionActions(
                     tip?.status == "transferred" -> Text("Tip sent · ${tip?.amountCents?.let { formatMoneyCents(it.toLong(), tip?.currency ?: "USD") } ?: "amount unavailable"}", style = MaterialTheme.typography.titleMedium)
                     tip?.status == "pending" || tip?.status == "transfer_pending" -> {
                         Text("Your tip is processing. No second payment will be requested.", style = MaterialTheme.typography.bodyMedium)
-                        TextButton(onClick = ::refreshTipStatus, enabled = !tipBusy, modifier = Modifier.height(44.dp)) {
+                        TextButton(onClick = ::refreshTipStatus, enabled = !tipBusy, modifier = Modifier.height(48.dp)) {
                             Text(if (tipBusy) "Checking tip…" else "Check tip status")
                         }
                     }
@@ -1507,7 +1539,11 @@ internal fun SupportScreen(
             FeatureClosed("AI support is closed", "An assistant and owner escalation will appear here after support is enabled.")
         }
         if (graph.config.supportTicketsEnabled) {
-        Text("Previous support tickets", style = MaterialTheme.typography.headlineSmall)
+        Text(
+            "Previous support tickets",
+            style = MaterialTheme.typography.headlineSmall,
+            modifier = Modifier.semantics { heading() },
+        )
         if (loading && tickets == null) LoadingMessage("Loading support requests…")
         error?.let { ErrorMessage(it, ::loadTickets) }
         val rows = tickets.orEmpty()
@@ -1560,7 +1596,11 @@ private fun SupportAssistantPanel(graph: AppGraph, bookingId: String?) {
     }
 
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Text("AI support", style = MaterialTheme.typography.titleLarge)
+        Text(
+            "AI support",
+            style = MaterialTheme.typography.titleLarge,
+            modifier = Modifier.semantics { heading() },
+        )
         Text("Your message is saved in a private conversation. A human review may be requested; email acceptance is reported after sending. For immediate danger, call 911.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         status?.let { Text("Conversation · ${it.replace('_', ' ')}", style = MaterialTheme.typography.labelLarge, color = if (it == "escalated") MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.primary) }
         alertDeliveryStatus?.let { deliveryStatus ->
@@ -1600,7 +1640,7 @@ private fun SupportAssistantPanel(graph: AppGraph, bookingId: String?) {
         } else {
             EmptyMessage("No support conversation yet", "Send a message to start a private conversation.")
         }
-        if (conversationId != null) TextButton(onClick = ::refreshConversation, enabled = !loading, modifier = Modifier.height(44.dp)) { Text(if (loading) "Refreshing conversation…" else "Refresh owner replies") }
+        if (conversationId != null) TextButton(onClick = ::refreshConversation, enabled = !loading, modifier = Modifier.height(48.dp)) { Text(if (loading) "Refreshing conversation…" else "Refresh owner replies") }
         OutlinedTextField(
             value = input,
             onValueChange = { next ->

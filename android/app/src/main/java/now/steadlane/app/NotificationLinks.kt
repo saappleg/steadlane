@@ -34,12 +34,14 @@ internal object NotificationLinks {
             "driver-panel" -> NotificationTarget.DRIVER_PANEL
             else -> return null
         }
-        val id = bookingId?.trim()?.takeIf(::isUuid) ?: bookingIdFromTag(tag)
+        val id = normalizeBookingId(bookingId) ?: bookingIdFromTag(tag)
         return NotificationDestination(target, id)
     }
 
     fun bookingIdFromTag(tag: String?): String? =
         tag?.trim()?.let { TAG_ID_PATTERN.find(it)?.groupValues?.getOrNull(1) }?.takeIf(::isUuid)
+
+    fun normalizeBookingId(value: String?): String? = value?.trim()?.takeIf(::isUuid)
 
     private fun isUuid(value: String): Boolean = UUID_PATTERN.matches(value)
 }
