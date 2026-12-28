@@ -8,7 +8,7 @@ The app connects to the production Cloudflare Worker at `https://steadlane.sappl
 
 Supabase sessions are encrypted at rest with a non-exportable Android Keystore key. Email confirmation and password recovery use browser redirects to the Worker website root. There is no Android app link callback: complete the email confirmation or password change in the browser, return to this app, and sign in. Supabase Auth’s redirect URL allowlist must include `https://steadlane.sapplegater.workers.dev/`; the live allowlist and signed-in native email flows have not been verified from this build environment.
 
-The server remains authoritative for role and permissions. Passenger-only accounts see Customer mode. Driver accounts can switch between Customer and Driver navigation; the switch changes screens only and never changes the authenticated profile or token. The Worker code allows passenger and driver profiles to use customer endpoints, while the pending database migration updates the customer RPC role checks and retains `auth.uid()` ownership filters. That migration has not been applied, and the Worker changes have not been deployed to Production. Production booking, lifecycle, tracking, earnings, support, and Stripe actions remain unavailable while their launch gates are false.
+The server remains authoritative for role and permissions. Passenger-only accounts see Customer mode. Driver accounts can switch between Customer and Driver navigation; the switch changes screens only and never changes the authenticated profile or token. Live production switches and release state are listed in the root README. The current signed beta is `0.1.0-beta.31`.
 
 ## Ride location and notifications
 
@@ -16,7 +16,7 @@ Driver location sharing starts only from the visible ride screen for an assigned
 
 Passenger tracking refreshes while the active ride detail screen is open. The app can show an ongoing ride notification. Android may promote it to a Live Update on eligible devices; the standard ongoing notification remains the fallback. A device’s system policy controls promotion.
 
-Driver fare history is labeled as gross and provisional. The app does not estimate net earnings or payouts.
+Driver earnings show take-home pay after fees. Active offers keep the upfront estimate until the ride completes.
 
 ## Build
 

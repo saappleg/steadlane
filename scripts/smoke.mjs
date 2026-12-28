@@ -123,9 +123,8 @@ await check("Google static map proxy returns a private PNG", async () => {
   });
   const contentType = response.headers.get("content-type") || "";
   const cacheControl = response.headers.get("cache-control") || "";
-  const bytes = response.status === 200 ? (await response.arrayBuffer()).byteLength : 0;
-  await response.body?.cancel();
   assert(response.status === 200, `status ${response.status}`);
+  const bytes = (await response.arrayBuffer()).byteLength;
   assert(/^image\//.test(contentType), `content-type ${contentType || "missing"}`);
   assert(bytes > 1000, `image size ${bytes}`);
   assert(/no-store/.test(cacheControl), `cache-control ${cacheControl || "missing"}`);
