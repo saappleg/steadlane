@@ -23,10 +23,18 @@ internal fun buildDriverStatementCsv(earnings: DriverEarnings, generatedAt: Inst
     rows.add(listOf("Completed rides", earnings.summary.completedRideCount.toString()))
     rows.add(
         listOf(
-            "Gross completed fares",
+            "Take-home pay",
+            plainMoney(earnings.summary.takeHomePayCents),
+            earnings.summary.currency,
+            earnings.summary.takeHomeDescription,
+        ),
+    )
+    rows.add(
+        listOf(
+            "Gross passenger fares",
             plainMoney(earnings.summary.grossCompletedFareCents),
             earnings.summary.currency,
-            "Not net earnings or a payout.",
+            "Before booking fees and Stripe fees.",
         ),
     )
     earnings.transferredTips?.let { tips ->
@@ -41,7 +49,12 @@ internal fun buildDriverStatementCsv(earnings: DriverEarnings, generatedAt: Inst
         )
     }
     rows.add(emptyList())
-    rows.add(listOf("Type", "Date", "Booking ID", "Pickup", "Destination", "Payment status", "Amount", "Currency", "Note"))
+    rows.add(
+        listOf(
+            "Type", "Date", "Booking ID", "Pickup", "Destination", "Payment status", "Take-home (USD)",
+            "Passenger fare (USD)", "Booking fee (USD)", "Stripe fee (USD)", "Stripe fee source", "Currency", "Note",
+        ),
+    )
     earnings.activity.forEach { row ->
         rows.add(
             listOf(
@@ -51,9 +64,13 @@ internal fun buildDriverStatementCsv(earnings: DriverEarnings, generatedAt: Inst
                 row.pickupLabel,
                 row.destinationLabel,
                 row.paymentStatus.orEmpty(),
+                plainMoney(row.takeHomePayCents),
                 plainMoney(row.grossFareCents),
+                plainMoney(row.bookingFeeCents),
+                plainMoney(row.stripeFeeCents),
+                if (row.stripeFeeEstimated) "Estimated" else "Stripe reported",
                 row.currency,
-                if (row.provisional) "Provisional gross fare" else "Gross fare",
+                if (row.provisional) "Provisional take-home pay" else "Take-home pay",
             ),
         )
     }

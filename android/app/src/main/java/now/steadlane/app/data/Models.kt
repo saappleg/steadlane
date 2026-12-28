@@ -447,6 +447,9 @@ data class EarningsSummary(
     val grossCompletedFareCents: Long,
     val description: String,
     val provisional: Boolean,
+    val takeHomePayCents: Long = grossCompletedFareCents,
+    val estimatedStripeFeeCount: Int = 0,
+    val takeHomeDescription: String = description,
 )
 
 data class EarningsRow(
@@ -458,6 +461,11 @@ data class EarningsRow(
     val destinationLabel: String,
     val paymentStatus: String?,
     val provisional: Boolean,
+    val bookingFeeCents: Long = 0,
+    val stripeFeeCents: Long = 0,
+    val stripeFeeEstimated: Boolean = true,
+    val pickupFeeCents: Long = 0,
+    val takeHomePayCents: Long = grossFareCents,
 )
 
 data class DriverEarnings(

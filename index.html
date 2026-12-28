@@ -29,7 +29,7 @@
     <link rel="icon" type="image/svg+xml" href="./assets/steadlane-icon.svg">
     <link rel="apple-touch-icon" href="./assets/steadlane-icon.svg">
     <link rel="stylesheet" href="./src/styles.css?v=26">
-    <script type="module" src="./src/app.js?v=38"></script>
+    <script type="module" src="./src/app.js?v=39"></script>
   </head>
   <body>
     <a class="skip-link" href="#main-content">Skip to main content</a>
@@ -1345,8 +1345,8 @@
             <div class="section-heading">
               <div>
                 <p class="step-label">Completed rides</p>
-                <h2 id="driver-earnings-heading">Gross earnings</h2>
-                <p id="driver-earnings-description" class="driver-earnings-description">Amounts are provisional gross fares, not take-home pay or a payout.</p>
+                <h2 id="driver-earnings-heading">Take-home pay</h2>
+                <p id="driver-earnings-description" class="driver-earnings-description">Take-home pay after booking fees and Stripe fees. Rides without a recorded Stripe fee use an estimate. Not a payout.</p>
               </div>
               <button
                 id="driver-earnings-refresh"
@@ -1363,17 +1363,21 @@
                 disabled
               >Download statement (CSV)</button>
             </div>
-            <p id="driver-earnings-loading" class="state-message state-message--loading" role="status" hidden>Loading gross earnings…</p>
-            <p id="driver-earnings-empty" class="state-message" hidden>No completed rides have earnings to show for this period.</p>
-            <p id="driver-earnings-disabled" class="state-message" role="status" hidden>Gross earnings are not available right now.</p>
+            <p id="driver-earnings-loading" class="state-message state-message--loading" role="status" hidden>Loading take-home pay…</p>
+            <p id="driver-earnings-empty" class="state-message" hidden>No completed rides have take-home pay to show for this period.</p>
+            <p id="driver-earnings-disabled" class="state-message" role="status" hidden>Take-home pay is not available right now.</p>
             <p id="driver-earnings-stale" class="state-message state-message--stale" role="status" hidden>
               Showing the last available figures from <time id="driver-earnings-last-updated"></time>.
             </p>
-            <p id="driver-earnings-error" class="state-message state-message--error" role="alert" hidden>We couldn’t load gross earnings. Try again.</p>
+            <p id="driver-earnings-error" class="state-message state-message--error" role="alert" hidden>We couldn’t load take-home pay. Try again.</p>
             <dl id="driver-earnings-summary" class="driver-earnings-summary" hidden>
               <div class="driver-earnings-summary__gross">
-                <dt>Gross earnings</dt>
-                <dd><output id="driver-earnings-gross" aria-label="Gross earnings"></output></dd>
+                <dt>Take-home pay</dt>
+                <dd><output id="driver-earnings-take-home" aria-label="Take-home pay"></output></dd>
+              </div>
+              <div>
+                <dt>Gross passenger fares</dt>
+                <dd id="driver-earnings-gross"></dd>
               </div>
               <div>
                 <dt>Period</dt>
@@ -1409,10 +1413,11 @@
                   <div>
                     <p data-driver-earnings-route></p>
                     <time data-driver-earnings-time></time>
+                    <p class="input-hint" data-driver-earnings-fees></p>
                   </div>
                   <p class="driver-earnings-activity-gross">
-                    <span>Gross fare</span>
-                    <output data-driver-earnings-gross></output>
+                    <span data-driver-earnings-take-home-label>Take-home</span>
+                    <output data-driver-earnings-take-home></output>
                   </p>
                   <p class="driver-earnings-payment-status">
                     <span>Payment status</span>

@@ -111,7 +111,12 @@ class PassengerToolsTest {
     @Test
     fun driverStatementIncludesSummaryActivityAndTips() {
         val earnings = DriverEarnings(
-            summary = EarningsSummary("USD", 1, 1234, "Gross completed fares; not take-home pay or a payout.", false),
+            summary = EarningsSummary(
+                "USD", 1, 1234, "Gross completed fares; not take-home pay or a payout.", false,
+                takeHomePayCents = 1146,
+                estimatedStripeFeeCount = 0,
+                takeHomeDescription = "Take-home pay after booking fees and Stripe fees. Rides without a recorded Stripe fee use an estimate. Not a payout.",
+            ),
             activity = listOf(
                 EarningsRow(
                     bookingId = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb1",
@@ -122,6 +127,11 @@ class PassengerToolsTest {
                     destinationLabel = "Main St, Apt 2",
                     paymentStatus = "paid",
                     provisional = false,
+                    bookingFeeCents = 60,
+                    stripeFeeCents = 28,
+                    stripeFeeEstimated = false,
+                    pickupFeeCents = 0,
+                    takeHomePayCents = 1146,
                 ),
             ),
             transferredTips = TransferredTipEarnings(
@@ -134,7 +144,9 @@ class PassengerToolsTest {
         val csv = buildDriverStatementCsv(earnings, Instant.parse("2026-12-27T12:00:00Z"))
         assertTrue(csv.contains("Steadlane driver statement"))
         assertTrue(csv.contains("Generated,2026-12-27T12:00:00Z"))
-        assertTrue(csv.contains("Gross completed fares,12.34,USD,Not net earnings or a payout."))
+        assertTrue(csv.contains("Take-home pay,11.46,USD,Take-home pay after booking fees and Stripe fees. Rides without a recorded Stripe fee use an estimate. Not a payout."))
+        assertTrue(csv.contains("Gross passenger fares,12.34,USD,Before booking fees and Stripe fees."))
+        assertTrue(csv.contains("Ride,2026-12-20T18:00:00Z,bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb1,\"'=HYPERLINK(\"\"http://bad\"\")\",\"Main St, Apt 2\",paid,11.46,12.34,0.60,0.28,Stripe reported,USD,Take-home pay"))
         assertTrue(csv.contains("Confirmed tips transferred,1,2.50,USD"))
         assertTrue(csv.contains("\"'=HYPERLINK(\"\"http://bad\"\")\""))
         assertTrue(csv.contains("\"Main St, Apt 2\""))

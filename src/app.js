@@ -1,7 +1,7 @@
 import { travelTime, elapsedLabel } from "./travel-time.js?v=32";
 import { createAuthClient } from "./auth.js?v=32";
 import { getLocale, quickMessageText as localizedQuickMessageText, t } from "./i18n.js";
-import { createBookingApi } from "./booking-api.js?v=27";
+import { createBookingApi } from "./booking-api.js?v=28";
 import { createRouteMap } from "./map.js?v=32";
 
 const $ = (selector) => document.querySelector(selector);
@@ -1377,6 +1377,7 @@ function clearPassengerSessionState() {
   $("#ride-tracking-distance").textContent = "";
   $("#ride-tracking-eta").textContent = "";
   $("#ride-tracking-driver").textContent = "";
+  $("#driver-earnings-take-home").textContent = "";
   $("#driver-earnings-gross").textContent = "";
   $("#driver-earnings-period").textContent = "";
   $("#driver-earnings-completed-ride-count").textContent = "";
@@ -5390,10 +5391,15 @@ function renderDriverEarnings(result, fetchedAt = Date.now()) {
     !summary || !Array.isArray(rows) ||
     summary.provisional !== true ||
     !Number.isSafeInteger(summary.grossCompletedFareCents) || summary.grossCompletedFareCents < 0 ||
-    !Number.isSafeInteger(summary.completedRideCount) || summary.completedRideCount < 0
+    !Number.isSafeInteger(summary.takeHomePayCents) || summary.takeHomePayCents < 0 ||
+    !Number.isSafeInteger(summary.estimatedStripeFeeCount) || summary.estimatedStripeFeeCount < 0 ||
+    summary.estimatedStripeFeeCount > summary.completedRideCount ||
+    !Number.isSafeInteger(summary.completedRideCount) || summary.completedRideCount < 0 ||
+    typeof summary.takeHomeDescription !== "string"
   ) throw new Error(t("The earnings response is incomplete.", "La respuesta de ganancias está incompleta."));
   const currency = /^[A-Z]{3}$/.test(summary.currency) ? summary.currency : "USD";
-  text("#driver-earnings-description", summary.description || t("Amounts are provisional gross fares, not take-home pay or a payout.", "Los importes son tarifas brutas provisionales, no ingresos netos ni un pago."));
+  text("#driver-earnings-description", summary.takeHomeDescription || t("Take-home pay after booking fees and Stripe fees. Rides without a recorded Stripe fee use an estimate. Not a payout.", "Pago neto después de cargos de reserva y comisiones de Stripe. Los viajes sin una comisión de Stripe registrada usan una estimación. No es un pago."));
+  text("#driver-earnings-take-home", formatCurrency(summary.takeHomePayCents / 100, currency));
   text("#driver-earnings-gross", formatCurrency(summary.grossCompletedFareCents / 100, currency));
   text("#driver-earnings-period", t("All completed rides", "Todos los viajes completados"));
   text("#driver-earnings-completed-ride-count", String(summary.completedRideCount));
@@ -5419,7 +5425,13 @@ function renderDriverEarnings(result, fetchedAt = Date.now()) {
   for (const row of rows) {
     if (
       !row || row.provisional !== true || typeof row.bookingId !== "string" ||
-      !Number.isSafeInteger(row.grossFareCents) || row.grossFareCents < 0
+      !Number.isSafeInteger(row.grossFareCents) || row.grossFareCents < 0 ||
+      !Number.isSafeInteger(row.bookingFeeCents) || row.bookingFeeCents < 0 ||
+      !Number.isSafeInteger(row.stripeFeeCents) || row.stripeFeeCents < 0 ||
+      typeof row.stripeFeeEstimated !== "boolean" ||
+      !Number.isSafeInteger(row.pickupFeeCents) || row.pickupFeeCents < 0 ||
+      !Number.isSafeInteger(row.takeHomePayCents) || row.takeHomePayCents < 0 ||
+      row.takeHomePayCents !== Math.max(0, row.grossFareCents - row.bookingFeeCents - row.stripeFeeCents) + row.pickupFeeCents
     ) continue;
     const fragment = template.content.cloneNode(true);
     fragment.querySelector("li").dataset.bookingId = row.bookingId;
@@ -5429,7 +5441,24 @@ function renderDriverEarnings(result, fetchedAt = Date.now()) {
     time.dateTime = Number.isFinite(date.getTime()) ? date.toISOString() : "";
     time.textContent = Number.isFinite(date.getTime()) ? formatPickupTime(date) : t("Completion time unavailable", "Hora de finalización no disponible");
     const rowCurrency = /^[A-Z]{3}$/.test(row.currency) ? row.currency : currency;
-    fragment.querySelector("[data-driver-earnings-gross]").textContent = formatCurrency(row.grossFareCents / 100, rowCurrency);
+    const money = (cents) => formatCurrency(cents / 100, rowCurrency);
+    const feesCents = row.bookingFeeCents + row.stripeFeeCents;
+    const pickupNote = row.pickupFeeCents > 0
+      ? t(` Includes the ${money(row.pickupFeeCents)} approved pickup fee.`, ` Incluye el cargo de recogida aprobado de ${money(row.pickupFeeCents)}.`)
+      : "";
+    fragment.querySelector("[data-driver-earnings-take-home-label]").textContent = row.stripeFeeEstimated
+      ? t("Est. take-home", "Pago neto est.")
+      : t("Take-home", "Pago neto");
+    fragment.querySelector("[data-driver-earnings-take-home]").textContent = money(row.takeHomePayCents);
+    fragment.querySelector("[data-driver-earnings-fees]").textContent = row.stripeFeeEstimated
+      ? t(
+        `Passenger fare ${money(row.grossFareCents)}. Est. after ${money(feesCents)} fees: ${money(row.bookingFeeCents)} booking fee + ${money(row.stripeFeeCents)} Stripe fee.${pickupNote} Stripe fee is estimated until the card payment settles.`,
+        `Tarifa del pasajero ${money(row.grossFareCents)}. Est. después de ${money(feesCents)} en cargos: ${money(row.bookingFeeCents)} de cargo de reserva + ${money(row.stripeFeeCents)} de comisión de Stripe.${pickupNote} La comisión de Stripe es una estimación hasta que se liquide el pago con tarjeta.`,
+      )
+      : t(
+        `Passenger fare ${money(row.grossFareCents)}. After ${money(feesCents)} fees: ${money(row.bookingFeeCents)} booking fee + ${money(row.stripeFeeCents)} Stripe fee.${pickupNote}`,
+        `Tarifa del pasajero ${money(row.grossFareCents)}. Después de ${money(feesCents)} en cargos: ${money(row.bookingFeeCents)} de cargo de reserva + ${money(row.stripeFeeCents)} de comisión de Stripe.${pickupNote}`,
+      );
     fragment.querySelector("[data-driver-earnings-payment-status]").textContent = driverEarningsPaymentLabel(row.paymentStatus);
     list.append(fragment);
   }
@@ -5504,7 +5533,7 @@ async function loadDriverEarnings({ quiet = false } = {}) {
     } else {
       hidden("#driver-earnings-loading", true);
       hidden("#driver-earnings-error", false);
-      text("#driver-earnings-error", errorMessage(error, t("We couldn’t load gross earnings. Try again.", "No pudimos cargar las ganancias brutas. Inténtalo de nuevo.")));
+      text("#driver-earnings-error", errorMessage(error, t("We couldn’t load take-home pay. Try again.", "No pudimos cargar el pago neto. Inténtalo de nuevo.")));
     }
   } finally {
     hidden("#driver-earnings-loading", true);
@@ -5550,21 +5579,37 @@ function downloadDriverEarningsCsv() {
   if (!summary || !Array.isArray(rows)) return;
   const raw = (value) => ({ raw: value });
   const lines = [
-    csvRow([t("Record", "Registro"), t("Booking ID", "ID de reserva"), t("Completed at", "Completado el"), t("Pickup", "Recogida"), t("Destination", "Destino"), t("Gross fare (USD)", "Tarifa bruta (USD)"), t("Payment status", "Estado del pago")]),
+    csvRow([
+      t("Record", "Registro"), t("Booking ID", "ID de reserva"), t("Completed at", "Completado el"),
+      t("Pickup", "Recogida"), t("Destination", "Destino"), t("Take-home pay (USD)", "Pago neto (USD)"),
+      t("Passenger fare (USD)", "Tarifa del pasajero (USD)"), t("Booking fee (USD)", "Cargo de reserva (USD)"),
+      t("Stripe fee (USD)", "Comisión de Stripe (USD)"), t("Stripe fee source", "Origen de la comisión de Stripe"),
+      t("Payment status", "Estado del pago"),
+    ]),
     csvRow([
       t("Summary", "Resumen"), "", "", t(`Completed rides: ${summary.completedRideCount}`, `Viajes completados: ${summary.completedRideCount}`), "",
-      raw((summary.grossCompletedFareCents / 100).toFixed(2)), summary.description || t("Provisional gross fares.", "Tarifas brutas provisionales."),
+      raw((summary.takeHomePayCents / 100).toFixed(2)), raw((summary.grossCompletedFareCents / 100).toFixed(2)), "", "",
+      t(`Estimated Stripe fee rides: ${summary.estimatedStripeFeeCount}`, `Viajes con comisión de Stripe estimada: ${summary.estimatedStripeFeeCount}`),
+      summary.takeHomeDescription || t("Take-home pay after fees.", "Pago neto después de cargos."),
     ]),
   ];
   for (const row of rows) {
-    if (!row || typeof row.bookingId !== "string" || !Number.isSafeInteger(row.grossFareCents)) continue;
+    if (
+      !row || typeof row.bookingId !== "string" || !Number.isSafeInteger(row.grossFareCents) ||
+      !Number.isSafeInteger(row.takeHomePayCents) || !Number.isSafeInteger(row.bookingFeeCents) ||
+      !Number.isSafeInteger(row.stripeFeeCents)
+    ) continue;
     lines.push(csvRow([
       t("Completed ride", "Viaje completado"),
       row.bookingId,
       row.completedAt || "",
       row.pickupLabel || "",
       row.destinationLabel || "",
+      raw((row.takeHomePayCents / 100).toFixed(2)),
       raw((row.grossFareCents / 100).toFixed(2)),
+      raw((row.bookingFeeCents / 100).toFixed(2)),
+      raw((row.stripeFeeCents / 100).toFixed(2)),
+      row.stripeFeeEstimated ? t("Estimated", "Estimada") : t("Stripe reported", "Reportada por Stripe"),
       driverEarningsPaymentLabel(row.paymentStatus),
     ]));
   }

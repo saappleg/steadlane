@@ -76,8 +76,11 @@ test("booking API exposes lifecycle, tracking, earnings, and support methods", a
             currency: "USD",
             completedRideCount: 1,
             grossCompletedFareCents: 2_800,
+            takeHomePayCents: 2_580,
+            estimatedStripeFeeCount: 0,
             provisional: true,
             description: "Gross completed provisional fares; not net earnings or a payout.",
+            takeHomeDescription: "Take-home pay after booking fees and Stripe fees. Rides without a recorded Stripe fee use an estimate. Not a payout.",
           },
           activity: [{
             bookingId: BOOKING_ID,
@@ -85,6 +88,11 @@ test("booking API exposes lifecycle, tracking, earnings, and support methods", a
             pickupLabel: "Pickup, Cincinnati",
             destinationLabel: "Destination, Cincinnati",
             grossFareCents: 2_800,
+            bookingFeeCents: 100,
+            stripeFeeCents: 120,
+            stripeFeeEstimated: false,
+            pickupFeeCents: 0,
+            takeHomePayCents: 2_580,
             currency: "USD",
             paymentStatus: "received",
             provisional: true,
@@ -157,7 +165,12 @@ test("booking API exposes lifecycle, tracking, earnings, and support methods", a
   assert.equal(tracking.tracking.activity[1].type, "dispatch_updated");
   assert.match(tracking.tracking.activity[1].message, /next listed driver/);
   assert.equal(earnings.summary.grossCompletedFareCents, 2_800);
+  assert.equal(earnings.summary.takeHomePayCents, 2_580);
+  assert.equal(earnings.summary.estimatedStripeFeeCount, 0);
   assert.equal(earnings.activity[0].paymentStatus, "received");
+  assert.equal(earnings.activity[0].stripeFeeCents, 120);
+  assert.equal(earnings.activity[0].stripeFeeEstimated, false);
+  assert.equal(earnings.activity[0].takeHomePayCents, 2_580);
   assert.equal(accountTickets.tickets[0].bookingId, null);
   assert.equal(rideTickets.tickets[0].bookingId, BOOKING_ID);
   assert.equal(accountTicket.ticket.category, "account");

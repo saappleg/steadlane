@@ -6,6 +6,7 @@ import {
   createStripeRidePaymentIntent,
   createStripeTipPaymentIntent,
   createStripeTipTransfer,
+  retrieveStripePaymentIntentFee,
   retrieveStripeRidePaymentIntent,
 } from "../src/stripe.js";
 
@@ -148,6 +149,46 @@ test("Stripe Connect account and onboarding links must be test-mode and on appro
   await assert.rejects(() => createStripeConnectOnboardingLink(env, {
     accountId: account.accountId, refreshUrl: "http://evil.example/refresh", returnUrl: "https://steadlane.example/return",
   }), /return addresses are invalid/);
+});
+
+test("ride fee lookup reads the expanded captured charge and rejects unusual fees", async (t) => {
+  let calls = 0;
+  let fee = 113;
+  let livemode = true;
+  installStripeFetch(t, async (input, init = {}) => {
+    calls += 1;
+    const url = new URL(input);
+    assert.equal(url.origin, "https://api.stripe.com");
+    assert.equal(url.pathname, "/v1/payment_intents/pi_steadlane001");
+    assert.equal(url.searchParams.get("expand[]"), "latest_charge.balance_transaction");
+    assert.equal(init.method || "GET", "GET");
+    return stripeResponse({
+      id: "pi_steadlane001", livemode, currency: "usd", capture_method: "manual",
+      status: "succeeded", amount: 2_800, amount_received: 2_800,
+      latest_charge: {
+        id: "ch_steadlane001", livemode, currency: "usd", payment_intent: "pi_steadlane001",
+        amount: 2_800, amount_captured: 2_800, captured: true, paid: true, status: "succeeded",
+        balance_transaction: { id: "txn_steadlane001", currency: "usd", fee, amount: 2_800, net: 2_800 - fee },
+      },
+    });
+  });
+  const env = { STRIPE_MODE: "live", STRIPE_SECRET_KEY: "sk_live_steadlane_test_worker_key_001" };
+  assert.deepEqual(
+    await retrieveStripePaymentIntentFee(env, { paymentIntentId: "pi_steadlane001", amountCents: 2_800 }),
+    { chargeId: "ch_steadlane001", stripeFeeCents: 113 },
+  );
+  fee = 2_801;
+  await assert.rejects(
+    () => retrieveStripePaymentIntentFee(env, { paymentIntentId: "pi_steadlane001", amountCents: 2_800 }),
+    /valid processing fee/,
+  );
+  fee = 113;
+  livemode = false;
+  await assert.rejects(
+    () => retrieveStripePaymentIntentFee(env, { paymentIntentId: "pi_steadlane001", amountCents: 2_800 }),
+    /expected captured ride charge/,
+  );
+  assert.equal(calls, 3);
 });
 
 test("live Stripe secrets and live PaymentIntents are rejected", async (t) => {

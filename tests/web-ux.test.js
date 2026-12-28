@@ -18,7 +18,7 @@ test("every precached shell script has one matching version in the service worke
   }
   const expected = {
     "auth.js": "32",
-    "booking-api.js": "27",
+    "booking-api.js": "28",
     "map.js": "32",
     "travel-time.js": "32",
     "pricing.js": "33",
@@ -29,10 +29,10 @@ test("every precached shell script has one matching version in the service worke
   for (const file of ["auth.js", "map.js", "travel-time.js"]) {
     assert.ok(app.includes(`from "./${file}?v=32"`), `app.js imports versioned ${file}`);
   }
-  assert.ok(app.includes('from "./booking-api.js?v=27"'));
+  assert.ok(app.includes('from "./booking-api.js?v=28"'));
   assert.ok(app.includes('from "./i18n.js"'));
-  assert.ok(sw.includes('const CACHE_NAME = "steadlane-shell-v38";'));
-  assert.ok(sw.includes('"/src/app.js?v=38"'));
+  assert.ok(sw.includes('const CACHE_NAME = "steadlane-shell-v39";'));
+  assert.ok(sw.includes('"/src/app.js?v=39"'));
   assert.ok(sw.includes('"/src/styles.css?v=26"'));
 });
 
@@ -223,6 +223,11 @@ test("driver earnings can download a safe CSV and show confirmed tip transfers",
   ]);
   assert.match(html, /id="driver-earnings-download"[^>]*>Download statement \(CSV\)<\/button>/);
   assert.match(html, /id="driver-earnings-tips-row" hidden/);
+  assert.match(html, /id="driver-earnings-take-home" aria-label="Take-home pay"/);
+  assert.match(html, /data-driver-earnings-take-home-label/);
+  assert.match(html, /data-driver-earnings-fees/);
+  assert.match(app, /summary\.takeHomePayCents/);
+  assert.match(app, /row\.stripeFeeEstimated/);
   assert.match(app, /function downloadDriverEarningsCsv\(\)/);
   assert.match(app, /function driverEarningsHasStatementData\(result\)/);
   assert.match(app, /function csvCell\(value\)/);

@@ -1207,14 +1207,19 @@ class SteadlaneApi internal constructor(
                 },
             )
         }
+        val grossCompletedFareCents = summary.longOrNull("grossCompletedFareCents") ?: 0L
         return DriverEarnings(
             summary = EarningsSummary(
                 currency = summary.stringOrNull("currency") ?: "USD",
                 completedRideCount = summary.intOrNull("completedRideCount") ?: 0,
-                grossCompletedFareCents = summary.longOrNull("grossCompletedFareCents") ?: 0L,
+                grossCompletedFareCents = grossCompletedFareCents,
                 description = summary.stringOrNull("description")
                     ?: "Gross completed fares; not take-home pay or a payout.",
                 provisional = summary.boolean("provisional"),
+                takeHomePayCents = summary.longOrNull("takeHomePayCents") ?: grossCompletedFareCents,
+                estimatedStripeFeeCount = summary.intOrNull("estimatedStripeFeeCount") ?: 0,
+                takeHomeDescription = summary.stringOrNull("takeHomeDescription")
+                    ?: "Take-home pay after booking fees and Stripe fees. Rides without a recorded Stripe fee use an estimate. Not a payout.",
             ),
             transferredTips = transferredTips,
             activity = payload.array("activity").mapNotNull { element ->
@@ -1231,6 +1236,11 @@ class SteadlaneApi internal constructor(
                     destinationLabel = item.stringOrNull("destinationLabel") ?: "Destination unavailable",
                     paymentStatus = item.stringOrNull("paymentStatus"),
                     provisional = item.boolean("provisional"),
+                    bookingFeeCents = item.longOrNull("bookingFeeCents") ?: 0L,
+                    stripeFeeCents = item.longOrNull("stripeFeeCents") ?: 0L,
+                    stripeFeeEstimated = item.booleanOrNull("stripeFeeEstimated") ?: true,
+                    pickupFeeCents = item.longOrNull("pickupFeeCents") ?: 0L,
+                    takeHomePayCents = item.longOrNull("takeHomePayCents") ?: amount,
                 )
             },
         )

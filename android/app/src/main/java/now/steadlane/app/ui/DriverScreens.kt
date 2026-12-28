@@ -1495,7 +1495,7 @@ private fun TimeButton(label: String, value: String, modifier: Modifier = Modifi
 internal fun DriverEarningsScreen(graph: AppGraph) {
     if (!graph.config.driverEarningsEnabled) {
         ScreenContent(modifier = Modifier.verticalScroll(rememberScrollState())) {
-            ScreenHeading(tr("Driver", "Conductor"), tr("Completed fares", "Tarifas completadas"), tr("Gross totals and payment records.", "Totales brutos y registros de pago."))
+            ScreenHeading(tr("Driver", "Conductor"), tr("Take-home pay", "Pago neto"), tr("Completed ride pay and payment records.", "Pago de viajes completados y registros de pago."))
             FeatureClosed(tr("Fare history is closed", "El historial de tarifas está cerrado"), tr("Driver earnings stay unavailable until the earnings launch gate passes.", "Las ganancias del conductor siguen sin estar disponibles hasta que se active la puerta de lanzamiento de ganancias."))
         }
         return
@@ -1513,7 +1513,7 @@ internal fun DriverEarningsScreen(graph: AppGraph) {
             try {
                 earnings = graph.api.getDriverEarnings()
             } catch (cause: Exception) {
-                error = cause.message ?: trNow("Completed fare history could not be loaded.", "No se pudo cargar el historial de tarifas completadas.")
+                error = cause.message ?: trNow("Take-home pay could not be loaded.", "No se pudo cargar el pago neto.")
             } finally {
                 loading = false
             }
@@ -1522,20 +1522,27 @@ internal fun DriverEarningsScreen(graph: AppGraph) {
     androidx.compose.runtime.LaunchedEffect(Unit) { refresh() }
 
     ScreenContent(modifier = Modifier.verticalScroll(rememberScrollState())) {
-        ScreenHeading(tr("Driver", "Conductor"), tr("Completed fares", "Tarifas completadas"), tr("Gross fare records from completed rides.", "Registros de tarifas brutas de viajes completados."))
+        ScreenHeading(tr("Driver", "Conductor"), tr("Take-home pay", "Pago neto"), tr("Completed ride pay after booking fees and Stripe fees.", "Pago de viajes completados después de cargos de reserva y comisiones de Stripe."))
         TextButton(onClick = ::refresh, enabled = !loading, modifier = Modifier.height(48.dp)) { Text(tr("Refresh", "Actualizar")) }
-        if (loading && earnings == null) LoadingMessage(tr("Loading completed fare history…", "Cargando historial de tarifas completadas…"))
-        error?.let { ErrorMessage(it, title = tr("Fare history unavailable", "Historial de tarifas no disponible"), retry = ::refresh) }
+        if (loading && earnings == null) LoadingMessage(tr("Loading take-home pay…", "Cargando pago neto…"))
+        error?.let { ErrorMessage(it, title = tr("Take-home pay unavailable", "Pago neto no disponible"), retry = ::refresh) }
         earnings?.let { result ->
             SolidPanel {
-                Text(tr("Gross completed fares", "Tarifas brutas completadas"), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                Text(tr("Take-home pay", "Pago neto"), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
                 Text(
-                    formatMoneyCents(result.summary.grossCompletedFareCents, result.summary.currency),
+                    formatMoneyCents(result.summary.takeHomePayCents, result.summary.currency),
                     style = MaterialTheme.typography.displaySmall,
+                )
+                Text(
+                    tr(
+                        "Gross passenger fares: ${formatMoneyCents(result.summary.grossCompletedFareCents, result.summary.currency)}",
+                        "Tarifas brutas del pasajero: ${formatMoneyCents(result.summary.grossCompletedFareCents, result.summary.currency)}",
+                    ),
+                    style = MaterialTheme.typography.titleMedium,
                 )
                 Text(tr("${result.summary.completedRideCount} completed rides", "${result.summary.completedRideCount} ${if (result.summary.completedRideCount == 1) "viaje completado" else "viajes completados"}"), style = MaterialTheme.typography.titleMedium)
                 Text(
-                    result.summary.description,
+                    result.summary.takeHomeDescription,
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -1589,18 +1596,41 @@ internal fun DriverEarningsScreen(graph: AppGraph) {
                 }
             }
             if (result.activity.isEmpty()) {
-                EmptyMessage(tr("No completed rides yet", "Aún no hay viajes completados"), tr("Completed fare records will appear here.", "Los registros de tarifas completadas aparecerán aquí."))
+                EmptyMessage(tr("No completed rides yet", "Aún no hay viajes completados"), tr("Completed ride pay will appear here.", "El pago de viajes completados aparecerá aquí."))
             }
             result.activity.forEachIndexed { index, row ->
+                val feesCents = row.bookingFeeCents + row.stripeFeeCents
+                val pickupNote = if (row.pickupFeeCents > 0) {
+                    tr(
+                        " Includes the ${formatMoneyCents(row.pickupFeeCents, row.currency)} approved pickup fee.",
+                        " Incluye el cargo de recogida aprobado de ${formatMoneyCents(row.pickupFeeCents, row.currency)}.",
+                    )
+                } else {
+                    ""
+                }
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.fillMaxWidth()) {
                     Text("${row.pickupLabel} → ${row.destinationLabel}", style = MaterialTheme.typography.titleMedium)
                     Text(formatRideTime(row.completedAt), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text(if (row.provisional) tr("Provisional gross fare", "Tarifa bruta provisional") else tr("Gross fare", "Tarifa bruta"), style = MaterialTheme.typography.bodyMedium)
-                        Text(formatMoneyCents(row.grossFareCents, row.currency), style = MaterialTheme.typography.labelLarge)
+                        Text(if (row.stripeFeeEstimated) tr("Est. take-home", "Pago neto est.") else tr("Take-home", "Pago neto"), style = MaterialTheme.typography.bodyMedium)
+                        Text(formatMoneyCents(row.takeHomePayCents, row.currency), style = MaterialTheme.typography.labelLarge)
                     }
+                    Text(
+                        if (row.stripeFeeEstimated) {
+                            tr(
+                                "Passenger fare ${formatMoneyCents(row.grossFareCents, row.currency)}. Est. after ${formatMoneyCents(feesCents, row.currency)} fees: ${formatMoneyCents(row.bookingFeeCents, row.currency)} booking fee + ${formatMoneyCents(row.stripeFeeCents, row.currency)} Stripe fee.$pickupNote Stripe fee is estimated until the card payment settles.",
+                                "Tarifa del pasajero ${formatMoneyCents(row.grossFareCents, row.currency)}. Est. después de ${formatMoneyCents(feesCents, row.currency)} en cargos: ${formatMoneyCents(row.bookingFeeCents, row.currency)} de cargo de reserva + ${formatMoneyCents(row.stripeFeeCents, row.currency)} de comisión de Stripe.$pickupNote La comisión de Stripe es una estimación hasta que se liquide el pago con tarjeta.",
+                            )
+                        } else {
+                            tr(
+                                "Passenger fare ${formatMoneyCents(row.grossFareCents, row.currency)}. After ${formatMoneyCents(feesCents, row.currency)} fees: ${formatMoneyCents(row.bookingFeeCents, row.currency)} booking fee + ${formatMoneyCents(row.stripeFeeCents, row.currency)} Stripe fee.$pickupNote",
+                                "Tarifa del pasajero ${formatMoneyCents(row.grossFareCents, row.currency)}. Después de ${formatMoneyCents(feesCents, row.currency)} en cargos: ${formatMoneyCents(row.bookingFeeCents, row.currency)} de cargo de reserva + ${formatMoneyCents(row.stripeFeeCents, row.currency)} de comisión de Stripe.$pickupNote",
+                            )
+                        },
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                     Text(paymentStatusLabel(row.paymentStatus), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Text(tr("Not net earnings or a payout.", "No son ganancias netas ni un pago."), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 if (index != result.activity.lastIndex) Divider(color = MaterialTheme.colorScheme.outlineVariant)
             }

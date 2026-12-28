@@ -49,7 +49,9 @@ function optionalTaxSettings(env) {
 
 async function stripeRequest(env, path, { method = "GET", body, idempotencyKey } = {}) {
   const secretKey = requireStripeSecret(env);
-  if (liveRides(env) && !/^\/v1\/(payment_intents(?:\/pi_[A-Za-z0-9]+(?:\/(capture|cancel))?)?|refunds)$/.test(path)) {
+  const allowedLivePath = /^\/v1\/(payment_intents(?:\/pi_[A-Za-z0-9]+(?:\/(capture|cancel))?)?|refunds)$/.test(path) ||
+    /^\/v1\/payment_intents\/pi_[A-Za-z0-9]+\?expand\[\]=latest_charge\.balance_transaction$/.test(path);
+  if (liveRides(env) && !allowedLivePath) {
     throw new Error("Only ride payments are enabled for solo service.");
   }
   const url = new URL(path, STRIPE_API_ORIGIN);
@@ -497,6 +499,59 @@ export async function retrieveStripePaymentIntent(env, paymentIntentId) {
     await stripeRequest(env, `/v1/payment_intents/${encodeURIComponent(paymentIntentId)}`),
     paymentIntentId, null, liveRides(env),
   );
+}
+
+/** Read the actual Stripe processing fee for a captured ride charge. */
+export async function retrieveStripePaymentIntentFee(env, { paymentIntentId, amountCents }) {
+  if (
+    typeof paymentIntentId !== "string" || !/^pi_[A-Za-z0-9]+$/.test(paymentIntentId) ||
+    !Number.isSafeInteger(amountCents) || amountCents < 1 || amountCents > 500_000
+  ) {
+    throw new Error("Payment fee details are invalid.");
+  }
+  const live = liveRides(env);
+  const paymentIntent = await stripeRequest(
+    env,
+    `/v1/payment_intents/${encodeURIComponent(paymentIntentId)}?expand[]=latest_charge.balance_transaction`,
+  );
+  if (
+    !isPlainObject(paymentIntent) ||
+    paymentIntent.id !== paymentIntentId ||
+    paymentIntent.livemode !== live ||
+    paymentIntent.currency !== "usd" ||
+    paymentIntent.capture_method !== "manual" ||
+    paymentIntent.status !== "succeeded" ||
+    paymentIntent.amount !== amountCents ||
+    paymentIntent.amount_received !== amountCents
+  ) {
+    throw new Error("Stripe returned a payment outside the expected captured ride charge.");
+  }
+  const charge = paymentIntent.latest_charge;
+  if (
+    !isPlainObject(charge) ||
+    typeof charge.id !== "string" || !/^ch_[A-Za-z0-9]+$/.test(charge.id) ||
+    charge.livemode !== live ||
+    charge.currency !== "usd" ||
+    charge.payment_intent !== paymentIntentId ||
+    charge.amount !== amountCents ||
+    charge.amount_captured !== amountCents ||
+    charge.captured !== true ||
+    charge.paid !== true ||
+    charge.status !== "succeeded"
+  ) {
+    throw new Error("Stripe returned an unexpected ride charge.");
+  }
+  const balance = charge.balance_transaction;
+  if (
+    !isPlainObject(balance) ||
+    balance.currency !== "usd" ||
+    !Number.isSafeInteger(balance.fee) ||
+    balance.fee < 0 ||
+    balance.fee > amountCents
+  ) {
+    throw new Error("Stripe did not return a valid processing fee.");
+  }
+  return { chargeId: charge.id, stripeFeeCents: balance.fee };
 }
 
 /** Capture only the exact, server-stored amount for a verified manual authorization. */

@@ -3348,6 +3348,91 @@ test("a confirmed card hold sends the new-ride push to the driver", async (t) =>
   assert.equal(pushCalls[0].android.notification.channel_id, "steadlane_ride_updates");
 });
 
+test("captured ride webhooks store the actual Stripe processing fee and retry after a fee failure", async (t) => {
+  const paymentAttemptId = "77777777-7777-4777-8777-777777777777";
+  const bookingId = "22222222-2222-4222-8222-222222222222";
+  const paymentIntentId = "pi_steadlanefee001";
+  const eventCreated = Math.floor(Date.now() / 1000);
+  let processCalls = 0;
+  let stripeCalls = 0;
+  let feeRecords = 0;
+  let failFeeLookup = true;
+  installFetchMock(t, async (input, init = {}) => {
+    const url = new URL(input);
+    const headers = new Headers(init.headers);
+    if (url.origin === SUPABASE_URL && url.pathname === "/rest/v1/rpc/process_stripe_webhook_event") {
+      processCalls += 1;
+      assert.equal(headers.get("apikey"), SUPABASE_SECRET_KEY);
+      const body = JSON.parse(init.body);
+      assert.equal(body.p_event_type, "payment_intent.succeeded");
+      assert.equal(body.p_payment_intent_id, paymentIntentId);
+      assert.equal(body.p_amount_received_cents, 2_800);
+      return jsonResponse({
+        duplicate: processCalls > 1, applied: true, should_capture: false,
+        cancel_payment_intent: false, booking_id: bookingId,
+      });
+    }
+    if (url.origin === "https://api.stripe.com" && url.pathname === `/v1/payment_intents/${paymentIntentId}`) {
+      stripeCalls += 1;
+      assert.equal(init.method || "GET", "GET");
+      assert.equal(url.searchParams.get("expand[]"), "latest_charge.balance_transaction");
+      assert.equal(headers.get("authorization"), `Bearer ${STRIPE_SECRET_KEY}`);
+      if (failFeeLookup) return jsonResponse({ error: { message: "temporary fee lookup failure" } }, 503);
+      return jsonResponse({
+        id: paymentIntentId, livemode: false, currency: "usd", capture_method: "manual",
+        status: "succeeded", amount: 2_800, amount_received: 2_800,
+        latest_charge: {
+          id: "ch_steadlanefee001", livemode: false, currency: "usd", payment_intent: paymentIntentId,
+          amount: 2_800, amount_captured: 2_800, captured: true, paid: true, status: "succeeded",
+          balance_transaction: { id: "txn_steadlanefee001", currency: "usd", fee: 113, amount: 2_800, net: 2_687 },
+        },
+      });
+    }
+    if (url.origin === SUPABASE_URL && url.pathname === "/rest/v1/rpc/record_booking_stripe_fee") {
+      feeRecords += 1;
+      assert.equal(headers.get("apikey"), SUPABASE_SECRET_KEY);
+      assert.deepEqual(JSON.parse(init.body), {
+        p_booking_id: bookingId, p_payment_intent_id: paymentIntentId, p_stripe_fee_cents: 113,
+      });
+      return jsonResponse({ recorded: true });
+    }
+    assert.fail(`Unexpected request: ${url.href}`);
+  });
+  const event = {
+    id: "evt_steadlanefee001", type: "payment_intent.succeeded", created: eventCreated, livemode: false,
+    data: { object: {
+      id: paymentIntentId, livemode: false,
+      metadata: { steadlane_booking_id: bookingId, steadlane_payment_attempt_id: paymentAttemptId },
+      amount: 2_800, amount_received: 2_800, amount_capturable: 0,
+      currency: "usd", status: "succeeded", capture_method: "manual",
+    } },
+  };
+  const rawBody = JSON.stringify(event);
+  const timestamp = Math.floor(Date.now() / 1000);
+  const signature = createHmac("sha256", STRIPE_WEBHOOK_SECRET)
+    .update(`${timestamp}.${rawBody}`, "utf8")
+    .digest("hex");
+  const webhookRequest = () => new Request(`${APP_ORIGIN}/api/stripe/webhook`, {
+    method: "POST",
+    headers: { "content-type": "application/json", "stripe-signature": `t=${timestamp},v1=${signature}` },
+    body: rawBody,
+  });
+  const env = makeEnv({ STRIPE_WEBHOOK_SECRET, STRIPE_SECRET_KEY, STRIPE_MODE: "test", SUPABASE_SECRET_KEY });
+
+  const first = await worker.fetch(webhookRequest(), env);
+  assert.equal(first.status, 502);
+  assert.equal((await first.json()).error.code, "stripe_fee_unavailable");
+  assert.equal(feeRecords, 0);
+
+  failFeeLookup = false;
+  const retry = await worker.fetch(webhookRequest(), env);
+  assert.equal(retry.status, 200);
+  assert.deepEqual(await retry.json(), { received: true, duplicate: true });
+  assert.equal(processCalls, 2);
+  assert.equal(stripeCalls, 2);
+  assert.equal(feeRecords, 1);
+});
+
 test("Stripe refund webhooks send the cumulative refund amount to the server RPC", async (t) => {
   const paymentIntentId = "pi_steadlane001";
   const eventCreated = Math.floor(Date.now() / 1000);
@@ -3764,8 +3849,11 @@ test("driver earnings identify gross provisional fares and payment state", async
           currency: "USD",
           completedRideCount: 1,
           grossCompletedFareCents: 2_800,
+          takeHomePayCents: 2_580,
+          estimatedStripeFeeCount: 0,
           provisional: true,
           description: "Gross completed provisional fares; not net earnings or a payout.",
+          takeHomeDescription: "Take-home pay after booking fees and Stripe fees. Rides without a recorded Stripe fee use an estimate. Not a payout.",
         },
         activity: [{
           bookingId,
@@ -3773,6 +3861,11 @@ test("driver earnings identify gross provisional fares and payment state", async
           pickupLabel: "Pickup, Cincinnati",
           destinationLabel: "Destination, Cincinnati",
           grossFareCents: 2_800,
+          bookingFeeCents: 100,
+          stripeFeeCents: 120,
+          stripeFeeEstimated: false,
+          pickupFeeCents: 0,
+          takeHomePayCents: 2_580,
           currency: "USD",
           paymentStatus: "received",
           provisional: true,
@@ -3797,8 +3890,15 @@ test("driver earnings identify gross provisional fares and payment state", async
 
   assert.equal(response.status, 200);
   assert.equal(payload.summary.grossCompletedFareCents, 2_800);
+  assert.equal(payload.summary.takeHomePayCents, 2_580);
+  assert.equal(payload.summary.estimatedStripeFeeCount, 0);
+  assert.match(payload.summary.takeHomeDescription, /Take-home pay after booking fees and Stripe fees/);
   assert.match(payload.summary.description, /not net earnings or a payout/);
   assert.equal(payload.activity[0].paymentStatus, "received");
+  assert.equal(payload.activity[0].bookingFeeCents, 100);
+  assert.equal(payload.activity[0].stripeFeeCents, 120);
+  assert.equal(payload.activity[0].stripeFeeEstimated, false);
+  assert.equal(payload.activity[0].takeHomePayCents, 2_580);
   assert.equal(payload.activity[0].provisional, true);
   assert.equal(payload.transferredTips.summary.transferredTipCents, 0);
 });
@@ -3815,11 +3915,14 @@ test("driver earnings keep confirmed tip transfers separate from provisional far
       return jsonResponse({
         summary: {
           currency: "USD", completedRideCount: 1, grossCompletedFareCents: 2_800,
+          takeHomePayCents: 2_580, estimatedStripeFeeCount: 0,
           provisional: true, description: "Gross completed provisional fares; not net earnings or a payout.",
+          takeHomeDescription: "Take-home pay after booking fees and Stripe fees. Rides without a recorded Stripe fee use an estimate. Not a payout.",
         },
         activity: [{
           bookingId, completedAt: "2026-12-07T12:00:00.000Z", pickupLabel: "Pickup", destinationLabel: "Dropoff",
-          grossFareCents: 2_800, currency: "USD", paymentStatus: "received", provisional: true,
+          grossFareCents: 2_800, bookingFeeCents: 100, stripeFeeCents: 120, stripeFeeEstimated: false,
+          pickupFeeCents: 0, takeHomePayCents: 2_580, currency: "USD", paymentStatus: "received", provisional: true,
         }],
       });
     }
@@ -3842,6 +3945,7 @@ test("driver earnings keep confirmed tip transfers separate from provisional far
   const payload = await response.json();
   assert.equal(response.status, 200);
   assert.equal(payload.summary.grossCompletedFareCents, 2_800);
+  assert.equal(payload.summary.takeHomePayCents, 2_580);
   assert.equal(payload.transferredTips.summary.transferredTipCents, 1_250);
   assert.equal(payload.transferredTips.activity[0].amountCents, 750);
   assert.equal(payload.transferredTips.activity[0].transferredAt, "2026-12-08T12:00:00.000Z");

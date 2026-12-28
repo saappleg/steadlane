@@ -13,6 +13,7 @@ import {
   createStripeTipTransfer,
   expireStripeCheckoutSession,
   retrieveStripePaymentIntent,
+  retrieveStripePaymentIntentFee,
   retrieveStripeRidePaymentIntent,
   retrieveStripeTipPaymentIntent,
   retrieveStripeConnectAccount,
@@ -842,6 +843,7 @@ async function supabaseRequest(env, path, { method = "GET", accessToken, secretK
     "/rest/v1/rpc/retry_booking_payment_release",
     "/rest/v1/rpc/review_booking_payment_release",
     "/rest/v1/rpc/process_stripe_webhook_event",
+    "/rest/v1/rpc/record_booking_stripe_fee",
     "/rest/v1/rpc/record_booking_eta",
     "/rest/v1/rpc/record_booking_payment_intent",
     "/rest/v1/rpc/fail_booking_payment_intent_creation",
@@ -4794,6 +4796,11 @@ async function getDriverEarnings(env, user) {
     !isPlainObject(result) || !isPlainObject(result.summary) || result.summary.currency !== "USD" ||
     !Number.isSafeInteger(result.summary.completedRideCount) || result.summary.completedRideCount < 0 ||
     !Number.isSafeInteger(result.summary.grossCompletedFareCents) || result.summary.grossCompletedFareCents < 0 ||
+    !Number.isSafeInteger(result.summary.takeHomePayCents) || result.summary.takeHomePayCents < 0 ||
+    !Number.isSafeInteger(result.summary.estimatedStripeFeeCount) || result.summary.estimatedStripeFeeCount < 0 ||
+    result.summary.estimatedStripeFeeCount > result.summary.completedRideCount ||
+    typeof result.summary.takeHomeDescription !== "string" ||
+    result.summary.takeHomeDescription !== "Take-home pay after booking fees and Stripe fees. Rides without a recorded Stripe fee use an estimate. Not a payout." ||
     result.summary.provisional !== true ||
     result.summary.description !== "Gross completed provisional fares; not net earnings or a payout." ||
     !Array.isArray(result.activity) || result.activity.length > 100
@@ -4806,6 +4813,12 @@ async function getDriverEarnings(env, user) {
       typeof entry.completedAt !== "string" || !Number.isFinite(Date.parse(entry.completedAt)) ||
       typeof entry.pickupLabel !== "string" || typeof entry.destinationLabel !== "string" ||
       !Number.isSafeInteger(entry.grossFareCents) || entry.grossFareCents < 0 || entry.currency !== "USD" ||
+      !Number.isSafeInteger(entry.bookingFeeCents) || entry.bookingFeeCents < 0 ||
+      !Number.isSafeInteger(entry.stripeFeeCents) || entry.stripeFeeCents < 0 ||
+      typeof entry.stripeFeeEstimated !== "boolean" ||
+      !Number.isSafeInteger(entry.pickupFeeCents) || entry.pickupFeeCents < 0 ||
+      !Number.isSafeInteger(entry.takeHomePayCents) || entry.takeHomePayCents < 0 ||
+      entry.takeHomePayCents !== Math.max(0, entry.grossFareCents - entry.bookingFeeCents - entry.stripeFeeCents) + entry.pickupFeeCents ||
       typeof entry.paymentStatus !== "string" || entry.provisional !== true
     ) {
       fail(502, "earnings_invalid_response", "The earnings service returned an invalid completed ride.");
@@ -4816,6 +4829,11 @@ async function getDriverEarnings(env, user) {
       pickupLabel: entry.pickupLabel,
       destinationLabel: entry.destinationLabel,
       grossFareCents: entry.grossFareCents,
+      bookingFeeCents: entry.bookingFeeCents,
+      stripeFeeCents: entry.stripeFeeCents,
+      stripeFeeEstimated: entry.stripeFeeEstimated,
+      pickupFeeCents: entry.pickupFeeCents,
+      takeHomePayCents: entry.takeHomePayCents,
       currency: entry.currency,
       paymentStatus: entry.paymentStatus,
       provisional: true,
@@ -4862,12 +4880,31 @@ async function getDriverEarnings(env, user) {
       currency: "USD",
       completedRideCount: result.summary.completedRideCount,
       grossCompletedFareCents: result.summary.grossCompletedFareCents,
+      takeHomePayCents: result.summary.takeHomePayCents,
+      estimatedStripeFeeCount: result.summary.estimatedStripeFeeCount,
       provisional: true,
       description: result.summary.description,
+      takeHomeDescription: result.summary.takeHomeDescription,
     },
     activity,
     transferredTips,
   };
+}
+
+async function recordBookingStripeFee(env, bookingId, paymentIntentId, amountCents) {
+  const fee = await retrieveStripePaymentIntentFee(env, { paymentIntentId, amountCents });
+  const saved = await supabaseRequest(env, "/rest/v1/rpc/record_booking_stripe_fee", {
+    method: "POST",
+    secretKey: requireSupabaseSecretKey(env),
+    body: {
+      p_booking_id: bookingId,
+      p_payment_intent_id: paymentIntentId,
+      p_stripe_fee_cents: fee.stripeFeeCents,
+    },
+  });
+  if (!isPlainObject(saved) || saved.recorded !== true) {
+    fail(502, "payment_invalid_response", "The Stripe processing fee could not be saved.");
+  }
 }
 
 function requireStripeKey(env) {
@@ -5646,6 +5683,19 @@ async function handleStripeWebhook(request, env) {
   });
   if (!isPlainObject(result) || typeof result.duplicate !== "boolean" || typeof result.applied !== "boolean") {
     fail(502, "payment_invalid_response", "The payment service returned an invalid response.");
+  }
+  if (
+    event.type === "payment_intent.succeeded" &&
+    validUuid(result.booking_id) &&
+    typeof fields.p_payment_intent_id === "string" &&
+    Number.isSafeInteger(fields.p_amount_received_cents) && fields.p_amount_received_cents > 0
+  ) {
+    try {
+      await recordBookingStripeFee(env, result.booking_id, fields.p_payment_intent_id, fields.p_amount_received_cents);
+    } catch (error) {
+      if (error instanceof HttpError) throw error;
+      fail(502, "stripe_fee_unavailable", "The Stripe processing fee could not be saved. Stripe will retry.");
+    }
   }
   if (
     result.duplicate === false && result.applied === true &&

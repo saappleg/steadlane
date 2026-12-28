@@ -563,6 +563,11 @@ function normalizeDriverEarnings(payload) {
     !summary || summary.currency !== "USD" ||
     !Number.isSafeInteger(summary.completedRideCount) || summary.completedRideCount < 0 ||
     !Number.isSafeInteger(summary.grossCompletedFareCents) || summary.grossCompletedFareCents < 0 ||
+    !Number.isSafeInteger(summary.takeHomePayCents) || summary.takeHomePayCents < 0 ||
+    !Number.isSafeInteger(summary.estimatedStripeFeeCount) || summary.estimatedStripeFeeCount < 0 ||
+    summary.estimatedStripeFeeCount > summary.completedRideCount ||
+    typeof summary.takeHomeDescription !== "string" ||
+    summary.takeHomeDescription !== "Take-home pay after booking fees and Stripe fees. Rides without a recorded Stripe fee use an estimate. Not a payout." ||
     summary.provisional !== true ||
     summary.description !== "Gross completed provisional fares; not net earnings or a payout." ||
     !Array.isArray(payload.activity) || payload.activity.length > 100
@@ -573,6 +578,12 @@ function normalizeDriverEarnings(payload) {
       typeof entry.completedAt !== "string" || !Number.isFinite(Date.parse(entry.completedAt)) ||
       typeof entry.pickupLabel !== "string" || typeof entry.destinationLabel !== "string" ||
       !Number.isSafeInteger(entry.grossFareCents) || entry.grossFareCents < 0 || entry.currency !== "USD" ||
+      !Number.isSafeInteger(entry.bookingFeeCents) || entry.bookingFeeCents < 0 ||
+      !Number.isSafeInteger(entry.stripeFeeCents) || entry.stripeFeeCents < 0 ||
+      typeof entry.stripeFeeEstimated !== "boolean" ||
+      !Number.isSafeInteger(entry.pickupFeeCents) || entry.pickupFeeCents < 0 ||
+      !Number.isSafeInteger(entry.takeHomePayCents) || entry.takeHomePayCents < 0 ||
+      entry.takeHomePayCents !== Math.max(0, entry.grossFareCents - entry.bookingFeeCents - entry.stripeFeeCents) + entry.pickupFeeCents ||
       !PAYMENT_STATUSES.has(entry.paymentStatus) || entry.provisional !== true
     ) return null;
     return {
@@ -581,6 +592,11 @@ function normalizeDriverEarnings(payload) {
       pickupLabel: entry.pickupLabel,
       destinationLabel: entry.destinationLabel,
       grossFareCents: entry.grossFareCents,
+      bookingFeeCents: entry.bookingFeeCents,
+      stripeFeeCents: entry.stripeFeeCents,
+      stripeFeeEstimated: entry.stripeFeeEstimated,
+      pickupFeeCents: entry.pickupFeeCents,
+      takeHomePayCents: entry.takeHomePayCents,
       currency: entry.currency,
       paymentStatus: entry.paymentStatus,
       provisional: true,
@@ -627,8 +643,11 @@ function normalizeDriverEarnings(payload) {
       currency: summary.currency,
       completedRideCount: summary.completedRideCount,
       grossCompletedFareCents: summary.grossCompletedFareCents,
+      takeHomePayCents: summary.takeHomePayCents,
+      estimatedStripeFeeCount: summary.estimatedStripeFeeCount,
       provisional: true,
       description: summary.description,
+      takeHomeDescription: summary.takeHomeDescription,
     },
     activity,
     transferredTips,
