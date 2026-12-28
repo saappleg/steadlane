@@ -12,13 +12,11 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Matrix
 import android.location.Location
-import android.location.LocationListener
-import android.location.LocationManager
+import android.net.Uri
 import android.os.Build
-import android.os.Looper
+import android.provider.Settings
 import android.text.format.DateFormat
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -35,6 +33,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -61,6 +60,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateMapOf
@@ -72,9 +72,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
@@ -88,6 +85,7 @@ import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import androidx.exifinterface.media.ExifInterface
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import java.time.LocalTime
@@ -96,16 +94,12 @@ import java.util.Locale
 import java.io.ByteArrayOutputStream
 import java.io.ByteArrayInputStream
 import java.io.InputStream
-import kotlin.coroutines.resume
+import kotlin.math.roundToInt
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
-import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.withTimeoutOrNull
 import now.steadlane.app.AppGraph
 import now.steadlane.app.MainActivity
 import now.steadlane.app.NotificationLinks
@@ -117,15 +111,29 @@ import now.steadlane.app.data.DriverRouteEstimate
 import now.steadlane.app.data.MapLocation
 import now.steadlane.app.data.PlaceSuggestion
 import now.steadlane.app.data.RateSchedule
+import now.steadlane.app.location.DriverLocationEvent
+import now.steadlane.app.location.DriverLocationFix
+import now.steadlane.app.location.DriverLocationResult
 import now.steadlane.app.location.DriverReservationMonitorService
 import now.steadlane.app.location.DriverReservationPreferences
+import now.steadlane.app.location.QUEUE_LOCATION_FRESH_MILLIS
+import now.steadlane.app.location.acquireDriverLocation
+import now.steadlane.app.location.driverLocationUpdates
+import now.steadlane.app.location.hasPreciseQueueLocationPermission
+import now.steadlane.app.location.hasQueueLocationPermission
+import now.steadlane.app.location.isDeviceLocationEnabled
+import now.steadlane.app.location.isFreshDriverFix
+import now.steadlane.app.location.isNewerDriverFix
+import now.steadlane.app.location.isUsableDriverFix
 import now.steadlane.app.R
 import now.steadlane.app.ui.components.EmptyMessage
 import now.steadlane.app.ui.components.ErrorMessage
 import now.steadlane.app.ui.components.FeatureClosed
 import now.steadlane.app.ui.components.LoadingMessage
+import now.steadlane.app.ui.components.MapRouteStyle
 import now.steadlane.app.ui.components.RouteMapPanel
 import now.steadlane.app.ui.components.RoutePreview
+import now.steadlane.app.ui.components.ServiceAreaMapPanel
 import now.steadlane.app.ui.components.RideMetricWell
 import now.steadlane.app.ui.components.responsiveMapHeightDp
 import now.steadlane.app.ui.components.AddressLookup
@@ -177,20 +185,72 @@ internal fun DriverQueueScreen(
     var error by remember { mutableStateOf<String?>(null) }
     var refreshWarning by remember { mutableStateOf<String?>(null) }
     var workingId by remember { mutableStateOf<String?>(null) }
-    var location by remember { mutableStateOf<Location?>(null) }
+    var location by remember { mutableStateOf<DriverLocationFix?>(null) }
     var locationBusy by remember { mutableStateOf(false) }
     var locationError by remember { mutableStateOf<String?>(null) }
+    var locationIssue by remember { mutableStateOf<DriverLocationIssue?>(null) }
+    var locationLive by remember { mutableStateOf(false) }
+    var routeEstimateRefreshToken by remember { mutableStateOf(0) }
+    var lastHandledEstimateRefreshToken by remember { mutableStateOf(-1) }
+    var resumeCount by remember { mutableStateOf(0) }
     val routeEstimates = remember { mutableStateMapOf<String, DriverRouteEstimate>() }
     val routeEstimateErrors = remember { mutableStateMapOf<String, String>() }
     val routeEstimateBusy = remember { mutableStateMapOf<String, Boolean>() }
     val offersToReview = remember { mutableStateListOf<Booking>() }
     val seenOfferIds = remember { mutableSetOf<String>() }
     var completedInitialLoad by remember { mutableStateOf(false) }
-    var lastAutoEstimateLocationTime by remember(profileId) { mutableStateOf(0L) }
     val lifecycleOwner = LocalLifecycleOwner.current
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val refreshMutex = remember { Mutex() }
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) resumeCount += 1
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    fun applyLocationResult(result: DriverLocationResult, refreshEstimates: Boolean) {
+        when (result) {
+            is DriverLocationResult.Available -> {
+                location = result.fix
+                locationError = null
+                locationIssue = null
+                locationLive = true
+                if (refreshEstimates) routeEstimateRefreshToken += 1
+            }
+            else -> {
+                locationError = driverLocationErrorMessage(result)
+                locationIssue = driverLocationIssue(result)
+                if (result !is DriverLocationResult.Imprecise && result !is DriverLocationResult.Timeout) {
+                    locationLive = false
+                }
+            }
+        }
+    }
+
+    fun requestLocationFix(refreshEstimates: Boolean) {
+        if (locationBusy) return
+        locationBusy = true
+        locationError = null
+        locationIssue = null
+        scope.launch {
+            try {
+                val result = acquireDriverLocation(context)
+                applyLocationResult(result, refreshEstimates)
+            } catch (cause: CancellationException) {
+                throw cause
+            } catch (cause: Exception) {
+                locationIssue = DriverLocationIssue.UNAVAILABLE
+                locationError = cause.message ?: trNow("Location could not be read. Try again.", "No se pudo leer la ubicación. Inténtalo de nuevo.")
+                locationLive = false
+            } finally {
+                locationBusy = false
+            }
+        }
+    }
 
     suspend fun refreshQueue(showLoading: Boolean, detectOffers: Boolean) {
         if (!refreshMutex.tryLock()) return
@@ -212,23 +272,11 @@ internal fun DriverQueueScreen(
                         offersToReview += offer
                         DriverOfferNotifications.post(context, offer)
                     }
-                    val hasLocationPermission = hasQueueLocationPermission(context)
                     if (
-                        newOffers.isNotEmpty() && hasLocationPermission && !locationBusy &&
+                        newOffers.isNotEmpty() && hasQueueLocationPermission(context) && !locationBusy &&
                         !hasFreshQueueLocation(location)
                     ) {
-                        locationBusy = true
-                        locationError = null
-                        scope.launch {
-                            try {
-                                location = requestQueueLocation(context)
-                                if (location == null) {
-                                    locationError = trNow("A fresh location fix was not available. Tap Use my location to try again.", "No hubo una ubicación reciente disponible. Toca Usar mi ubicación para intentarlo de nuevo.")
-                                }
-                            } finally {
-                                locationBusy = false
-                            }
-                        }
+                        requestLocationFix(refreshEstimates = false)
                     }
                 }
             }
@@ -255,18 +303,41 @@ internal fun DriverQueueScreen(
     ) { results ->
         val granted = results[Manifest.permission.ACCESS_FINE_LOCATION] == true ||
             results[Manifest.permission.ACCESS_COARSE_LOCATION] == true ||
-            ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED ||
-            ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+            hasQueueLocationPermission(context)
         if (granted) {
-            scope.launch {
-                locationBusy = true
-                locationError = null
-                location = requestQueueLocation(context)
-                if (location == null) locationError = trNow("A fresh location fix was not available. Turn on device location and try again.", "No hubo una ubicación reciente disponible. Activa la ubicación del dispositivo e inténtalo de nuevo.")
-                locationBusy = false
-            }
+            requestLocationFix(refreshEstimates = true)
         } else {
-            locationError = trNow("Location permission was not granted. The queue still works without distance estimates.", "No se otorgó permiso de ubicación. La cola funciona sin estimaciones de distancia.")
+            locationIssue = DriverLocationIssue.PERMISSION
+            locationError = trNow(
+                "Location permission was not granted. Allow location for Steadlane or keep using the queue without distance estimates.",
+                "No se otorgó permiso de ubicación. Permite la ubicación para Steadlane o sigue usando la cola sin estimaciones de distancia.",
+            )
+            locationLive = false
+        }
+    }
+
+    fun launchLocationRequest() {
+        requestLocationFix(refreshEstimates = true)
+    }
+
+    fun toggleLocation() {
+        if (locationBusy) return
+        if (locationLive || location != null) {
+            locationLive = false
+            location = null
+            locationError = null
+            locationIssue = null
+            return
+        }
+        if (hasQueueLocationPermission(context)) {
+            requestLocationFix(refreshEstimates = true)
+        } else {
+            locationPermissionLauncher.launch(
+                arrayOf(
+                    Manifest.permission.ACCESS_FINE_LOCATION,
+                    Manifest.permission.ACCESS_COARSE_LOCATION,
+                ),
+            )
         }
     }
 
@@ -280,25 +351,75 @@ internal fun DriverQueueScreen(
         }
     }
 
-    LaunchedEffect(location?.time) {
+    LaunchedEffect(locationIssue, resumeCount) {
+        if (resumeCount == 0 || locationBusy) return@LaunchedEffect
+        val shouldRetry = when (locationIssue) {
+            DriverLocationIssue.PERMISSION -> hasQueueLocationPermission(context)
+            DriverLocationIssue.SERVICES -> isDeviceLocationEnabled(context)
+            else -> false
+        }
+        if (shouldRetry) requestLocationFix(refreshEstimates = false)
+    }
+
+    LaunchedEffect(locationLive, lifecycleOwner) {
+        if (!locationLive) return@LaunchedEffect
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            driverLocationUpdates(context).collect { event ->
+                if (!locationLive) return@collect
+                when (event) {
+                    is DriverLocationEvent.Fix -> {
+                        if (isNewerDriverFix(event.fix, location) || !isUsableDriverFix(location, System.currentTimeMillis())) {
+                            location = event.fix
+                        }
+                        locationError = null
+                        locationIssue = null
+                    }
+                    is DriverLocationEvent.Unavailable -> {
+                        locationError = driverLocationErrorMessage(event.result)
+                        locationIssue = driverLocationIssue(event.result)
+                        if (
+                            event.result is DriverLocationResult.PermissionDenied ||
+                            event.result is DriverLocationResult.ProvidersUnavailable
+                        ) {
+                            locationLive = false
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    LaunchedEffect(location?.capturedAtMillis, locationLive) {
         val fix = location ?: return@LaunchedEffect
-        val remainingMillis = (MAX_QUEUE_LOCATION_AGE_MILLIS - (System.currentTimeMillis() - fix.time)).coerceAtLeast(0L)
-        delay(remainingMillis)
-        if (location?.time == fix.time) locationError = trNow("This location fix expired. Refresh it before using pickup distances.", "Esta ubicación venció. Actualízala antes de usar las distancias de recogida.")
+        val remainingMillis = (QUEUE_LOCATION_FRESH_MILLIS - (System.currentTimeMillis() - fix.capturedAtMillis)).coerceAtLeast(0L)
+        delay(remainingMillis + 250L)
+        if (location?.capturedAtMillis == fix.capturedAtMillis && !isUsableDriverFix(location, System.currentTimeMillis())) {
+            locationError = trNow(
+                "This location fix is old. Tap Refresh for a new fix before using pickup distances.",
+                "Esta ubicación es antigua. Toca Actualizar para obtener una nueva antes de usar las distancias de recogida.",
+            )
+        }
     }
 
     val pendingRouteOffers = bookings.orEmpty()
         .filter { it.isOwnRequest == false && it.status in setOf("pending", "requested") }
         .sortedBy { it.id }
-    LaunchedEffect(location?.time, pendingRouteOffers.map { it.id }, graph.config.driverRouteEstimatesEnabled, graph.config.bookingRequestsEnabled) {
+    LaunchedEffect(
+        location?.capturedAtMillis,
+        pendingRouteOffers.map { it.id },
+        graph.config.driverRouteEstimatesEnabled,
+        graph.config.bookingRequestsEnabled,
+        routeEstimateRefreshToken,
+    ) {
         val fix = location ?: return@LaunchedEffect
         if (!graph.config.bookingRequestsEnabled || !graph.config.driverRouteEstimatesEnabled || !hasFreshQueueLocation(fix) ||
-            ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED
+            !hasPreciseQueueLocationPermission(context)
         ) return@LaunchedEffect
 
-        val locationChanged = lastAutoEstimateLocationTime != fix.time
+        val manualRefresh = routeEstimateRefreshToken != lastHandledEstimateRefreshToken
         for (offer in pendingRouteOffers) {
-            if (!locationChanged && (routeEstimates.containsKey(offer.id) || routeEstimateErrors.containsKey(offer.id))) continue
+            val neverTried = !routeEstimates.containsKey(offer.id) && !routeEstimateErrors.containsKey(offer.id)
+            if (!manualRefresh && !neverTried) continue
             if (routeEstimateBusy[offer.id] == true) continue
             routeEstimateBusy[offer.id] = true
             routeEstimateErrors.remove(offer.id)
@@ -317,7 +438,7 @@ internal fun DriverQueueScreen(
                 routeEstimateBusy[offer.id] = false
             }
         }
-        lastAutoEstimateLocationTime = fix.time
+        lastHandledEstimateRefreshToken = routeEstimateRefreshToken
     }
 
     val activeQueueRows = bookings.orEmpty().filter { it.isOwnRequest == false && it.status !in setOf("completed", "cancelled") }
@@ -357,43 +478,6 @@ internal fun DriverQueueScreen(
     val primaryBooking = rows.firstOrNull { it.id == selectedBookingId } ?: rows.firstOrNull()
     val secondaryBookings = rows.filter { it.id != primaryBooking?.id }
 
-    fun launchLocationRequest() {
-        if (locationBusy) return
-        scope.launch {
-            locationBusy = true
-            locationError = null
-            location = requestQueueLocation(context)
-            if (location == null) {
-                locationError = trNow(
-                    "A fresh location fix was not available. Turn on device location and try again.",
-                    "No hubo una ubicación reciente disponible. Activa la ubicación del dispositivo e inténtalo de nuevo.",
-                )
-            }
-            locationBusy = false
-        }
-    }
-
-    fun toggleLocation() {
-        if (locationBusy) return
-        if (location != null) {
-            location = null
-            locationError = null
-            return
-        }
-        val hasPermission = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED ||
-            ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
-        if (hasPermission) {
-            launchLocationRequest()
-        } else {
-            locationPermissionLauncher.launch(
-                arrayOf(
-                    Manifest.permission.ACCESS_FINE_LOCATION,
-                    Manifest.permission.ACCESS_COARSE_LOCATION,
-                ),
-            )
-        }
-    }
-
     fun estimateRouteFor(booking: Booking) {
         val fix = location
         if (fix == null || !hasFreshQueueLocation(fix)) {
@@ -401,7 +485,7 @@ internal fun DriverQueueScreen(
                 "Use my location first for a fresh fix. With road estimates open, new offers use that fix for a temporary approach route.",
                 "Usa mi ubicación primero para obtener una lectura reciente. Con las estimaciones por carretera activas, las nuevas ofertas usan esa ubicación para una ruta de aproximación temporal.",
             )
-        } else if (ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
+        } else if (!hasPreciseQueueLocationPermission(context)) {
             routeEstimateErrors[booking.id] = trNow(
                 "Precise location permission is required before requesting a road route. The straight-line estimate still works on this device.",
                 "Se necesita permiso de ubicación precisa antes de pedir una ruta por carretera. La estimación en línea recta sigue funcionando en este dispositivo.",
@@ -451,6 +535,18 @@ internal fun DriverQueueScreen(
                 workingDecision = null
             }
         }
+    }
+
+    val mapLocationControl: @Composable () -> Unit = {
+        DriverMapLocationControl(
+            locationLive = locationLive,
+            locationBusy = locationBusy,
+            locationFix = location,
+            locationFresh = hasFreshQueueLocation(location),
+            locationIssue = locationIssue,
+            onToggle = ::toggleLocation,
+            onRefresh = ::launchLocationRequest,
+        )
     }
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
@@ -609,7 +705,7 @@ internal fun DriverQueueScreen(
                         graph = graph,
                         booking = primaryBooking,
                         routeEstimate = primaryBooking?.let { routeEstimates[it.id] },
-                        driverLocation = location?.let { MapLocation(it.latitude, it.longitude) },
+                        driverLocation = location,
                         showControls = true,
                         compactControls = true,
                         modifier = Modifier.fillMaxSize(),
@@ -617,14 +713,9 @@ internal fun DriverQueueScreen(
                     Box(
                         modifier = Modifier
                             .align(Alignment.TopStart)
-                            .padding(start = 10.dp, top = if (primaryGeometry != null) 54.dp else 12.dp),
+                            .padding(start = 10.dp, top = 54.dp),
                     ) {
-                        DriverMapLocationControl(
-                            locationActive = location != null,
-                            locationBusy = locationBusy,
-                            onToggle = ::toggleLocation,
-                            onRefresh = ::launchLocationRequest,
-                        )
+                        mapLocationControl()
                     }
                 }
                 sheet()
@@ -634,7 +725,7 @@ internal fun DriverQueueScreen(
                 graph = graph,
                 booking = primaryBooking,
                 routeEstimate = primaryBooking?.let { routeEstimates[it.id] },
-                driverLocation = location?.let { MapLocation(it.latitude, it.longitude) },
+                driverLocation = location,
                 showControls = visibleMapHeight >= 140.dp,
                 compactControls = true,
                 modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth().height(mapStageHeight),
@@ -642,14 +733,9 @@ internal fun DriverQueueScreen(
             Box(
                 modifier = Modifier
                     .align(Alignment.TopStart)
-                    .padding(start = 10.dp, top = if (primaryGeometry != null) 54.dp else 12.dp),
+                    .padding(start = 10.dp, top = 54.dp),
             ) {
-                DriverMapLocationControl(
-                    locationActive = location != null,
-                    locationBusy = locationBusy,
-                    onToggle = ::toggleLocation,
-                    onRefresh = ::launchLocationRequest,
-                )
+                mapLocationControl()
             }
             sheet()
         }
@@ -687,7 +773,7 @@ private fun DriverReservationPanel(
     graph: AppGraph,
     profileId: String,
     bookings: List<Booking>,
-    currentLocation: Location?,
+    currentLocation: DriverLocationFix?,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -712,9 +798,13 @@ private fun DriverReservationPanel(
             busy = true
             error = null
             try {
-                val fix = requestQueueLocation(context) ?: currentLocation?.takeIf(::hasFreshQueueLocation)
-                    ?: throw IllegalStateException(trNow("A fresh precise location could not be read. Turn on device location and try again.", "No se pudo leer una ubicación precisa reciente. Activa la ubicación del dispositivo e inténtalo de nuevo."))
-                if (ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
+                val result = acquireDriverLocation(context)
+                val fix = when (result) {
+                    is DriverLocationResult.Available -> result.fix
+                    else -> currentLocation?.takeIf { isFreshDriverFix(it, System.currentTimeMillis()) }
+                        ?: throw IllegalStateException(trNow("A fresh precise location could not be read. Turn on device location and try again.", "No se pudo leer una ubicación precisa reciente. Activa la ubicación del dispositivo e inténtalo de nuevo."))
+                }
+                if (!hasPreciseQueueLocationPermission(context)) {
                     throw IllegalStateException(trNow("Precise location is required for reservation arrival estimates.", "Se necesita ubicación precisa para las estimaciones de llegada a reservas."))
                 }
                 DriverReservationMonitorService.start(context, fix, profileId)
@@ -1337,7 +1427,7 @@ private fun DriverHomeMapStage(
     graph: AppGraph,
     booking: Booking?,
     routeEstimate: DriverRouteEstimate?,
-    driverLocation: MapLocation?,
+    driverLocation: DriverLocationFix?,
     showControls: Boolean = true,
     compactControls: Boolean = true,
     modifier: Modifier = Modifier,
@@ -1350,7 +1440,9 @@ private fun DriverHomeMapStage(
             graph = graph,
             geometry = geometry,
             stops = if (showingPickupRoute) emptyList() else booking.stops,
-            driverLocation = if (showingPickupRoute) driverLocation else null,
+            driverLocation = driverLocation?.let { MapLocation(it.latitude, it.longitude) },
+            driverAccuracyMeters = driverLocation?.accuracyMeters,
+            routeStyle = if (showingPickupRoute) MapRouteStyle.PICKUP else MapRouteStyle.TRIP,
             mapDescription = if (showingPickupRoute) {
                 tr("Road route from the driver's current location to ${booking.pickupLabel}", "Ruta por carretera desde la ubicación actual del conductor hasta ${booking.pickupLabel}")
             } else {
@@ -1362,101 +1454,160 @@ private fun DriverHomeMapStage(
             compactControls = compactControls,
         )
     } else {
-        DriverIdleMap(graph, modifier)
+        DriverIdleMap(graph, driverLocation, modifier)
     }
 }
 
 @Composable
-private fun DriverIdleMap(graph: AppGraph, modifier: Modifier = Modifier) {
-    var bitmap by remember { mutableStateOf<ImageBitmap?>(null) }
-    var mapFailed by remember { mutableStateOf(false) }
-    LaunchedEffect(graph.api) {
-        try {
-            val bytes = graph.api.loadMapImage("lat=39.103100&lng=-84.512000&zoom=11&width=640&height=480")
-            if (bytes == null) {
-                mapFailed = true
-            } else {
-                bitmap = withContext(Dispatchers.Default) {
-                    runCatching { BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap() }.getOrNull()
-                }
-                if (bitmap == null) mapFailed = true
-            }
-        } catch (cancel: CancellationException) {
-            throw cancel
-        } catch (_: Exception) {
-            mapFailed = true
-        }
-    }
-    Box(
-        modifier = modifier.background(MaterialTheme.colorScheme.surfaceVariant),
-        contentAlignment = Alignment.Center,
-    ) {
-        bitmap?.let { image ->
-            Image(
-                bitmap = image,
-                contentDescription = tr("Map of the Cincinnati service area", "Mapa del área de servicio de Cincinnati"),
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize(),
-            )
-        }
-        if (bitmap == null && mapFailed) {
-            Text(
-                tr("Map preview unavailable", "Vista previa del mapa no disponible"),
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-    }
+private fun DriverIdleMap(
+    graph: AppGraph,
+    driverLocation: DriverLocationFix? = null,
+    modifier: Modifier = Modifier,
+) {
+    ServiceAreaMapPanel(
+        graph = graph,
+        modifier = modifier,
+        driverLocation = driverLocation?.let { MapLocation(it.latitude, it.longitude) },
+        driverAccuracyMeters = driverLocation?.accuracyMeters,
+        mapDescription = tr(
+            "Interactive map of the Cincinnati service area. Drag to pan, pinch or double-tap to zoom.",
+            "Mapa interactivo del área de servicio de Cincinnati. Arrastra para mover, pellizca o toca dos veces para acercar.",
+        ),
+    )
 }
 
 @Composable
 private fun DriverMapLocationControl(
-    locationActive: Boolean,
+    locationLive: Boolean,
     locationBusy: Boolean,
+    locationFix: DriverLocationFix?,
+    locationFresh: Boolean,
+    locationIssue: DriverLocationIssue?,
     onToggle: () -> Unit,
     onRefresh: () -> Unit,
 ) {
-    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-        Surface(
-            onClick = onToggle,
-            enabled = !locationBusy,
-            modifier = Modifier.height(48.dp),
-            shape = RoundedCornerShape(12.dp),
-            color = MaterialTheme.colorScheme.surface,
-            contentColor = MaterialTheme.colorScheme.onSurface,
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-            tonalElevation = 0.dp,
-            shadowElevation = 2.dp,
-        ) {
-            Box(modifier = Modifier.padding(horizontal = 12.dp), contentAlignment = Alignment.Center) {
-                Text(
-                    when {
-                        locationBusy -> tr("Finding location…", "Buscando ubicación…")
-                        locationActive -> tr("Hide location", "Ocultar ubicación")
-                        else -> tr("Use my location", "Usar mi ubicación")
-                    },
-                    style = MaterialTheme.typography.labelLarge,
-                    maxLines = 1,
-                )
+    val context = LocalContext.current
+    Column(
+        modifier = Modifier.widthIn(max = 190.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        if (locationIssue != null) {
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.surface,
+                contentColor = MaterialTheme.colorScheme.onSurface,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.5f)),
+                tonalElevation = 0.dp,
+                shadowElevation = 2.dp,
+            ) {
+                Column(
+                    modifier = Modifier.padding(start = 10.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
+                ) {
+                    Text(
+                        when (locationIssue) {
+                            DriverLocationIssue.PERMISSION -> tr("Location permission is off", "El permiso de ubicación está desactivado")
+                            DriverLocationIssue.SERVICES -> tr("Device location is off", "La ubicación del dispositivo está desactivada")
+                            DriverLocationIssue.WEAK_SIGNAL -> tr("Weak location signal", "Señal de ubicación débil")
+                            DriverLocationIssue.NO_FIX -> tr("No location fix yet", "Aún no hay ubicación")
+                            DriverLocationIssue.UNAVAILABLE -> tr("Location unavailable", "Ubicación no disponible")
+                        },
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.error,
+                        maxLines = 2,
+                    )
+                    when (locationIssue) {
+                        DriverLocationIssue.PERMISSION -> Row(verticalAlignment = Alignment.CenterVertically) {
+                            CompactMapAction(tr("Allow", "Permitir"), onClick = onToggle, enabled = !locationBusy)
+                            CompactMapAction(tr("App settings", "Ajustes de la app"), onClick = { openAppLocationSettings(context) })
+                        }
+                        DriverLocationIssue.SERVICES -> CompactMapAction(tr("Location settings", "Ajustes de ubicación"), onClick = { openLocationSettings(context) })
+                        DriverLocationIssue.WEAK_SIGNAL, DriverLocationIssue.NO_FIX -> CompactMapAction(tr("Try again", "Reintentar"), onClick = onRefresh, enabled = !locationBusy)
+                        DriverLocationIssue.UNAVAILABLE -> CompactMapAction(tr("Location settings", "Ajustes de ubicación"), onClick = { openLocationSettings(context) })
+                    }
+                }
             }
         }
-        if (locationActive) {
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
             Surface(
-                onClick = onRefresh,
+                onClick = onToggle,
                 enabled = !locationBusy,
                 modifier = Modifier.height(48.dp),
                 shape = RoundedCornerShape(12.dp),
                 color = MaterialTheme.colorScheme.surface,
-                contentColor = MaterialTheme.colorScheme.primary,
+                contentColor = MaterialTheme.colorScheme.onSurface,
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                 tonalElevation = 0.dp,
                 shadowElevation = 2.dp,
             ) {
                 Box(modifier = Modifier.padding(horizontal = 12.dp), contentAlignment = Alignment.Center) {
-                    Text(tr("Refresh", "Actualizar"), style = MaterialTheme.typography.labelLarge, maxLines = 1)
+                    Text(
+                        when {
+                            locationBusy -> tr("Finding…", "Buscando…")
+                            locationLive || locationFix != null -> tr("Hide location", "Ocultar ubicación")
+                            else -> tr("Use my location", "Usar mi ubicación")
+                        },
+                        style = MaterialTheme.typography.labelLarge,
+                        maxLines = 1,
+                    )
+                }
+            }
+            if (locationLive || locationFix != null) {
+                Surface(
+                    onClick = onRefresh,
+                    enabled = !locationBusy,
+                    modifier = Modifier.height(48.dp),
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    contentColor = MaterialTheme.colorScheme.primary,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    tonalElevation = 0.dp,
+                    shadowElevation = 2.dp,
+                ) {
+                    Box(modifier = Modifier.padding(horizontal = 12.dp), contentAlignment = Alignment.Center) {
+                        Text(tr("Refresh", "Actualizar"), style = MaterialTheme.typography.labelLarge, maxLines = 1)
+                    }
                 }
             }
         }
+        locationFix?.let { fix ->
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
+                contentColor = if (locationFresh) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.error,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                tonalElevation = 0.dp,
+                shadowElevation = 1.dp,
+            ) {
+                Text(
+                    if (locationFresh) {
+                        tr(
+                            "±${fix.accuracyMeters.roundToInt()} m · ${formatFixAge(fix.capturedAtMillis)}",
+                            "±${fix.accuracyMeters.roundToInt()} m · ${formatFixAge(fix.capturedAtMillis)}",
+                        )
+                    } else {
+                        tr(
+                            "Last fix · ${formatFixAge(fix.capturedAtMillis)}",
+                            "Última lectura · ${formatFixAge(fix.capturedAtMillis)}",
+                        )
+                    },
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                    style = MaterialTheme.typography.labelSmall,
+                    maxLines = 1,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun CompactMapAction(label: String, onClick: () -> Unit, enabled: Boolean = true) {
+    TextButton(
+        onClick = onClick,
+        enabled = enabled,
+        modifier = Modifier.height(48.dp),
+        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+    ) {
+        Text(label, style = MaterialTheme.typography.labelLarge, maxLines = 1)
     }
 }
 
@@ -1588,21 +1739,23 @@ private fun DriverSheetTools(
     graph: AppGraph,
     profileId: String,
     bookings: List<Booking>,
-    location: Location?,
+    location: DriverLocationFix?,
     locationHelpExpanded: Boolean,
     onToggleLocationHelp: () -> Unit,
     reservationPlannerExpanded: Boolean,
     onToggleReservationPlanner: () -> Unit,
 ) {
+    val context = LocalContext.current
     Column(modifier = Modifier.fillMaxWidth()) {
         location?.let { fix ->
+            val fresh = hasFreshQueueLocation(fix)
             Text(
                 tr(
-                    "Location ready · ±${fix.accuracy.toInt()} m · ${formatFixAge(fix.time)}",
-                    "Ubicación lista · ±${fix.accuracy.toInt()} m · ${formatFixAge(fix.time)}",
+                    "${if (fresh) "Location ready" else "Location is old"} · ±${fix.accuracyMeters.roundToInt()} m · ${formatFixAge(fix.capturedAtMillis)}",
+                    "${if (fresh) "Ubicación lista" else "La ubicación es antigua"} · ±${fix.accuracyMeters.roundToInt()} m · ${formatFixAge(fix.capturedAtMillis)}",
                 ),
                 style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                color = if (fresh) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.error,
             )
         }
         TextButton(onClick = onToggleLocationHelp, modifier = Modifier.height(48.dp)) {
@@ -1615,7 +1768,14 @@ private fun DriverSheetTools(
             Column(modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 location?.let { fix ->
                     Text(
-                        tr("Device fix ±${fix.accuracy.toInt()} m · ${formatFixAge(fix.time)}. Distance to route start is straight-line, not road distance or ETA.", "Ubicación del dispositivo ±${fix.accuracy.toInt()} m · ${formatFixAge(fix.time)}. La distancia al inicio de la ruta es en línea recta, no distancia por carretera ni tiempo estimado."),
+                        tr("Device fix ±${fix.accuracyMeters.roundToInt()} m · ${formatFixAge(fix.capturedAtMillis)}. Distance to route start is straight-line, not road distance or ETA.", "Ubicación del dispositivo ±${fix.accuracyMeters.roundToInt()} m · ${formatFixAge(fix.capturedAtMillis)}. La distancia al inicio de la ruta es en línea recta, no distancia por carretera ni tiempo estimado."),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                if (!hasPreciseQueueLocationPermission(context)) {
+                    Text(
+                        tr("Approximate location only. Allow precise location to use road estimates.", "Solo ubicación aproximada. Permite la ubicación precisa para usar estimaciones por carretera."),
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -1647,7 +1807,7 @@ private fun DriverOfferSheet(
     pickupRoute: DriverRouteEstimate?,
     pickupRouteBusy: Boolean,
     pickupRouteError: String?,
-    location: Location?,
+    location: DriverLocationFix?,
     workingDecision: String?,
     actionError: String?,
     onAccept: () -> Unit,
@@ -1884,9 +2044,54 @@ private fun DriverOfferSheet(
     }
 }
 
-private fun directDistanceMeters(origin: Location, booking: Booking): Float? {
-    val ageMillis = System.currentTimeMillis() - origin.time
-    if (ageMillis !in 0L..MAX_QUEUE_LOCATION_AGE_MILLIS) return null
+private enum class DriverLocationIssue { PERMISSION, SERVICES, WEAK_SIGNAL, NO_FIX, UNAVAILABLE }
+
+private fun driverLocationIssue(result: DriverLocationResult): DriverLocationIssue? = when (result) {
+    is DriverLocationResult.Available -> null
+    is DriverLocationResult.Imprecise -> DriverLocationIssue.WEAK_SIGNAL
+    DriverLocationResult.PermissionDenied -> DriverLocationIssue.PERMISSION
+    DriverLocationResult.ServicesOff -> DriverLocationIssue.SERVICES
+    DriverLocationResult.ProvidersUnavailable -> DriverLocationIssue.UNAVAILABLE
+    DriverLocationResult.Timeout -> DriverLocationIssue.NO_FIX
+}
+
+private fun driverLocationErrorMessage(result: DriverLocationResult): String? = when (result) {
+    is DriverLocationResult.Available -> null
+    is DriverLocationResult.Imprecise -> trNow(
+        "Only a weak location was found (±${result.bestAccuracyMeters.roundToInt()} m). Move to an open area and try again.",
+        "Solo se encontró una ubicación débil (±${result.bestAccuracyMeters.roundToInt()} m). Muévete a un área abierta e inténtalo de nuevo.",
+    )
+    DriverLocationResult.PermissionDenied -> trNow(
+        "Location permission is off. Allow location for Steadlane or keep using the queue without distance estimates.",
+        "El permiso de ubicación está desactivado. Permite la ubicación para Steadlane o sigue usando la cola sin estimaciones de distancia.",
+    )
+    DriverLocationResult.ServicesOff -> trNow(
+        "Device location is off. Turn on location to get a fix.",
+        "La ubicación del dispositivo está desactivada. Actívala para obtener una ubicación.",
+    )
+    DriverLocationResult.ProvidersUnavailable -> trNow(
+        "No location provider is available on this device. The queue works without distance estimates.",
+        "No hay un proveedor de ubicación disponible en este dispositivo. La cola funciona sin estimaciones de distancia.",
+    )
+    DriverLocationResult.Timeout -> trNow(
+        "No fresh location fix yet. Move to an open area and tap Try again.",
+        "Aún no hay una ubicación reciente. Muévete a un área abierta y toca Reintentar.",
+    )
+}
+
+private fun openLocationSettings(context: Context) {
+    val intent = Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    runCatching { context.startActivity(intent) }
+}
+
+private fun openAppLocationSettings(context: Context) {
+    val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${context.packageName}"))
+        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    runCatching { context.startActivity(intent) }.onFailure { openLocationSettings(context) }
+}
+
+private fun directDistanceMeters(origin: DriverLocationFix, booking: Booking): Float? {
+    if (!isFreshDriverFix(origin, System.currentTimeMillis())) return null
     val pickup = booking.routeGeometry?.points?.firstOrNull() ?: return null
     val distance = FloatArray(1)
     Location.distanceBetween(
@@ -1900,93 +2105,17 @@ private fun directDistanceMeters(origin: Location, booking: Booking): Float? {
 }
 
 private fun formatFixAge(epochMillis: Long): String {
-    val capturedAt = runCatching { Instant.ofEpochMilli(epochMillis) }.getOrNull() ?: return trNow("time unavailable", "hora no disponible")
-    val secondsOld = ((System.currentTimeMillis() - capturedAt.toEpochMilli()) / 1_000L).coerceAtLeast(0L)
-    return if (secondsOld < 5L) trNow("just now", "ahora mismo") else trNow("$secondsOld sec ago", "hace $secondsOld s")
-}
-
-private const val MAX_QUEUE_LOCATION_ACCURACY_METERS = 1_500f
-private const val MAX_QUEUE_LOCATION_AGE_MILLIS = 20_000L
-
-private fun hasQueueLocationPermission(context: Context): Boolean =
-    ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED ||
-        ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
-
-private fun hasFreshQueueLocation(location: Location?): Boolean {
-    val ageMillis = location?.let { System.currentTimeMillis() - it.time } ?: return false
-    return ageMillis in 0L..MAX_QUEUE_LOCATION_AGE_MILLIS
-}
-
-private suspend fun requestQueueLocation(context: Context): Location? = withTimeoutOrNull(12_000L) {
-    val manager = context.getSystemService(LocationManager::class.java)
-    suspendCancellableCoroutine { continuation ->
-        val fineGranted = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
-        val coarseGranted = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
-        if (!fineGranted && !coarseGranted) {
-            continuation.resume(null)
-            return@suspendCancellableCoroutine
-        }
-
-        val providers = buildList {
-            if (fineGranted && runCatching { manager.isProviderEnabled(LocationManager.GPS_PROVIDER) }.getOrDefault(false)) {
-                add(LocationManager.GPS_PROVIDER)
-            }
-            if (runCatching { manager.isProviderEnabled(LocationManager.NETWORK_PROVIDER) }.getOrDefault(false)) {
-                add(LocationManager.NETWORK_PROVIDER)
-            }
-        }.distinct()
-        if (providers.isEmpty()) {
-            continuation.resume(null)
-            return@suspendCancellableCoroutine
-        }
-
-        var finished = false
-        lateinit var listener: LocationListener
-        fun removeListener() {
-            runCatching { manager.removeUpdates(listener) }
-        }
-        listener = object : LocationListener {
-            override fun onLocationChanged(location: Location) {
-                val ageMillis = System.currentTimeMillis() - location.time
-                if (!location.hasAccuracy() || location.accuracy > MAX_QUEUE_LOCATION_ACCURACY_METERS || ageMillis !in 0L..MAX_QUEUE_LOCATION_AGE_MILLIS) return
-                if (finished || !continuation.isActive) return
-                finished = true
-                removeListener()
-                continuation.resume(location)
-            }
-
-            override fun onProviderDisabled(provider: String) {
-                if (providers.all { candidate -> runCatching { manager.isProviderEnabled(candidate) }.getOrDefault(false).not() }) {
-                    if (!finished && continuation.isActive) {
-                        finished = true
-                        removeListener()
-                        continuation.resume(null)
-                    }
-                }
-            }
-        }
-        continuation.invokeOnCancellation { removeListener() }
-        try {
-            providers.forEach { provider ->
-                manager.requestLocationUpdates(
-                    provider,
-                    0L,
-                    0f,
-                    listener,
-                    Looper.getMainLooper(),
-                )
-            }
-        } catch (_: SecurityException) {
-            finished = true
-            removeListener()
-            if (continuation.isActive) continuation.resume(null)
-        } catch (_: IllegalArgumentException) {
-            finished = true
-            removeListener()
-            if (continuation.isActive) continuation.resume(null)
-        }
+    val secondsOld = ((System.currentTimeMillis() - epochMillis) / 1_000L).coerceAtLeast(0L)
+    return when {
+        secondsOld < 5L -> trNow("just now", "ahora mismo")
+        secondsOld < 60L -> trNow("$secondsOld sec ago", "hace $secondsOld s")
+        secondsOld < 3_600L -> trNow("${secondsOld / 60L} min ago", "hace ${secondsOld / 60L} min")
+        else -> trNow("${secondsOld / 3_600L} h ago", "hace ${secondsOld / 3_600L} h")
     }
 }
+
+private fun hasFreshQueueLocation(location: DriverLocationFix?): Boolean =
+    isUsableDriverFix(location, System.currentTimeMillis())
 
 private object DriverOfferNotifications {
     private const val CHANNEL_ID = "steadlane_driver_offers_v2"
