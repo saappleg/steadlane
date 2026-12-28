@@ -239,7 +239,7 @@ test("public trip share page is signed, refreshes, escapes labels and hides priv
   assert.match(css.headers.get("content-type"), /^text\/css/);
   assert.match(await css.text(), /\.trip-share__call/);
 
-  const tampered = `${token.slice(0, -1)}${token.endsWith("A") ? "B" : "A"}`;
+  const tampered = `${token.startsWith("A") ? "B" : "A"}${token.slice(1)}`;
   const tamperedResponse = await worker.fetch(new Request(`${APP_ORIGIN}/api/trip-share/${tampered}`), env);
   assert.equal(tamperedResponse.status, 404);
   assert.match(tamperedResponse.headers.get("content-type"), /^text\/html/);
