@@ -520,10 +520,9 @@ internal class DriverReservationMonitorService : Service() {
         private const val ROUTE_RATE_WINDOW_MILLIS = 60_000L
         private val ACTIVE_DRIVER_STATUSES = setOf("assigned", "driver_en_route", "arrived")
 
-        fun start(context: Context, location: Location, profileId: String) {
+        fun start(context: Context, location: DriverLocationFix, profileId: String) {
             DriverReservationPreferences.homeBasePreferencesName(profileId)
-            require(location.latitude.isFinite() && location.latitude in -90.0..90.0)
-            require(location.longitude.isFinite() && location.longitude in -180.0..180.0)
+            require(hasValidDriverFixCoordinates(location))
             val intent = Intent(context, DriverReservationMonitorService::class.java)
                 .putExtra(EXTRA_PROFILE_ID, profileId)
                 .putExtra(EXTRA_LATITUDE, location.latitude)
