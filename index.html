@@ -28,8 +28,8 @@
     <link rel="manifest" href="./manifest.webmanifest">
     <link rel="icon" type="image/svg+xml" href="./assets/steadlane-icon.svg">
     <link rel="apple-touch-icon" href="./assets/steadlane-icon.svg">
-    <link rel="stylesheet" href="./src/styles.css?v=30">
-    <script type="module" src="./src/app.js?v=43"></script>
+    <link rel="stylesheet" href="./src/styles.css?v=32">
+    <script type="module" src="./src/app.js?v=45"></script>
   </head>
   <body>
     <a class="skip-link" href="#main-content">Skip to main content</a>
@@ -248,6 +248,22 @@
               <p id="owner-operations-retry-status" class="form-status" role="status" aria-live="polite" hidden></p>
               <p id="owner-operations-retry-error" class="form-error" role="alert" hidden></p>
             </section>
+          </div>
+        </details>
+
+        <details id="owner-cash-app-manager" class="owner-account-manager" hidden>
+          <summary>Cash App payment review</summary>
+          <div class="owner-account-manager__body">
+            <p class="owner-account-manager__description">Check the Cash App receipt reference before you approve. Approved ride payments release the ride to drivers. Approved wallet top-ups credit the wallet. Rejected payments are marked failed and cannot be undone.</p>
+            <div class="owner-operations__top">
+              <button id="owner-cash-app-refresh" class="button button--quiet" type="button">Refresh pending payments</button>
+              <p class="input-hint">Updated <time id="owner-cash-app-generated">not yet</time></p>
+            </div>
+            <p id="owner-cash-app-loading" class="state-message state-message--loading" role="status" hidden>Loading pending Cash App payments…</p>
+            <p id="owner-cash-app-empty" class="state-message" role="status" hidden>No pending Cash App payments need review.</p>
+            <p id="owner-cash-app-error" class="state-message state-message--error" role="alert" hidden></p>
+            <p id="owner-cash-app-status" class="form-status" role="status" aria-live="polite" hidden></p>
+            <ul id="owner-cash-app-list" class="owner-operations__list owner-cash-app__list" aria-label="Pending Cash App payments" aria-busy="false" hidden></ul>
           </div>
         </details>
 
@@ -769,9 +785,49 @@
                     <label for="payment-method">Payment method</label>
                     <select id="payment-method" name="paymentMethod" aria-describedby="payment-method-note" aria-required="true" required>
                       <option id="payment-method-card" value="card">Card · secure in-app payment</option>
+                      <option id="payment-method-cash" value="cash" hidden>Cash · backup card required</option>
+                      <option id="payment-method-wallet" value="wallet" hidden>Steadlane Wallet</option>
+                      <option id="payment-method-paypal" value="paypal" hidden>PayPal</option>
+                      <option id="payment-method-venmo" value="venmo" hidden>Venmo</option>
+                      <option id="payment-method-cash-app" value="cash_app" hidden>Cash App</option>
                     </select>
                   </div>
                   <p id="payment-method-note" class="input-hint" role="status" aria-live="polite">Card payments are closed in this preview. No ride request or payment will be placed.</p>
+                  <section id="wallet-panel" class="wallet-panel" aria-labelledby="wallet-heading" hidden>
+                    <h3 id="wallet-heading">Steadlane Wallet</h3>
+                    <p id="wallet-balance" class="wallet-balance" role="status" aria-live="polite">Sign in to check your ride credit.</p>
+                    <p class="input-hint">Ride credit is held when you request a ride and charged when the trip finishes.</p>
+                    <div class="wallet-topup-controls">
+                      <div class="form-field">
+                        <label for="wallet-topup-amount">Top-up amount</label>
+                        <select id="wallet-topup-amount">
+                          <option value="2500">$25</option>
+                          <option value="5000">$50</option>
+                          <option value="10000">$100</option>
+                        </select>
+                      </div>
+                      <div class="form-field">
+                        <label for="wallet-topup-provider">Pay with</label>
+                        <select id="wallet-topup-provider">
+                          <option value="stripe">Card</option>
+                          <option value="paypal">PayPal</option>
+                          <option value="venmo">Venmo</option>
+                          <option value="cash_app">Cash App</option>
+                        </select>
+                      </div>
+                      <button id="wallet-topup-button" class="button button--secondary" type="button">Add funds</button>
+                    </div>
+                    <p id="wallet-status" class="form-status" role="status" aria-live="polite" hidden></p>
+                    <p id="wallet-error" class="form-error" role="alert" hidden></p>
+                    <div class="wallet-backup">
+                      <h4>Backup card for cash rides</h4>
+                      <p class="input-hint">Cash rides need a verified backup card for late cancellation fees.</p>
+                      <p id="backup-methods-empty" class="input-hint">No backup card saved.</p>
+                      <ul id="backup-methods-list" class="backup-methods-list"></ul>
+                      <p id="backup-methods-error" class="form-error" role="alert" hidden></p>
+                      <button id="add-backup-card-button" class="button button--quiet" type="button">Add backup card</button>
+                    </div>
+                  </section>
                   <p id="unpriced-stop-note" class="state-message state-message--warning" hidden>Stop pricing is incomplete. This subtotal is for planning only, and this route cannot be requested yet.</p>
                   <button id="signin-to-request-button" class="button button--primary button--full" type="button" data-action="signin">Sign in to request this ride</button>
                   <button id="request-ride-button" class="button button--primary button--full" type="button" data-action="request-ride" disabled hidden>Request this ride</button>
@@ -1822,6 +1878,49 @@
               <div class="request-actions">
                 <button id="payment-submit" class="button button--primary" type="submit" disabled>Confirm test payment</button>
                 <button id="payment-cancel" class="button button--quiet" type="button">Close</button>
+              </div>
+            </form>
+          </div>
+        </dialog>
+
+        <dialog id="backup-card-dialog" class="payment-dialog" aria-labelledby="backup-card-heading" aria-describedby="backup-card-description">
+          <div class="payment-dialog__content">
+            <p class="step-label">Backup payment method</p>
+            <h2 id="backup-card-heading">Add a backup card</h2>
+            <p id="backup-card-description">Steadlane saves this card with Stripe for cash ride cancellation fees. No charge is made now.</p>
+            <form id="backup-card-form">
+              <div id="backup-card-element" class="payment-element" aria-label="Backup card details"></div>
+              <p id="backup-card-status" class="form-status" role="status" aria-live="polite" hidden></p>
+              <p id="backup-card-error" class="form-error" role="alert" hidden></p>
+              <div class="request-actions">
+                <button id="backup-card-submit" class="button button--primary" type="submit" disabled>Save backup card</button>
+                <button id="backup-card-cancel" class="button button--quiet" type="button">Close</button>
+              </div>
+            </form>
+          </div>
+        </dialog>
+
+        <dialog id="external-payment-dialog" class="payment-dialog" aria-labelledby="external-payment-heading" aria-describedby="external-payment-description">
+          <div class="payment-dialog__content">
+            <p id="external-payment-label" class="step-label">Direct payment</p>
+            <h2 id="external-payment-heading">Complete your payment</h2>
+            <p id="external-payment-description">Pay directly in the selected app. Steadlane receives a receipt reference after confirmation.</p>
+            <p id="external-payment-amount" class="payment-dialog__amount"></p>
+            <p id="external-payment-receipt" class="input-hint" hidden></p>
+            <p id="external-payment-instructions" class="input-hint" hidden></p>
+            <div class="request-actions">
+              <a id="external-payment-link" class="button button--primary" target="_blank" rel="noopener noreferrer" hidden>Open payment app</a>
+            </div>
+            <form id="external-payment-form">
+              <div id="external-reference-field" class="form-field" hidden>
+                <label for="external-payment-reference">Cash App payment reference</label>
+                <input id="external-payment-reference" name="reference" type="text" autocomplete="off" maxlength="80" placeholder="Example: 7A3B9C2D">
+              </div>
+              <p id="external-payment-status" class="form-status" role="status" aria-live="polite" hidden></p>
+              <p id="external-payment-error" class="form-error" role="alert" hidden></p>
+              <div class="request-actions">
+                <button id="external-payment-confirm" class="button button--primary" type="submit">I completed the payment</button>
+                <button id="external-payment-close" class="button button--quiet" type="button">Close</button>
               </div>
             </form>
           </div>

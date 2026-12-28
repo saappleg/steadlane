@@ -1,7 +1,7 @@
 import { travelTime, elapsedLabel } from "./travel-time.js?v=32";
 import { createAuthClient } from "./auth.js?v=32";
 import { getLocale, quickMessageText as localizedQuickMessageText, t } from "./i18n.js";
-import { createBookingApi } from "./booking-api.js?v=28";
+import { createBookingApi } from "./booking-api.js?v=30";
 import { createRouteMap } from "./map.js?v=35";
 
 const $ = (selector) => document.querySelector(selector);
@@ -37,6 +37,7 @@ const ownerDriverAccessList = $("#owner-driver-access-list");
 const ownerDriverAccessRowTemplate = $("#owner-driver-access-row-template");
 const ownerSupportManager = $("#owner-support-manager");
 const ownerOperationsManager = $("#owner-operations-manager");
+const ownerCashAppManager = $("#owner-cash-app-manager");
 const accountPrivacyManager = $("#account-privacy-manager");
 const driverAccessNavButton = $("#nav-driver-access");
 
@@ -46,6 +47,13 @@ const pickupTimeInput = $("#pickup-time");
 const passengersInput = $("#passengers");
 const paymentMethodSelect = $("#payment-method");
 const cardPaymentOption = $("#payment-method-card");
+const paymentMethodOptions = Object.freeze({
+  cash: $("#payment-method-cash"),
+  wallet: $("#payment-method-wallet"),
+  paypal: $("#payment-method-paypal"),
+  venmo: $("#payment-method-venmo"),
+  cash_app: $("#payment-method-cash-app"),
+});
 const rideForm = $("#ride-form");
 const rideFormError = $("#ride-form-error");
 const routeStatus = $("#route-status");
@@ -188,6 +196,19 @@ let currentRecurringSeries = null;
 let activeCheckoutBookingId = null;
 let stripeJsPromise = null;
 let activeStripePayment = null;
+let walletEnabled = false;
+let cashRidesEnabled = false;
+let directPaymentsEnabled = false;
+let paypalEnabled = false;
+let venmoEnabled = false;
+let cashAppEnabled = false;
+let cashAppCashtag = "";
+let cashAppPaymentLink = "";
+let walletState = null;
+let backupMethods = [];
+let walletLoadSequence = 0;
+let activeBackupSetup = null;
+let activeExternalPayment = null;
 let activeAssignedDriverBookingId = null;
 let assignedDriverRequestSequence = 0;
 let selectedTrackingBookingId = null;
@@ -219,6 +240,10 @@ const quickMessageRequests = new Set();
 const quickMessageSending = new Set();
 let isLoadingOwnerOperations = false;
 let isRetryingOwnerOperation = false;
+let ownerCashAppPayments = [];
+let isLoadingOwnerCashAppPayments = false;
+let ownerCashAppAction = null;
+let ownerCashAppRequestSequence = 0;
 let isExportingAccount = false;
 const trackedQuoteKeys = new Set();
 const trackedCompletedBookingIds = new Set();
@@ -611,6 +636,13 @@ function setQuickPickupTime(offsetMinutes) {
 function showAuthView(message = "") {
   signedInRole = null;
   activePortalMode = null;
+  for (const id of ["backup-card-dialog", "external-payment-dialog"]) {
+    const dialog = $(`#${id}`);
+    if (dialog?.open) dialog.close();
+  }
+  resetWalletData();
+  hidden("#wallet-error", true);
+  hidden("#wallet-status", true);
   updatePortalModeControls();
   syncRequiredNotificationsGate();
   authView.hidden = false;
@@ -1271,9 +1303,11 @@ function showPublicPlanner(message = "") {
   hidden("#owner-account-manager", true);
   hidden("#owner-driver-access-manager", true);
   hidden("#owner-operations-manager", true);
+  hidden("#owner-cash-app-manager", true);
   hidden("#account-privacy-manager", true);
   resetOwnerAccountManager();
   resetOwnerOperations();
+  resetOwnerCashAppManager();
   hidden("#owner-rate-form", true);
   activePassengerPanel = "booking";
   resetDriverAccessApplicationState();
@@ -1368,6 +1402,7 @@ function clearPassengerSessionState() {
   isSavingOwnerRates = false;
   resetOwnerAccountManager();
   resetOwnerOperations();
+  resetOwnerCashAppManager();
   resetDriverAccessApplicationState();
   driverOfferDialogReturnFocus = null;
   if ($("#driver-offer-dialog")?.open) $("#driver-offer-dialog").close();
@@ -1590,9 +1625,11 @@ function showRoleView(profile, email) {
   hidden("#owner-driver-access-manager", !pricingAdmin);
   hidden("#owner-support-manager", !pricingAdmin || !supportTicketsEnabled);
   hidden("#owner-operations-manager", !pricingAdmin);
+  hidden("#owner-cash-app-manager", !pricingAdmin);
   hidden("#account-privacy-manager", false);
   if (!pricingAdmin) resetOwnerAccountManager();
   if (!pricingAdmin) resetOwnerOperations();
+  if (!pricingAdmin) resetOwnerCashAppManager();
   if (!pricingAdmin || !supportTicketsEnabled) clearOwnerSupportState();
   hidden("#account-export-status", true);
   hidden("#account-export-error", true);
@@ -1624,6 +1661,8 @@ function showRoleView(profile, email) {
   syncHeaderMenu();
   syncNavigationUrl({ push: false, clearHash: false });
   syncRequiredNotificationsGate();
+  updatePaymentMethodCopy();
+  void loadWalletData({ quiet: true });
   applyNotificationDeepLink();
 }
 
@@ -2179,12 +2218,265 @@ function hasUnpricedStops(quote) {
   return stopCount > 0 && quote?.fare?.stopCharge === null;
 }
 
+function resetWalletData() {
+  walletLoadSequence += 1;
+  walletState = null;
+  backupMethods = [];
+  renderWalletPanel();
+}
+
+function renderWalletTopupProviders() {
+  const select = $("#wallet-topup-provider");
+  if (!select) return;
+  const enabled = {
+    stripe: stripePaymentsOpen(),
+    paypal: directPaymentsEnabled && paypalEnabled,
+    venmo: directPaymentsEnabled && venmoEnabled,
+    cash_app: directPaymentsEnabled && cashAppEnabled,
+  };
+  for (const option of select.options) {
+    option.hidden = enabled[option.value] !== true;
+    option.disabled = enabled[option.value] !== true;
+  }
+  if (enabled[select.value] !== true) {
+    select.value = ["stripe", "paypal", "venmo", "cash_app"].find((method) => enabled[method]) || "stripe";
+  }
+}
+
+function renderBackupMethods() {
+  const list = $("#backup-methods-list");
+  if (!list) return;
+  list.replaceChildren();
+  for (const method of backupMethods) {
+    const item = document.createElement("li");
+    const label = document.createElement("span");
+    const expiry = `${String(method.expMonth).padStart(2, "0")}/${method.expYear}`;
+    label.textContent = `${method.brand.toUpperCase()} •••• ${method.last4} · ${t("expires", "vence")} ${expiry}${method.isDefault ? t(" · default", " · predeterminada") : ""}${method.funding === "prepaid" ? t(" · prepaid", " · prepagada") : ""}`;
+    const remove = document.createElement("button");
+    remove.type = "button";
+    remove.className = "button button--quiet";
+    remove.textContent = t("Remove", "Quitar");
+    remove.dataset.removeBackupMethod = method.id;
+    remove.disabled = !navigator.onLine;
+    item.append(label, remove);
+    list.append(item);
+  }
+  hidden("#backup-methods-empty", backupMethods.length > 0);
+  const addButton = $("#add-backup-card-button");
+  addButton.hidden = !stripePaymentsOpen();
+  addButton.disabled = !navigator.onLine;
+}
+
+function renderWalletPanel() {
+  const visible = bookingRequestsEnabled && !accountConfigurationUnavailable && Boolean(signedInRole) &&
+    (walletEnabled || cashRidesEnabled);
+  hidden("#wallet-panel", !visible);
+  if (!visible) return;
+  const balance = $("#wallet-balance");
+  if (!walletEnabled) {
+    balance.textContent = t("Steadlane Wallet is not available yet. You can still save a backup card for cash rides.", "La Cartera Steadlane aún no está disponible. Aún puedes guardar una tarjeta de respaldo para viajes en efectivo.");
+  } else if (walletState) {
+    const available = formatCurrency(walletState.wallet.availableCents / 100, "USD");
+    const total = formatCurrency(walletState.wallet.balanceCents / 100, "USD");
+    const held = formatCurrency(walletState.wallet.heldCents / 100, "USD");
+    balance.textContent = walletState.wallet.heldCents > 0
+      ? t(`Available ${available} · Balance ${total} · Held ${held}`, `Disponible ${available} · Saldo ${total} · Retenido ${held}`)
+      : t(`Available ${available} · Balance ${total}`, `Disponible ${available} · Saldo ${total}`);
+  } else {
+    balance.textContent = t("Wallet balance is loading or unavailable.", "El saldo de la cartera se está cargando o no está disponible.");
+  }
+  const topupControls = $("#wallet-topup-provider")?.closest(".wallet-topup-controls");
+  if (topupControls) topupControls.hidden = !walletEnabled;
+  renderWalletTopupProviders();
+  renderBackupMethods();
+}
+
+async function loadWalletData({ quiet = false } = {}) {
+  if (!bookingApi || !signedInRole || !navigator.onLine) return;
+  if (!walletEnabled && !cashRidesEnabled && !stripePaymentsOpen()) return;
+  const sequence = ++walletLoadSequence;
+  if (!quiet) {
+    hidden("#wallet-error", true);
+    hidden("#wallet-status", false);
+    text("#wallet-status", t("Loading wallet…", "Cargando cartera…"));
+  }
+  try {
+    const [walletResult, methodsResult] = await Promise.all([
+      walletEnabled ? bookingApi.getWallet() : Promise.resolve(null),
+      (walletEnabled || cashRidesEnabled || stripePaymentsOpen()) ? bookingApi.listPaymentMethods() : Promise.resolve(null),
+    ]);
+    if (sequence !== walletLoadSequence) return;
+    if (walletResult) walletState = walletResult;
+    if (methodsResult) backupMethods = methodsResult.methods;
+    hidden("#wallet-error", true);
+    if (!quiet) hidden("#wallet-status", true);
+  } catch (error) {
+    if (sequence !== walletLoadSequence) return;
+    hidden("#wallet-status", true);
+    hidden("#wallet-error", false);
+    text("#wallet-error", errorMessage(error, t("Wallet details are unavailable right now.", "Los datos de la cartera no están disponibles ahora.")));
+  } finally {
+    if (sequence === walletLoadSequence) renderWalletPanel();
+  }
+}
+
+async function startWalletTopup() {
+  const button = $("#wallet-topup-button");
+  if (!walletEnabled || !bookingApi || !isCustomerMode() || button.disabled || !navigator.onLine) return;
+  const amountCents = Number($("#wallet-topup-amount").value);
+  const provider = $("#wallet-topup-provider").value;
+  button.disabled = true;
+  hidden("#wallet-error", true);
+  hidden("#wallet-status", false);
+  text("#wallet-status", t("Starting your top-up…", "Iniciando tu recarga…"));
+  try {
+    const result = await bookingApi.createWalletTopup({ amountCents, provider });
+    if (provider === "stripe") {
+      if (!result.payment) throw new Error(t("The card top-up payment is unavailable.", "El pago de recarga con tarjeta no está disponible."));
+      await mountEmbeddedPayment({
+        payment: result.payment, bookingId: null, purpose: "wallet", button, feedback: $("#wallet-status"),
+        expectedAmountCents: amountCents, topupId: result.topup.topupId,
+      });
+    } else {
+      hidden("#wallet-status", true);
+      openExternalPaymentDialog({
+        kind: "topup", topupId: result.topup.topupId, provider, amountCents, payment: result.topup,
+      });
+    }
+  } catch (error) {
+    hidden("#wallet-status", true);
+    hidden("#wallet-error", false);
+    text("#wallet-error", errorMessage(error, t("The wallet top-up could not start. Try again.", "La recarga no pudo iniciarse. Inténtalo de nuevo.")));
+  } finally {
+    button.disabled = !navigator.onLine;
+  }
+}
+
+function clearBackupSetup({ force = false } = {}) {
+  const setup = activeBackupSetup;
+  if (!setup) return;
+  if (setup.submitting && !force) return;
+  activeBackupSetup = null;
+  if (setup.mounted) setup.element.unmount();
+  $("#backup-card-element").replaceChildren();
+  $("#backup-card-submit").disabled = true;
+  hidden("#backup-card-status", true);
+  hidden("#backup-card-error", true);
+}
+
+async function startBackupCardSetup() {
+  if (!bookingApi || !isCustomerMode() || !stripePaymentsOpen() || !navigator.onLine || activeBackupSetup) return;
+  hidden("#wallet-error", true);
+  hidden("#wallet-status", false);
+  text("#wallet-status", t("Preparing secure backup card form…", "Preparando formulario seguro de tarjeta de respaldo…"));
+  try {
+    const { setup } = await bookingApi.createPaymentMethodSetupIntent();
+    if (setup.publishableKey !== stripePublishableKey || setup.testMode !== stripeTestMode) {
+      throw new Error(t("The backup card setup does not match this app. No card form was opened.", "La configuración de tarjeta no coincide con esta app. No se abrió el formulario."));
+    }
+    const Stripe = await loadStripeJs();
+    const stripe = Stripe(setup.publishableKey);
+    if (!stripe || typeof stripe.elements !== "function" || typeof stripe.confirmSetup !== "function") {
+      throw new Error(t("Stripe’s secure card form is unavailable right now.", "El formulario seguro de tarjeta de Stripe no está disponible en este momento."));
+    }
+    const elements = stripe.elements({ clientSecret: setup.clientSecret });
+    const element = elements.create("payment");
+    const dialog = $("#backup-card-dialog");
+    const context = {
+      stripe, elements, element, setupIntentId: setup.setupIntentId, button: $("#add-backup-card-button"),
+      mounted: false, submitting: false,
+    };
+    activeBackupSetup = context;
+    hidden("#backup-card-error", true);
+    hidden("#backup-card-status", false);
+    text("#backup-card-status", t("Loading Stripe’s secure card form…", "Cargando el formulario seguro de tarjeta de Stripe…"));
+    if (!dialog.open) dialog.showModal();
+    element.mount("#backup-card-element");
+    context.mounted = true;
+    element.on("ready", () => {
+      if (activeBackupSetup !== context) return;
+      $("#backup-card-submit").disabled = !navigator.onLine;
+      hidden("#backup-card-status", true);
+    });
+    element.on("change", (event) => {
+      if (activeBackupSetup !== context) return;
+      hidden("#backup-card-error", !event.error);
+      text("#backup-card-error", event.error?.message || "");
+    });
+    if (context.button) context.button.disabled = true;
+    hidden("#wallet-status", true);
+  } catch (error) {
+    hidden("#wallet-status", true);
+    hidden("#wallet-error", false);
+    text("#wallet-error", errorMessage(error, t("The backup card form could not open. Try again.", "El formulario de tarjeta de respaldo no pudo abrirse. Inténtalo de nuevo.")));
+  }
+}
+
+async function submitBackupCardSetup(event) {
+  event.preventDefault();
+  const context = activeBackupSetup;
+  if (!context || context.submitting || !navigator.onLine) return;
+  context.submitting = true;
+  $("#backup-card-submit").disabled = true;
+  $("#backup-card-cancel").disabled = true;
+  hidden("#backup-card-error", true);
+  hidden("#backup-card-status", false);
+  text("#backup-card-status", t("Saving your backup card with Stripe…", "Guardando tu tarjeta de respaldo con Stripe…"));
+  try {
+    const result = await context.stripe.confirmSetup({
+      elements: context.elements,
+      confirmParams: { return_url: window.location.origin + window.location.pathname },
+      redirect: "if_required",
+    });
+    if (activeBackupSetup !== context || !activeBackupSetup) return;
+    if (result?.error) throw new Error(result.error.message || t("Stripe could not save this backup card.", "Stripe no pudo guardar esta tarjeta de respaldo."));
+    const setupIntent = result?.setupIntent;
+    if (!setupIntent || setupIntent.id !== context.setupIntentId || setupIntent.status !== "succeeded") {
+      throw new Error(t("Stripe did not confirm the backup card. Try again.", "Stripe no confirmó la tarjeta de respaldo. Inténtalo de nuevo."));
+    }
+    await bookingApi.savePaymentMethod({ setupIntentId: setupIntent.id });
+    if ($("#backup-card-dialog").open) $("#backup-card-dialog").close();
+    hidden("#wallet-error", true);
+    hidden("#wallet-status", false);
+    text("#wallet-status", t("Backup card saved. Cash rides are now available.", "Tarjeta de respaldo guardada. Los viajes en efectivo ya están disponibles."));
+    await loadWalletData({ quiet: true });
+    if (currentQuote) updateQuoteActions(currentQuote);
+  } catch (error) {
+    if (activeBackupSetup !== context) return;
+    hidden("#backup-card-status", true);
+    hidden("#backup-card-error", false);
+    text("#backup-card-error", errorMessage(error, t("The backup card could not be saved. Try again.", "La tarjeta de respaldo no pudo guardarse. Inténtalo de nuevo.")));
+  } finally {
+    if (activeBackupSetup === context) {
+      context.submitting = false;
+      $("#backup-card-cancel").disabled = false;
+      $("#backup-card-submit").disabled = !navigator.onLine || !context.mounted;
+    }
+  }
+}
+
+async function removeBackupMethod(methodId) {
+  if (!bookingApi || !isCustomerMode() || !navigator.onLine) return;
+  hidden("#backup-methods-error", true);
+  try {
+    await bookingApi.removePaymentMethod({ methodId });
+    await loadWalletData({ quiet: true });
+    if (paymentMethodSelect.value === "cash" && backupMethods.length === 0) {
+      if (currentQuote) updateQuoteActions(currentQuote);
+    }
+  } catch (error) {
+    hidden("#backup-methods-error", false);
+    text("#backup-methods-error", errorMessage(error, t("The backup card could not be removed. Try again.", "La tarjeta de respaldo no pudo quitarse. Inténtalo de nuevo.")));
+  }
+}
+
 function updateQuoteActions(quote) {
   const signedInPassenger = isCustomerMode();
-  const canRequestRide = bookingRequestsEnabled && stripePaymentsOpen();
+  const methods = availablePaymentMethods();
+  const canRequestRide = bookingRequestsEnabled && methods.length > 0;
   const recurring = $("#repeat-weekly-toggle").checked;
   const paymentMethod = updatePaymentMethodCopy();
-  const validPaymentMethod = paymentMethod === "card" && stripePaymentsOpen() && !recurring;
+  const validPaymentMethod = paymentMethodEnabled(paymentMethod) && !recurring;
   const validFare = Boolean(
     quoteAllowsBooking(quote) &&
       quote.id &&
@@ -2197,15 +2489,19 @@ function updateQuoteActions(quote) {
   $("#signin-to-request-button").hidden = signedInPassenger || !canRequestRide;
   $("#signin-to-request-button").disabled = Boolean(authSetupError) || !authClient || !navigator.onLine;
   requestRideButton.hidden = !signedInPassenger || recurring || !canRequestRide;
-  requestRideButton.textContent = t("Review card and request ride", "Revisar tarjeta y solicitar viaje");
+  requestRideButton.textContent = paymentMethod === "card" && stripePaymentsOpen()
+    ? t("Review card and request ride", "Revisar tarjeta y solicitar viaje")
+    : t("Request this ride", "Solicitar este viaje");
   requestRideButton.disabled = !canRequestRide || !signedInPassenger || !validFare || !validPaymentMethod || !navigator.onLine || hasSubmittedRide;
   const weeklyButton = $("#request-recurring-button");
   weeklyButton.hidden = !weeklyBookingsEnabled || !signedInPassenger || !recurring || !canRequestRide || hasSubmittedRide;
-  weeklyButton.disabled = weeklyButton.hidden || !validFare || paymentMethod !== "card" || !navigator.onLine || isRequestingBooking || !currentTrip?.recurrence;
+  weeklyButton.disabled = weeklyButton.hidden || !validFare || paymentMethod !== "card" || !stripePaymentsOpen() || !navigator.onLine || isRequestingBooking || !currentTrip?.recurrence;
   const quoteNote = $(".quote-note");
   if (quoteNote) {
     quoteNote.textContent = !canRequestRide
       ? t("Ride requests are closed right now. You can still review this route and estimate.", "Las solicitudes de viaje están cerradas en este momento. Aún puedes revisar esta ruta y el estimado.")
+      : paymentMethod !== "card" && !recurring
+        ? t("Review the fare before continuing to payment. The driver must accept before the ride is confirmed.", "Revisa la tarifa antes de continuar al pago. El conductor debe aceptar para confirmar el viaje.")
       : !stripeTestMode ? t("Review the fare before authorizing your card. The driver must accept before the ride is confirmed.", "Revisa la tarifa antes de autorizar tu tarjeta. El conductor debe aceptar para confirmar el viaje.")
       : quote.provisional
         ? t("This provisional beta estimate uses sample rates. It is not a confirmed fare; the ride is confirmed only after a driver accepts.", "Este estimado provisional de beta usa tarifas de muestra. No es una tarifa confirmada; el viaje se confirma solo después de que un conductor acepte.")
@@ -2543,26 +2839,67 @@ function bookingStatusCopy(status) {
 
 const paymentMethodLabels = Object.freeze({
   card: t("Card", "Tarjeta"),
+  cash: t("Cash", "Efectivo"),
+  wallet: t("Steadlane Wallet", "Cartera Steadlane"),
+  paypal: "PayPal",
+  venmo: "Venmo",
+  cash_app: t("Cash App", "Cash App"),
 });
 
+function paymentMethodEnabled(method) {
+  if (method === "card") return stripePaymentsOpen();
+  if (method === "cash") return cashRidesEnabled;
+  if (method === "wallet") return walletEnabled;
+  if (method === "paypal") return directPaymentsEnabled && paypalEnabled;
+  if (method === "venmo") return directPaymentsEnabled && venmoEnabled;
+  if (method === "cash_app") return directPaymentsEnabled && cashAppEnabled;
+  return false;
+}
+
+function availablePaymentMethods() {
+  return ["card", "cash", "wallet", "paypal", "venmo", "cash_app"].filter(paymentMethodEnabled);
+}
+
 function updatePaymentMethodCopy() {
-  const method = paymentMethodSelect.value;
+  const methods = availablePaymentMethods();
   cardPaymentOption.disabled = !stripePaymentsOpen();
-  paymentMethodSelect.disabled = !stripePaymentsOpen();
+  for (const [method, option] of Object.entries(paymentMethodOptions)) {
+    option.hidden = !paymentMethodEnabled(method);
+    option.disabled = !paymentMethodEnabled(method);
+  }
+  if (!methods.includes(paymentMethodSelect.value)) {
+    paymentMethodSelect.value = methods.includes("card") ? "card" : (methods[0] || "card");
+  }
+  const method = paymentMethodSelect.value;
+  paymentMethodSelect.disabled = !bookingRequestsEnabled || methods.length === 0;
+  hidden("#wallet-panel", !bookingRequestsEnabled || (!walletEnabled && !cashRidesEnabled) || !signedInRole);
   if (!weeklyBookingsEnabled) $("#repeat-weekly-toggle").checked = false;
   $("#weekly-bookings-disabled").hidden = weeklyBookingsEnabled;
   $("#repeat-weekly-toggle").disabled = !weeklyBookingsEnabled;
   $("#recurrence-options").hidden = !$("#repeat-weekly-toggle").checked;
-  if (!stripePaymentsOpen() || !bookingRequestsEnabled) {
+  if (!bookingRequestsEnabled || methods.length === 0) {
     text("#payment-method-note", t("Card payments and ride requests are closed in this preview. No booking or payment will be placed.", "Los pagos con tarjeta y las solicitudes de viaje están cerrados en esta vista previa. No se hará ninguna reserva ni pago."));
     text("#request-ride-note", t("Ride requests are unavailable while the launch checks are incomplete.", "Las solicitudes de viaje no están disponibles mientras faltan controles de lanzamiento."));
   } else if ($("#repeat-weekly-toggle").checked) {
     text("#payment-method-note", t("Authorize each ride separately in your ride history. Each hold is charged only after a driver accepts.", "Autoriza cada viaje por separado en tu historial de viajes. Cada retención se cobra solo después de que un conductor acepte."));
     text("#request-ride-note", t("Saving a schedule places no holds. Drivers only see rides you authorize.", "Guardar un horario no hace retenciones. Los conductores solo ven los viajes que autorizas."));
+  } else if (method === "cash") {
+    text("#payment-method-note", t("Pay the driver in cash when the ride ends. A verified backup card is required for late cancellation fees.", "Paga al conductor en efectivo al terminar el viaje. Se requiere una tarjeta de respaldo verificada para cargos por cancelación tardía."));
+    text("#request-ride-note", t("Request the ride now. The driver collects the fare in cash at the end of the trip.", "Solicita el viaje ahora. El conductor cobra la tarifa en efectivo al final del recorrido."));
+  } else if (method === "wallet") {
+    text("#payment-method-note", t("Ride credit is held when you request the ride and charged when the trip finishes.", "El crédito de viaje se retiene al solicitar el viaje y se cobra al finalizar el recorrido."));
+    text("#request-ride-note", t("Your wallet must cover the fare. Add funds below if your balance is low.", "Tu cartera debe cubrir la tarifa. Agrega fondos abajo si tu saldo es bajo."));
+  } else if (method === "paypal" || method === "venmo") {
+    text("#payment-method-note", t("Approve the fare in PayPal or Venmo. The payment goes to Steadlane and is captured when the trip finishes.", "Aprueba la tarifa en PayPal o Venmo. El pago va a Steadlane y se cobra al finalizar el recorrido."));
+    text("#request-ride-note", t("Send the ride request, then approve the payment to make it visible to drivers.", "Envía la solicitud de viaje y luego aprueba el pago para que los conductores la vean."));
+  } else if (method === "cash_app") {
+    text("#payment-method-note", t("Send the fare to Steadlane on Cash App and submit your payment reference for verification.", "Envía la tarifa a Steadlane por Cash App y envía tu referencia de pago para verificación."));
+    text("#request-ride-note", t("Send the ride request, then submit your Cash App reference to make it visible to drivers.", "Envía la solicitud de viaje y luego envía tu referencia de Cash App para que los conductores la vean."));
   } else {
     text("#payment-method-note", t("Card authorization uses Stripe’s secure in-app form. The card is held at request time and charged only after a driver accepts.", "La autorización de tarjeta usa el formulario seguro de Stripe dentro de la app. La tarjeta se retiene al solicitar y se cobra solo después de que un conductor acepte."));
     text("#request-ride-note", t("Review the trip and confirm a card authorization in the next step. The driver sees the request after the hold is in place.", "Revisa el viaje y confirma la autorización de tarjeta en el siguiente paso. El conductor ve la solicitud cuando la retención está aplicada."));
   }
+  renderWalletPanel();
   return method;
 }
 
@@ -2579,7 +2916,30 @@ function paymentStatusCopy(status, method = "card", bookingStatus = "") {
     return t("The card hold expired before capture. Continue Checkout to authorize the accepted ride again.", "La retención de tarjeta venció antes del cobro. Continúa a Checkout para autorizar de nuevo el viaje aceptado.");
   }
   if (normalized === "cancelled") return t("The ride was cancelled. No further payment is due.", "El viaje fue cancelado. No se debe ningún pago adicional.");
-  if (method !== "card") return t("This ride has an unsupported payment method. Contact Steadlane before paying.", "Este viaje tiene un método de pago no admitido. Contacta a Steadlane antes de pagar.");
+  if (method !== "card") {
+    const labels = {
+      method_required: t("Choose a payment method for this ride.", "Elige un método de pago para este viaje."),
+      authorization_pending: method === "cash_app"
+        ? t("Send the fare on Cash App and submit the payment reference, or start the payment to continue.", "Envía la tarifa por Cash App y envía la referencia de pago, o inicia el pago para continuar.")
+        : t("Complete the direct payment to send the ride to drivers.", "Completa el pago directo para enviar el viaje a los conductores."),
+      payment_pending: t("Complete the payment to send the ride to drivers.", "Completa el pago para enviar el viaje a los conductores."),
+      pending_verification: t("Cash App payment is waiting for Steadlane to verify the receipt reference.", "El pago de Cash App espera que Steadlane verifique la referencia del recibo."),
+      authorized: method === "wallet"
+        ? t("Ride credit is held for this trip. The final fare is deducted at completion.", "El crédito de viaje está retenido para este recorrido. La tarifa final se deduce al completar.")
+        : method === "cash"
+          ? t("Payment is due in cash to the driver at the end of the ride.", "El pago se debe en efectivo al conductor al finalizar el viaje.")
+          : t("Payment is authorized. It is captured when the trip finishes.", "El pago está autorizado. Se cobra al finalizar el recorrido."),
+      due_on_arrival: t("Pay the driver in cash when the ride ends.", "Paga al conductor en efectivo al terminar el viaje."),
+      received: t("The driver recorded the cash fare as collected.", "El conductor registró la tarifa en efectivo como cobrada."),
+      paid: method === "cash_app" ? t("Payment confirmed. Thank you.", "Pago confirmado. Gracias.") : t("Payment received.", "Pago recibido."),
+      authorization_failed: t("The payment did not complete. Continue the payment or cancel this ride request.", "El pago no se completó. Continúa el pago o cancela esta solicitud."),
+      payment_failed: t("The payment did not complete. Continue the payment or cancel this ride request.", "El pago no se completó. Continúa el pago o cancela esta solicitud."),
+      refunded: t("This payment was refunded.", "Este pago fue reembolsado."),
+      partially_refunded: t("Part of this payment was refunded.", "Parte de este pago fue reembolsado."),
+      reconciliation_required: t("This payment needs review. Do not pay again; contact Steadlane before sending another payment.", "Este pago necesita revisión. No pagues de nuevo; contacta a Steadlane antes de enviar otro pago."),
+    };
+    return labels[normalized] || (normalized ? t("Payment status is unavailable.", "El estado del pago no está disponible.") : t("Payment status is being checked.", "Se está revisando el estado del pago."));
+  }
   if (!stripePaymentsOpen() && method === "card") return t("Card authorization is not set up in this preview.", "La autorización de tarjeta no está configurada en esta vista previa.");
   const labels = {
     method_required: t("Choose a payment method for this ride.", "Elige un método de pago para este viaje."),
@@ -2600,16 +2960,27 @@ function paymentStatusCopy(status, method = "card", bookingStatus = "") {
 function canStartCheckout(booking) {
   const paymentStatus = String(booking?.paymentStatus || "").toLowerCase();
   const bookingStatus = bookingStatusCopy(booking?.status);
+  const method = booking?.paymentMethod;
+  if (["paypal", "venmo", "cash_app"].includes(method)) {
+    return isCustomerMode() && paymentMethodEnabled(method) && bookingStatus === "requested" &&
+      ["authorization_pending", "payment_pending", "authorization_failed", "payment_failed"].includes(paymentStatus) &&
+      !checkoutConfirmationPending.has(booking?.id);
+  }
   return stripePaymentsOpen() &&
     isCustomerMode() &&
-    booking?.paymentMethod === "card" &&
+    method === "card" &&
     ((bookingStatus === "requested" && ["authorization_pending", "authorization_failed", "authorization_expired"].includes(paymentStatus)) ||
       (bookingStatus === "accepted" && ["authorization_pending", "authorization_failed", "authorization_expired", "authorized", "capture_pending", "capture_failed"].includes(paymentStatus))) &&
     !checkoutConfirmationPending.has(booking?.id);
 }
 
-function checkoutButtonLabel(paymentStatus) {
+function checkoutButtonLabel(paymentStatus, paymentMethod = "card") {
   const normalized = String(paymentStatus || "unpaid").toLowerCase();
+  if (paymentMethod !== "card") {
+    return paymentMethod === "cash_app"
+      ? t("Continue Cash App payment", "Continuar pago con Cash App")
+      : t(`Continue ${paymentMethodLabels[paymentMethod] || "direct"} payment`, `Continuar pago con ${paymentMethodLabels[paymentMethod] || "directo"}`);
+  }
   if (["authorized", "capture_pending", "capture_failed"].includes(normalized)) return t("Retry card charge", "Reintentar cobro a la tarjeta");
   if (["authorization_failed", "authorization_expired"].includes(normalized)) return t("Retry card authorization", "Reintentar autorización de tarjeta");
   if (normalized === "capture_failed") return t("Retry card payment", "Reintentar pago con tarjeta");
@@ -2620,8 +2991,10 @@ function setCheckoutButton(button, booking, { opening = false } = {}) {
   if (!button) return;
   button.hidden = !canStartCheckout(booking);
   button.textContent = opening
-    ? t("Opening secure card form…", "Abriendo formulario seguro de tarjeta…")
-    : checkoutButtonLabel(booking?.paymentStatus);
+    ? (booking?.paymentMethod && booking.paymentMethod !== "card"
+      ? t("Opening payment…", "Abriendo pago…")
+      : t("Opening secure card form…", "Abriendo formulario seguro de tarjeta…"))
+    : checkoutButtonLabel(booking?.paymentStatus, booking?.paymentMethod || "card");
   button.disabled = opening || !navigator.onLine || activeCheckoutBookingId === booking?.id;
 }
 
@@ -2717,11 +3090,15 @@ function renderBookingStatus(booking, { focus = false } = {}) {
   const paymentMessage = paymentStatusCopy(booking?.paymentStatus, booking?.paymentMethod, booking?.status);
   const pendingCardAuthorization = status === "requested" && booking?.paymentMethod === "card" &&
     ["authorization_pending", "authorization_failed", "authorization_expired"].includes(String(booking?.paymentStatus || "").toLowerCase());
-  text("#booking-requested-step-label", pendingCardAuthorization ? t("Card authorization", "Autorización de tarjeta") : t("Request sent", "Solicitud enviada"));
-  text("#booking-requested-heading", pendingCardAuthorization ? t("Complete card authorization", "Completar autorización de tarjeta") : t("Waiting for a driver", "Esperando a un conductor"));
+  const pendingDirectPayment = status === "requested" && ["paypal", "venmo", "cash_app"].includes(booking?.paymentMethod) &&
+    ["authorization_pending", "authorization_failed", "payment_pending", "payment_failed"].includes(String(booking?.paymentStatus || "").toLowerCase());
+  text("#booking-requested-step-label", pendingCardAuthorization ? t("Card authorization", "Autorización de tarjeta") : pendingDirectPayment ? t("Payment", "Pago") : t("Request sent", "Solicitud enviada"));
+  text("#booking-requested-heading", pendingCardAuthorization ? t("Complete card authorization", "Completar autorización de tarjeta") : pendingDirectPayment ? t("Complete your payment", "Completa tu pago") : t("Waiting for a driver", "Esperando a un conductor"));
   text("#booking-requested-description", pendingCardAuthorization
     ? t(`${paymentMessage} The driver will see the request after the hold is in place.`, `${paymentMessage} El conductor verá la solicitud cuando la retención esté aplicada.`)
-    : t("Your request is waiting for a driver to accept.", "Tu solicitud espera que un conductor la acepte."));
+    : pendingDirectPayment
+      ? t(`${paymentMessage} The driver will see the request after payment is confirmed.`, `${paymentMessage} El conductor verá la solicitud cuando se confirme el pago.`)
+      : t("Your request is waiting for a driver to accept.", "Tu solicitud espera que un conductor la acepte."));
   const dispatchCopy = customerDispatchCopy(booking);
   hidden("#booking-dispatch-message", !dispatchCopy);
   text("#booking-dispatch-message", dispatchCopy);
@@ -2742,6 +3119,8 @@ function renderBookingStatus(booking, { focus = false } = {}) {
         ? t("No driver accepted this ride request.", "Ningún conductor aceptó esta solicitud de viaje.")
         : status === "cancelled"
           ? t("This ride request was cancelled.", "Esta solicitud de viaje fue cancelada.")
+          : pendingDirectPayment
+            ? paymentMessage
           : pendingCardAuthorization
             ? t(`Finish the card authorization before a driver can see the request. ${paymentMessage}`, `Completa la autorización de tarjeta para que un conductor pueda ver la solicitud. ${paymentMessage}`)
             : t(`Your ride request is waiting for a driver. ${paymentMessage}`, `Tu solicitud de viaje está esperando un conductor. ${paymentMessage}`);
@@ -2784,6 +3163,11 @@ function clearEmbeddedPayment({ force = false } = {}) {
   }
   if (payment?.button && payment.purpose === "tip") {
     payment.button.disabled = !navigator.onLine;
+  }
+  if (payment?.purpose === "wallet") {
+    const topupButton = $("#wallet-topup-button");
+    if (topupButton) topupButton.disabled = !navigator.onLine;
+    hidden("#wallet-status", true);
   }
   for (const button of $$("#history-list [data-history-pay]")) {
     const booking = historyBookings.get(button.dataset.bookingId);
@@ -2828,7 +3212,7 @@ function validateCardPayment(payment, expectedAmountCents = null) {
   );
 }
 
-async function mountEmbeddedPayment({ payment, bookingId, purpose, button, feedback, tipId = null, expectedAmountCents = null }) {
+async function mountEmbeddedPayment({ payment, bookingId, purpose, button, feedback, tipId = null, topupId = null, expectedAmountCents = null }) {
   if (!validateCardPayment(payment, expectedAmountCents)) {
     throw new Error(t("The card authorization does not match this ride. No card form was opened.", "La autorización de tarjeta no coincide con este viaje. No se abrió ningún formulario de tarjeta."));
   }
@@ -2855,6 +3239,13 @@ async function mountEmbeddedPayment({ payment, bookingId, purpose, button, feedb
     text("#payment-amount", amount);
     text("#payment-description", t("This payment covers only the time beyond your estimate and five free minutes. Your original fare will not be charged again.", "Este pago cubre solo el tiempo que excede tu estimado y los cinco minutos gratis. No se volverá a cobrar la tarifa original."));
   }
+  if (purpose === "wallet") {
+    text("#payment-submit", stripeTestMode ? t("Confirm test top-up", "Confirmar recarga de prueba") : t(`Add ${amount}`, `Agregar ${amount}`));
+    text("#stripe-mode-label", stripeTestMode ? t("Stripe test top-up", "Recarga de prueba de Stripe") : t("Wallet top-up", "Recarga de cartera"));
+    text("#payment-heading", t("Add funds to Steadlane Wallet", "Agregar fondos a la Cartera Steadlane"));
+    text("#payment-amount", t(`${amount} · wallet credit${stripeTestMode ? " · test mode" : ""}`, `${amount} · crédito de cartera${stripeTestMode ? " · modo de prueba" : ""}`));
+    text("#payment-description", t("Your card details go directly to Stripe. The credit is added to your Steadlane Wallet after payment.", "Los datos de tu tarjeta van directamente a Stripe. El crédito se agrega a tu Cartera Steadlane después del pago."));
+  }
   hidden("#payment-status", false);
   text("#payment-status", t("Loading Stripe’s secure card form…", "Cargando el formulario seguro de tarjeta de Stripe…"));
   hidden("#payment-error", true);
@@ -2865,6 +3256,7 @@ async function mountEmbeddedPayment({ payment, bookingId, purpose, button, feedb
     bookingId,
     purpose,
     tipId,
+    topupId,
     paymentIntentId: payment.paymentIntentId,
     amountCents: payment.amountCents,
     button,
@@ -2903,6 +3295,7 @@ async function submitEmbeddedPayment(event) {
     !stripePaymentsOpen() ||
     (payment.purpose === "travel" && !isCustomerMode()) ||
     (payment.purpose === "ride" && (!bookingRequestsEnabled || !isCustomerMode())) ||
+    (payment.purpose === "wallet" && (!walletEnabled || !isCustomerMode() || typeof payment.topupId !== "string")) ||
     (payment.purpose === "tip" && (!driverTipsEnabled || !isCustomerMode()))
   ) {
     hidden("#payment-error", false);
@@ -2947,6 +3340,14 @@ async function submitEmbeddedPayment(event) {
       } else {
         throw new Error(t("Stripe returned status “", "Stripe devolvió el estado “") + String(intent.status || "unknown") + t("”. Refresh ride history before trying again.", "”. Actualiza el historial de viajes antes de intentarlo de nuevo."));
       }
+    } else if (payment.purpose === "wallet") {
+      if (intent.status === "succeeded") {
+        confirmationCopy = t("Card payment confirmed. Adding funds to your Steadlane Wallet…", "Pago con tarjeta confirmado. Agregando fondos a tu Cartera Steadlane…");
+      } else if (intent.status === "processing") {
+        confirmationCopy = t("Stripe is still processing the card top-up. Refresh your wallet before trying again.", "Stripe todavía está procesando la recarga. Actualiza tu cartera antes de intentarlo de nuevo.");
+      } else {
+        throw new Error(t("Stripe returned status “", "Stripe devolvió el estado “") + String(intent.status || "unknown") + t("”. Refresh your wallet before trying again.", "”. Actualiza tu cartera antes de intentarlo de nuevo."));
+      }
     } else {
       if (intent.status === "succeeded") {
         confirmationCopy = t("Stripe confirmed your optional tip. Refreshing its status now.", "Stripe confirmó tu propina opcional. Actualizando su estado ahora.");
@@ -2973,6 +3374,13 @@ async function submitEmbeddedPayment(event) {
     }
     hidden("#payment-status", false);
     text("#payment-status", confirmationCopy);
+    if (payment.purpose === "wallet") {
+      await bookingApi.confirmWalletTopup({ topupId: payment.topupId });
+      await loadWalletData({ quiet: true });
+      hidden("#wallet-error", true);
+      hidden("#wallet-status", false);
+      text("#wallet-status", t("Wallet top-up complete. Your new balance is ready.", "Recarga completa. Tu nuevo saldo está listo."));
+    }
     await loadHistory({ quiet: true });
     if (payment.purpose === "travel") {
       // Allow the signed webhook to arrive after Stripe's browser callback.
@@ -3007,6 +3415,33 @@ async function startCheckout({ bookingId, button, feedback }) {
     !bookingRequestsEnabled ||
     !canStartCheckout(booking)
   ) return;
+
+  if (booking.paymentMethod !== "card") {
+    activeCheckoutBookingId = bookingId;
+    setCheckoutButton(button, booking, { opening: true });
+    hidden("#checkout-error", true);
+    hidden("#pending-checkout-error", true);
+    if (feedback) {
+      feedback.hidden = false;
+      feedback.textContent = t("Opening the payment step…", "Abriendo el paso de pago…");
+    }
+    bookingStatusMessage.textContent = t("Opening the direct payment step…", "Abriendo el paso de pago directo…");
+    try {
+      await continueRideDirectPayment(bookingId, booking.paymentMethod);
+    } catch (error) {
+      activeCheckoutBookingId = null;
+      const message = errorMessage(error, t("We couldn’t open the payment step. Please try again.", "No pudimos abrir el paso de pago. Inténtalo de nuevo."));
+      if (feedback) feedback.textContent = message;
+      const errorOutput = button === payForPendingRideButton ? $("#pending-checkout-error") : $("#checkout-error");
+      if (errorOutput && (button === payForRideButton || button === payForPendingRideButton)) {
+        errorOutput.textContent = message;
+        errorOutput.hidden = false;
+      }
+      bookingStatusMessage.textContent = message;
+      setCheckoutButton(button, booking);
+    }
+    return;
+  }
 
   activeCheckoutBookingId = bookingId;
   setCheckoutButton(button, booking, { opening: true });
@@ -3049,6 +3484,166 @@ async function startCheckout({ bookingId, button, feedback }) {
           ? bookingStatusCopy(latestBooking?.status) === "requested" ? latestBooking : null
           : latestBooking;
       setCheckoutButton(button, buttonBooking);
+    }
+  }
+}
+
+function cashAppCashtagLabel(value) {
+  const raw = typeof value === "string" ? value.trim() : "";
+  if (!raw) return "";
+  const tag = raw.startsWith("$") ? raw : `$${raw}`;
+  return /^\$[A-Za-z][A-Za-z0-9_-]{1,20}$/.test(tag) ? tag : "";
+}
+
+function openExternalPaymentDialog(context) {
+  const dialog = $("#external-payment-dialog");
+  const provider = context.provider;
+  const label = paymentMethodLabels[provider] || provider;
+  const amount = formatCurrency(context.amountCents / 100, "USD");
+  const payment = context.payment || {};
+  const receipt = typeof payment.receiptCode === "string" ? payment.receiptCode : "";
+  const cashtag = cashAppCashtagLabel(payment.cashtag) || cashAppCashtagLabel(cashAppCashtag);
+  const link = payment.approvalUrl || payment.paymentLink ||
+    (provider === "cash_app" ? (cashAppPaymentLink || (cashtag ? `https://cash.app/${cashtag}` : "")) : "");
+  const isCashApp = provider === "cash_app";
+  const done = context.done === true || ["authorized", "captured", "pending_verification", "paid", "voided", "failed"].includes(payment.status);
+  const isTopup = context.kind === "topup";
+  text("#external-payment-label", isTopup ? t("Wallet top-up", "Recarga de cartera") : t("Ride payment", "Pago del viaje"));
+  text("#external-payment-heading", isTopup ? t(`Add ${amount} to Steadlane Wallet`, `Agregar ${amount} a la Cartera Steadlane`) : t(`Pay ${amount} with ${label}`, `Pagar ${amount} con ${label}`));
+  text("#external-payment-description", isCashApp
+    ? t("Send the payment in Cash App, then submit the payment reference from your receipt so Steadlane can verify it.", "Envía el pago por Cash App y luego envía la referencia de pago de tu recibo para que Steadlane lo verifique.")
+    : isTopup
+      ? t("Approve the top-up in the payment app, then return here to confirm it. Your wallet credit is added after confirmation.", "Aprueba la recarga en la app de pago y luego regresa aquí para confirmarla. El crédito se agrega después de la confirmación.")
+      : t("Approve the ride payment in the payment app, then return here to confirm it. Drivers see the ride after approval.", "Aprueba el pago del viaje en la app de pago y luego regresa aquí para confirmarlo. Los conductores ven el viaje después de la aprobación."));
+  text("#external-payment-amount", isTopup ? t(`${amount} · wallet credit`, `${amount} · crédito de cartera`) : isCashApp ? t(`${amount} · send this amount`, `${amount} · envía este monto`) : t(`${amount} · held until trip completion`, `${amount} · retenido hasta completar el viaje`));
+  hidden("#external-payment-receipt", !receipt);
+  text("#external-payment-receipt", receipt ? t(`Receipt code: ${receipt}`, `Código de recibo: ${receipt}`) : "");
+  const linkButton = $("#external-payment-link");
+  if (link && link.startsWith("https://")) {
+    linkButton.href = link;
+    linkButton.hidden = false;
+    linkButton.textContent = isCashApp ? t("Open Cash App", "Abrir Cash App") : t(`Open ${label}`, `Abrir ${label}`);
+  } else {
+    linkButton.hidden = true;
+    linkButton.removeAttribute("href");
+  }
+  hidden("#external-payment-instructions", !isCashApp && Boolean(link));
+  text("#external-payment-instructions", isCashApp
+    ? t(`Send ${amount} to ${cashtag || "the Steadlane Cash App link"}.${receipt ? ` Add receipt code ${receipt} in the note.` : ""} Then enter the payment reference from your Cash App receipt.`, `Envía ${amount} a ${cashtag || "el enlace de Cash App de Steadlane"}.${receipt ? ` Agrega el código de recibo ${receipt} en la nota.` : ""} Luego ingresa la referencia de pago de tu recibo de Cash App.`)
+    : t(`Approve the payment in ${label}. After approval, return here and select the confirmation button below.`, `Aprueba el pago en ${label}. Después de aprobarlo, regresa aquí y selecciona el botón de confirmación.`));
+  hidden("#external-reference-field", !isCashApp || done);
+  const referenceInput = $("#external-payment-reference");
+  referenceInput.disabled = done;
+  referenceInput.value = "";
+  referenceInput.setCustomValidity("");
+  hidden("#external-payment-status", !context.statusMessage);
+  text("#external-payment-status", context.statusMessage || "");
+  hidden("#external-payment-error", true);
+  text("#external-payment-error", "");
+  const confirmButton = $("#external-payment-confirm");
+  confirmButton.disabled = false;
+  confirmButton.textContent = done
+    ? t("Close", "Cerrar")
+    : isCashApp ? t("Submit Cash App reference", "Enviar referencia de Cash App") : t("I completed the payment", "Completé el pago");
+  $("#external-payment-close").disabled = false;
+  activeExternalPayment = { ...context, payment, done, submitting: false, amountCents: context.amountCents, provider };
+  if (!dialog.open) dialog.showModal();
+}
+
+async function continueRideDirectPayment(bookingId, provider) {
+  const { payment } = await bookingApi.startDirectPayment({ bookingId, provider });
+  const latest = currentBooking?.id === bookingId ? currentBooking : historyBookings.get(bookingId);
+  const amountCents = payment.amountCents || Math.round(Number(latest?.fareTotal || 0) * 100);
+  activeCheckoutBookingId = bookingId;
+  const statusMessage = payment.status === "pending_verification"
+    ? t("Cash App payment is waiting for Steadlane to verify your receipt reference.", "El pago de Cash App espera que Steadlane verifique la referencia del recibo.")
+    : ["authorized", "captured"].includes(payment.status)
+      ? t("Payment is approved. Your ride is now with drivers.", "El pago está aprobado. Tu viaje ya está disponible para los conductores.")
+      : "";
+  openExternalPaymentDialog({ kind: "ride", bookingId, provider, amountCents, payment, statusMessage });
+}
+
+async function submitExternalPayment(event) {
+  event.preventDefault();
+  const context = activeExternalPayment;
+  if (!context || context.submitting) return;
+  if (context.done) {
+    if ($("#external-payment-dialog").open) $("#external-payment-dialog").close();
+    return;
+  }
+  if (!navigator.onLine) {
+    hidden("#external-payment-error", false);
+    text("#external-payment-error", t("Reconnect before confirming this payment.", "Vuelve a conectarte antes de confirmar este pago."));
+    return;
+  }
+  const isCashApp = context.provider === "cash_app";
+  let reference = null;
+  if (isCashApp) {
+    reference = $("#external-payment-reference").value.trim();
+    if (!/^[A-Za-z0-9._-]{4,80}$/.test(reference)) {
+      hidden("#external-payment-error", false);
+      text("#external-payment-error", t("Enter the payment reference from your Cash App receipt.", "Ingresa la referencia de pago de tu recibo de Cash App."));
+      $("#external-payment-reference").focus();
+      return;
+    }
+  }
+  context.submitting = true;
+  $("#external-payment-confirm").disabled = true;
+  $("#external-payment-close").disabled = true;
+  if (isCashApp) $("#external-payment-reference").disabled = true;
+  hidden("#external-payment-error", true);
+  hidden("#external-payment-status", false);
+  text("#external-payment-status", t("Confirming your payment…", "Confirmando tu pago…"));
+  try {
+    if (context.kind === "ride") {
+      const { payment } = await bookingApi.confirmDirectPayment({ bookingId: context.bookingId, reference });
+      if (activeExternalPayment !== context) return;
+      context.payment = { ...context.payment, ...payment };
+      if (payment.receiptCode) {
+        hidden("#external-payment-receipt", false);
+        text("#external-payment-receipt", t(`Receipt code: ${payment.receiptCode}`, `Código de recibo: ${payment.receiptCode}`));
+      }
+      const message = payment.status === "pending_verification"
+        ? t("Cash App reference saved. Steadlane will verify the payment before drivers see the ride.", "Referencia de Cash App guardada. Steadlane verificará el pago antes de que los conductores vean el viaje.")
+        : t("Payment approved. Your ride is now with drivers.", "El pago está aprobado. Tu viaje ya está disponible para los conductores.");
+      context.done = true;
+      hidden("#external-payment-status", false);
+      text("#external-payment-status", message);
+      const confirmButton = $("#external-payment-confirm");
+      confirmButton.textContent = t("Close", "Cerrar");
+      confirmButton.disabled = false;
+      $("#external-payment-close").disabled = false;
+      await loadHistory({ quiet: true });
+      const latest = historyBookings.get(context.bookingId);
+      if (latest && currentBooking?.id === context.bookingId) renderBookingStatus(latest);
+    } else if (context.provider === "cash_app") {
+      const { topup } = await bookingApi.submitWalletTopupReference({ topupId: context.topupId, reference });
+      if (activeExternalPayment !== context) return;
+      await loadWalletData({ quiet: true });
+      hidden("#wallet-error", true);
+      hidden("#wallet-status", false);
+      text("#wallet-status", t("Cash App reference saved. Your wallet credit is added after Steadlane verifies the payment.", "Referencia de Cash App guardada. El crédito se agrega a tu cartera después de que Steadlane verifique el pago."));
+      if (topup.status === "pending_verification" && $("#external-payment-dialog").open) $("#external-payment-dialog").close();
+    } else {
+      await bookingApi.confirmWalletTopup({ topupId: context.topupId });
+      if (activeExternalPayment !== context) return;
+      await loadWalletData({ quiet: true });
+      hidden("#wallet-error", true);
+      hidden("#wallet-status", false);
+      text("#wallet-status", t("Wallet top-up complete. Your new balance is ready.", "Recarga completa. Tu nuevo saldo está listo."));
+      if ($("#external-payment-dialog").open) $("#external-payment-dialog").close();
+    }
+  } catch (error) {
+    if (activeExternalPayment !== context) return;
+    hidden("#external-payment-status", true);
+    hidden("#external-payment-error", false);
+    text("#external-payment-error", errorMessage(error, t("The payment could not be confirmed. Try again.", "No se pudo confirmar el pago. Inténtalo de nuevo.")));
+  } finally {
+    if (activeExternalPayment === context) {
+      context.submitting = false;
+      $("#external-payment-confirm").disabled = context.done ? false : !navigator.onLine;
+      $("#external-payment-close").disabled = false;
+      if (isCashApp) $("#external-payment-reference").disabled = context.done === true;
     }
   }
 }
@@ -3383,15 +3978,34 @@ async function requestRide() {
     setFormError(rideFormError, t("Get an authenticated, fully priced estimate before requesting this ride.", "Obtén un estimado autenticado y con precio completo antes de solicitar este viaje."));
     return;
   }
-  if (!bookingRequestsEnabled || !stripePaymentsOpen()) {
-    setFormError(rideFormError, t("Ride requests and card payments are closed while launch checks are incomplete.", "Las solicitudes de viaje y los pagos con tarjeta están cerrados mientras faltan controles de lanzamiento."));
+  const paymentMethod = updatePaymentMethodCopy();
+  if (!bookingRequestsEnabled || availablePaymentMethods().length === 0) {
+    setFormError(rideFormError, t("Ride requests and payments are closed while launch checks are incomplete.", "Las solicitudes de viaje y los pagos están cerrados mientras faltan controles de lanzamiento."));
     return;
   }
-  const paymentMethod = updatePaymentMethodCopy();
-  if (paymentMethod !== "card" || $("#repeat-weekly-toggle").checked) {
-    setFormError(rideFormError, t("Only single rides with in-app card authorization are supported.", "Solo se admiten viajes individuales con autorización de tarjeta dentro de la app."));
+  if ($("#repeat-weekly-toggle").checked || !paymentMethodEnabled(paymentMethod)) {
+    setFormError(rideFormError, t("Weekly rides require in-app card authorization. Choose a single ride for other payment methods.", "Los viajes semanales requieren autorización de tarjeta dentro de la app. Elige un viaje individual para otros métodos de pago."));
     paymentMethodSelect.focus();
     return;
+  }
+  if (paymentMethod === "cash" && backupMethods.length === 0) {
+    await loadWalletData({ quiet: true });
+    if (backupMethods.length === 0) {
+      setFormError(rideFormError, t("Add a verified backup card before requesting a cash ride.", "Agrega una tarjeta de respaldo verificada antes de solicitar un viaje en efectivo."));
+      $("#wallet-panel")?.scrollIntoView({ block: "nearest" });
+      $("#add-backup-card-button")?.focus();
+      return;
+    }
+  }
+  if (paymentMethod === "wallet") {
+    if (!walletState) await loadWalletData({ quiet: true });
+    const fareCents = Math.round(Number(currentQuote.fare.total) * 100);
+    if (walletState && walletState.wallet.availableCents < fareCents) {
+      setFormError(rideFormError, t("Your Steadlane Wallet balance is too low. Add funds before requesting this ride.", "El saldo de tu Cartera Steadlane es demasiado bajo. Agrega fondos antes de solicitar este viaje."));
+      $("#wallet-panel")?.scrollIntoView({ block: "nearest" });
+      $("#wallet-topup-button")?.focus();
+      return;
+    }
   }
   if (preferredDriverId) {
     const selectedDriver = customerDrivers.find((driver) => driver.id === preferredDriverId);
@@ -3424,6 +4038,15 @@ async function requestRide() {
     await loadHistory({ quiet: true });
     if (paymentMethod === "card") {
       await startCheckout({ bookingId: booking.id, button: payForPendingRideButton, feedback: $("#pending-checkout-feedback") });
+    } else if (["paypal", "venmo", "cash_app"].includes(paymentMethod)) {
+      try {
+        await continueRideDirectPayment(booking.id, paymentMethod);
+      } catch (error) {
+        bookingStatusMessage.textContent = errorMessage(error, t("The ride request was saved, but the payment could not start. Continue the payment from ride history.", "La solicitud de viaje se guardó, pero el pago no pudo iniciarse. Continúa el pago desde el historial de viajes."));
+        await loadHistory({ quiet: true });
+      }
+    } else if (paymentMethod === "wallet") {
+      await loadWalletData({ quiet: true });
     }
   } catch (error) {
     bookingStatusMessage.textContent = errorMessage(error, t("We couldn’t send your request. Please try again.", "No pudimos enviar tu solicitud. Inténtalo de nuevo."));
@@ -3569,6 +4192,7 @@ function historyPaymentCopy(booking) {
   const status = String(booking?.paymentStatus || "").toLowerCase();
   if (!method) return t("Payment method unavailable", "Método de pago no disponible");
   if (method === "card" && !stripePaymentsEnabled) return t("Card authorization is not set up in this preview", "La autorización de tarjeta no está configurada en esta vista previa");
+  if (!paymentMethodLabels[method]) return t("Payment method unavailable", "Método de pago no disponible");
   return `${paymentMethodLabels[method] || t("Payment", "Pago")} · ${paymentStatusCopy(status, method, booking?.status)}`;
 }
 
@@ -5879,6 +6503,166 @@ async function retryOwnerOperation(button) {
   }
 }
 
+function updateOwnerCashAppControls() {
+  const busy = isLoadingOwnerCashAppPayments || Boolean(ownerCashAppAction);
+  const refresh = $("#owner-cash-app-refresh");
+  if (refresh) refresh.disabled = !pricingAdmin || !navigator.onLine || busy;
+  for (const button of $$("#owner-cash-app-list [data-owner-cash-app-action]")) {
+    button.disabled = !pricingAdmin || !navigator.onLine || busy;
+  }
+}
+
+function renderOwnerCashAppPayments(payments) {
+  const list = $("#owner-cash-app-list");
+  if (!list) return;
+  list.replaceChildren();
+  for (const row of payments) {
+    const item = document.createElement("li");
+    item.className = "owner-operations__item owner-cash-app__item";
+    const details = document.createElement("div");
+    details.className = "owner-cash-app__details";
+    const kindLabel = row.kind === "wallet_topup" ? t("Wallet top-up", "Recarga de cartera") : t("Ride payment", "Pago del viaje");
+    const heading = document.createElement("p");
+    heading.className = "owner-cash-app__reference";
+    heading.textContent = t(`${kindLabel} · ${formatOwnerOperationsAmount(row)} · Reference: ${row.reference}`, `${kindLabel} · ${formatOwnerOperationsAmount(row)} · Referencia: ${row.reference}`);
+    const receipt = document.createElement("p");
+    receipt.textContent = t(`Receipt code: ${row.receiptCode}`, `Código de recibo: ${row.receiptCode}`);
+    const meta = document.createElement("p");
+    meta.className = "owner-cash-app__meta";
+    const target = row.kind === "ride"
+      ? t(`Booking ${row.bookingId}`, `Reserva ${row.bookingId}`)
+      : t(`Top-up ${row.topupId}`, `Recarga ${row.topupId}`);
+    meta.textContent = t(`${target} · Submitted ${formatOwnerOperationsTime(row.createdAt)}`, `${target} · Enviado ${formatOwnerOperationsTime(row.createdAt)}`);
+    details.append(heading, receipt, meta);
+    const actions = document.createElement("div");
+    actions.className = "owner-cash-app__actions";
+    const key = `${row.kind}:${row.id}`;
+    const busyKey = ownerCashAppAction?.key === key;
+    const kindForAria = row.kind === "wallet_topup" ? t("wallet top-up", "recarga de cartera") : t("ride payment", "pago de viaje");
+    for (const [action, label, ariaLabel, className] of [
+      ["approve", t("Approve", "Aprobar"), t(`Approve ${kindForAria} from ${row.reference}`, `Aprobar ${kindForAria} de ${row.reference}`), "button button--primary"],
+      ["reject", t("Reject", "Rechazar"), t(`Reject ${kindForAria} from ${row.reference}`, `Rechazar ${kindForAria} de ${row.reference}`), "button button--quiet"],
+    ]) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = className;
+      button.dataset.ownerCashAppAction = action;
+      button.dataset.ownerCashAppKind = row.kind;
+      button.dataset.ownerCashAppId = row.id;
+      button.disabled = !pricingAdmin || !navigator.onLine || Boolean(ownerCashAppAction);
+      button.setAttribute("aria-label", ariaLabel);
+      button.textContent = busyKey && ownerCashAppAction.action === action ? t("Working…", "Procesando…") : label;
+      actions.append(button);
+    }
+    item.append(details, actions);
+    list.append(item);
+  }
+  list.hidden = payments.length === 0;
+  hidden("#owner-cash-app-empty", payments.length > 0);
+}
+
+function resetOwnerCashAppManager() {
+  ownerCashAppRequestSequence += 1;
+  ownerCashAppPayments = [];
+  isLoadingOwnerCashAppPayments = false;
+  ownerCashAppAction = null;
+  if (ownerCashAppManager) ownerCashAppManager.open = false;
+  const list = $("#owner-cash-app-list");
+  if (list) {
+    list.replaceChildren();
+    list.hidden = true;
+    list.setAttribute("aria-busy", "false");
+  }
+  for (const selector of [
+    "#owner-cash-app-loading", "#owner-cash-app-empty", "#owner-cash-app-error", "#owner-cash-app-status",
+  ]) hidden(selector, true);
+  text("#owner-cash-app-error", "");
+  text("#owner-cash-app-status", "");
+  text("#owner-cash-app-generated", t("not yet", "aún no"));
+  updateOwnerCashAppControls();
+}
+
+async function loadOwnerCashAppPayments({ quiet = false } = {}) {
+  if (!pricingAdmin || !bookingApi || !navigator.onLine || isLoadingOwnerCashAppPayments) return;
+  const sequence = ++ownerCashAppRequestSequence;
+  isLoadingOwnerCashAppPayments = true;
+  updateOwnerCashAppControls();
+  const list = $("#owner-cash-app-list");
+  if (!quiet) {
+    hidden("#owner-cash-app-loading", false);
+    hidden("#owner-cash-app-empty", true);
+    hidden("#owner-cash-app-error", true);
+    if (list) list.hidden = true;
+  }
+  if (list) list.setAttribute("aria-busy", "true");
+  try {
+    const result = await bookingApi.getAdminDirectPayments();
+    if (sequence !== ownerCashAppRequestSequence || !pricingAdmin) return;
+    ownerCashAppPayments = result.verifications;
+    renderOwnerCashAppPayments(ownerCashAppPayments);
+    text("#owner-cash-app-generated", formatOwnerOperationsTime(new Date().toISOString()));
+    hidden("#owner-cash-app-error", true);
+  } catch (error) {
+    if (sequence !== ownerCashAppRequestSequence || !pricingAdmin) return;
+    hidden("#owner-cash-app-error", false);
+    text("#owner-cash-app-error", errorMessage(error, t("We couldn’t load pending Cash App payments. Try again.", "No pudimos cargar los pagos pendientes de Cash App. Inténtalo de nuevo.")));
+  } finally {
+    if (sequence === ownerCashAppRequestSequence) {
+      isLoadingOwnerCashAppPayments = false;
+      hidden("#owner-cash-app-loading", true);
+      if (list) list.setAttribute("aria-busy", "false");
+      updateOwnerCashAppControls();
+    }
+  }
+}
+
+async function reviewOwnerCashAppPayment(button) {
+  const action = button?.dataset.ownerCashAppAction;
+  const kind = button?.dataset.ownerCashAppKind;
+  const id = button?.dataset.ownerCashAppId;
+  if (!button || button.disabled || ownerCashAppAction || !pricingAdmin || !bookingApi || !navigator.onLine) return;
+  if (!["approve", "reject"].includes(action) || !["ride", "wallet_topup"].includes(kind) || !id) return;
+  const row = ownerCashAppPayments.find((item) => item.id === id && item.kind === kind);
+  if (!row) return;
+  const approve = action === "approve";
+  const kindEn = kind === "wallet_topup" ? "Cash App wallet top-up" : "Cash App ride payment";
+  const kindEs = kind === "wallet_topup" ? "recarga de cartera por Cash App" : "pago de viaje por Cash App";
+  const amount = formatOwnerOperationsAmount(row);
+  const confirmMessage = approve
+    ? t(`Approve this ${kindEn} for ${amount} with reference ${row.reference}? This cannot be undone.`, `¿Aprobar este ${kindEs} por ${amount} con referencia ${row.reference}? Esta acción no se puede deshacer.`)
+    : t(`Reject this ${kindEn} for ${amount} with reference ${row.reference}? The payment will be marked failed. This cannot be undone.`, `¿Rechazar este ${kindEs} por ${amount} con referencia ${row.reference}? El pago se marcará como fallido. Esta acción no se puede deshacer.`);
+  if (!window.confirm(confirmMessage)) return;
+  const sequence = ownerCashAppRequestSequence;
+  ownerCashAppAction = { key: `${kind}:${id}`, action };
+  hidden("#owner-cash-app-error", true);
+  hidden("#owner-cash-app-status", false);
+  text("#owner-cash-app-status", approve ? t("Approving Cash App payment…", "Aprobando pago de Cash App…") : t("Rejecting Cash App payment…", "Rechazando pago de Cash App…"));
+  updateOwnerCashAppControls();
+  try {
+    const result = await bookingApi.verifyAdminDirectPayment({ id, kind, approve });
+    if (sequence !== ownerCashAppRequestSequence || !pricingAdmin) return;
+    const verification = result.verification;
+    text("#owner-cash-app-status", verification.approved
+      ? verification.kind === "wallet_topup"
+        ? t("Cash App wallet top-up approved. The wallet was credited.", "Recarga de cartera por Cash App aprobada. La cartera recibió el crédito.")
+        : t("Cash App ride payment approved. The ride is now with drivers.", "Pago de viaje por Cash App aprobado. El viaje ya está con los conductores.")
+      : t("Cash App payment rejected.", "Pago de Cash App rechazado."));
+  } catch (error) {
+    if (sequence !== ownerCashAppRequestSequence || !pricingAdmin) return;
+    hidden("#owner-cash-app-status", true);
+    hidden("#owner-cash-app-error", false);
+    text("#owner-cash-app-error", errorMessage(error, t("The Cash App payment decision could not be saved. Try again.", "No se pudo guardar la decisión del pago de Cash App. Inténtalo de nuevo.")));
+  } finally {
+    if (sequence === ownerCashAppRequestSequence) {
+      ownerCashAppAction = null;
+      updateOwnerCashAppControls();
+    }
+  }
+  if (sequence === ownerCashAppRequestSequence && pricingAdmin && navigator.onLine) {
+    await loadOwnerCashAppPayments({ quiet: true });
+  }
+}
+
 async function downloadAccountData() {
   if (isExportingAccount || !bookingApi || !navigator.onLine) return;
   const button = $("#account-export-button");
@@ -6029,9 +6813,9 @@ async function loadHistory({ quiet = false } = {}) {
       const payButton = fragment.querySelector("[data-history-pay]");
       payButton.hidden = !canStartCheckout(booking);
       payButton.disabled = !navigator.onLine || activeCheckoutBookingId === booking.id;
-      payButton.textContent = checkoutButtonLabel(booking.paymentStatus);
+      payButton.textContent = checkoutButtonLabel(booking.paymentStatus, booking.paymentMethod);
       payButton.dataset.bookingId = booking.id;
-      payButton.setAttribute("aria-label", t(`${checkoutButtonLabel(booking.paymentStatus)} for ride to ${booking.destinationLabel || "your destination"}`, `${checkoutButtonLabel(booking.paymentStatus)} para el viaje a ${booking.destinationLabel || t("your destination", "tu destino")}`));
+      payButton.setAttribute("aria-label", t(`${checkoutButtonLabel(booking.paymentStatus, booking.paymentMethod)} for ride to ${booking.destinationLabel || "your destination"}`, `${checkoutButtonLabel(booking.paymentStatus, booking.paymentMethod)} para el viaje a ${booking.destinationLabel || t("your destination", "tu destino")}`));
       if (cancellationTerms(booking)) {
         const cancel = document.createElement("button");
         cancel.type = "button";
@@ -9193,6 +9977,7 @@ async function initializeApplication() {
     syncQuickPickupControls();
     syncSupportContactFallback();
     updateOwnerOperationsControls();
+    updateOwnerCashAppControls();
     if (currentQuote) updateQuoteActions(currentQuote);
     authClient = createAuthClient(configuration);
     if (bookingRequestsEnabled && stripePaymentsOpen() && !stripeTestMode) {
@@ -9200,11 +9985,33 @@ async function initializeApplication() {
       text("#header-beta-note", t("Ohio, Kentucky and Indiana", "Ohio, Kentucky e Indiana"));
     }
     weeklyBookingsEnabled = configuration.weeklyBookingsEnabled === true && bookingRequestsEnabled && stripePaymentsOpen();
+    walletEnabled = configuration.walletEnabled === true;
+    cashRidesEnabled = configuration.cashRidesEnabled === true;
+    directPaymentsEnabled = configuration.directPaymentsEnabled === true;
+    paypalEnabled = configuration.paypalEnabled === true;
+    venmoEnabled = configuration.venmoEnabled === true;
+    cashAppEnabled = configuration.cashAppEnabled === true;
+    cashAppCashtag = cashAppCashtagLabel(configuration.cashAppCashtag);
+    cashAppPaymentLink = typeof configuration.cashAppPaymentLink === "string" &&
+      /^https:\/\/[^\s]{6,480}$/.test(configuration.cashAppPaymentLink) ? configuration.cashAppPaymentLink : "";
     bookingApi = createBookingApi(authClient, { weeklyBookingsEnabled, live: stripePaymentsOpen() && !stripeTestMode });
+    if (signedInRole) {
+      updatePaymentMethodCopy();
+      void loadWalletData({ quiet: true });
+    }
     syncScheduleMode();
   } catch (error) {
     authClient = null;
     accountConfigurationUnavailable = true;
+    walletEnabled = false;
+    cashRidesEnabled = false;
+    directPaymentsEnabled = false;
+    paypalEnabled = false;
+    venmoEnabled = false;
+    cashAppEnabled = false;
+    cashAppCashtag = "";
+    cashAppPaymentLink = "";
+    resetWalletData();
     hidden("#account-setup-notice", false);
     try {
       bookingApi = createBookingApi(null);
@@ -9281,6 +10088,7 @@ function updateNetworkState() {
   $("#owner-rate-save").disabled = !navigator.onLine || !pricingAdmin || isSavingOwnerRates;
   updateOwnerAccountControls();
   updateOwnerOperationsControls();
+  updateOwnerCashAppControls();
   const accountExportButton = $("#account-export-button");
   if (accountExportButton) accountExportButton.disabled = !navigator.onLine || isExportingAccount;
   if (shareTripButton && !shareTripButton.hidden) shareTripButton.disabled = !navigator.onLine;
@@ -9388,6 +10196,44 @@ paymentMethodSelect.addEventListener("change", () => {
   if (currentQuote) updateQuoteActions(currentQuote);
   setFormError(rideFormError, "");
 });
+$("#wallet-topup-button").addEventListener("click", () => void startWalletTopup());
+$("#add-backup-card-button").addEventListener("click", () => void startBackupCardSetup());
+$("#backup-card-form").addEventListener("submit", (event) => void submitBackupCardSetup(event));
+$("#backup-card-cancel").addEventListener("click", () => {
+  if (!activeBackupSetup?.submitting && $("#backup-card-dialog").open) $("#backup-card-dialog").close();
+});
+$("#backup-card-dialog").addEventListener("cancel", (event) => {
+  if (activeBackupSetup?.submitting) event.preventDefault();
+});
+$("#backup-card-dialog").addEventListener("close", () => {
+  clearBackupSetup();
+  const button = $("#add-backup-card-button");
+  if (button) button.disabled = !navigator.onLine;
+});
+$("#backup-methods-list").addEventListener("click", (event) => {
+  const button = event.target.closest("[data-remove-backup-method]");
+  if (button) void removeBackupMethod(button.dataset.removeBackupMethod);
+});
+$("#external-payment-form").addEventListener("submit", (event) => void submitExternalPayment(event));
+$("#external-payment-close").addEventListener("click", () => {
+  if (!activeExternalPayment?.submitting && $("#external-payment-dialog").open) $("#external-payment-dialog").close();
+});
+$("#external-payment-dialog").addEventListener("cancel", (event) => {
+  if (activeExternalPayment?.submitting) event.preventDefault();
+});
+$("#external-payment-dialog").addEventListener("close", () => {
+  const context = activeExternalPayment;
+  activeExternalPayment = null;
+  activeCheckoutBookingId = null;
+  hidden("#external-payment-error", true);
+  hidden("#external-payment-status", true);
+  if (context?.kind === "ride") {
+    void loadHistory({ quiet: true });
+    const latest = historyBookings.get(context.bookingId);
+    if (latest && currentBooking?.id === context.bookingId) renderBookingStatus(latest);
+  }
+  if (currentQuote) updateQuoteActions(currentQuote);
+});
 
 $("#auth-back-to-planner").addEventListener("click", () => {
   showPublicPlanner();
@@ -9421,6 +10267,8 @@ for (const index of stopIndexes) {
 }
 
 $("#repeat-weekly-toggle").addEventListener("change", () => {
+  if ($("#repeat-weekly-toggle").checked && stripePaymentsOpen()) paymentMethodSelect.value = "card";
+  updatePaymentMethodCopy();
   syncScheduleMode();
   invalidateRouteAndQuote(t("Schedule changed. Get a new route and fare before requesting a ride.", "Cambió el horario. Obtén una ruta y tarifa nuevas antes de solicitar un viaje."));
   setFormError(rideFormError, "");
@@ -10055,6 +10903,14 @@ $("#owner-operations-refresh")?.addEventListener("click", () => void loadOwnerOp
 $("#owner-operations-manager")?.addEventListener("click", (event) => {
   const button = event.target.closest("[data-owner-ops-retry]");
   if (button && !button.disabled) void retryOwnerOperation(button);
+});
+ownerCashAppManager?.addEventListener("toggle", () => {
+  if (ownerCashAppManager.open && pricingAdmin) void loadOwnerCashAppPayments();
+});
+$("#owner-cash-app-refresh")?.addEventListener("click", () => void loadOwnerCashAppPayments());
+$("#owner-cash-app-list")?.addEventListener("click", (event) => {
+  const button = event.target.closest("[data-owner-cash-app-action]");
+  if (button && !button.disabled) void reviewOwnerCashAppPayment(button);
 });
 window.addEventListener("error", (event) => {
   if (event?.message) trackClientError(event.message, event.filename || "");

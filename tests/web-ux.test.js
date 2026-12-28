@@ -18,7 +18,7 @@ test("every precached shell script has one matching version in the service worke
   }
   const expected = {
     "auth.js": "32",
-    "booking-api.js": "28",
+    "booking-api.js": "30",
     "map.js": "35",
     "travel-time.js": "32",
     "pricing.js": "33",
@@ -30,11 +30,11 @@ test("every precached shell script has one matching version in the service worke
     assert.ok(app.includes(`from "./${file}?v=32"`), `app.js imports versioned ${file}`);
   }
   assert.ok(app.includes('from "./map.js?v=35"'), "app.js imports versioned map.js");
-  assert.ok(app.includes('from "./booking-api.js?v=28"'));
+  assert.ok(app.includes('from "./booking-api.js?v=30"'));
   assert.ok(app.includes('from "./i18n.js"'));
-  assert.ok(sw.includes('const CACHE_NAME = "steadlane-shell-v44";'));
-  assert.ok(sw.includes('"/src/app.js?v=43"'));
-  assert.ok(sw.includes('"/src/styles.css?v=30"'));
+  assert.ok(sw.includes('const CACHE_NAME = "steadlane-shell-v46";'));
+  assert.ok(sw.includes('"/src/app.js?v=45"'));
+  assert.ok(sw.includes('"/src/styles.css?v=32"'));
 });
 
 test("quote and panel navigation expose visible targets and one live error region", async () => {
@@ -265,6 +265,42 @@ test("owner operations and account privacy panels use safe states and the new AP
   assert.match(api, /async retryAdminOperation\(\{ job \}\)/);
   assert.match(api, /function normalizeAdminOperations\(payload\)/);
   assert.match(api, /if \(!\["card_releases", "tip_transfers", "refunds"\]\.includes\(job\)\)/);
+});
+
+test("owner Cash App payment review lists pending payments and offers approve and reject actions", async () => {
+  const [html, app, api, css] = await Promise.all([
+    source("index.html"), source("src/app.js"), source("src/booking-api.js"), source("src/styles.css"),
+  ]);
+  assert.match(html, /id="owner-cash-app-manager"[^>]*hidden>/);
+  for (const id of ["owner-cash-app-refresh", "owner-cash-app-generated", "owner-cash-app-loading", "owner-cash-app-empty", "owner-cash-app-error", "owner-cash-app-status", "owner-cash-app-list"]) {
+    assert.match(html, new RegExp(`id="${id}"`), `owner Cash App review has ${id}`);
+  }
+  assert.match(html, /id="owner-cash-app-loading"[^>]*role="status"[^>]*hidden>/);
+  assert.match(html, /id="owner-cash-app-error"[^>]*role="alert"[^>]*hidden>/);
+  assert.match(html, /id="owner-cash-app-status"[^>]*role="status"[^>]*aria-live="polite"[^>]*hidden>/);
+  assert.match(app, /async function loadOwnerCashAppPayments\(/);
+  assert.match(app, /async function reviewOwnerCashAppPayment\(button\)/);
+  assert.match(app, /function renderOwnerCashAppPayments\(payments\)/);
+  assert.match(app, /function resetOwnerCashAppManager\(\)/);
+  assert.match(app, /bookingApi\.getAdminDirectPayments\(\)/);
+  assert.match(app, /bookingApi\.verifyAdminDirectPayment\(\{ id, kind, approve \}\)/);
+  assert.match(app, /dataset\.ownerCashAppAction = action/);
+  assert.match(app, /\["approve", t\("Approve", "Aprobar"\)/);
+  assert.match(app, /\["reject", t\("Reject", "Rechazar"\)/);
+  assert.match(app, /hidden\("#owner-cash-app-manager", !pricingAdmin\)/);
+  assert.match(api, /async getAdminDirectPayments\(\)/);
+  assert.match(api, /async verifyAdminDirectPayment\(\{ id, kind, approve \}\)/);
+  assert.match(api, /function normalizeAdminDirectPayments\(payload\)/);
+  assert.match(api, /function normalizeAdminDirectVerification\(payload\)/);
+  assert.match(css, /\.owner-cash-app__actions \.button \{[^}]*min-height: 44px;/s);
+});
+
+test("Cash App cashtag display adds at most one leading dollar sign", async () => {
+  const app = await source("src/app.js");
+  assert.match(app, /function cashAppCashtagLabel\(value\)/);
+  assert.match(app, /const cashtag = cashAppCashtagLabel\(payment\.cashtag\) \|\| cashAppCashtagLabel\(cashAppCashtag\);/);
+  assert.doesNotMatch(app, /\$\$\{cashAppCashtag\}/);
+  assert.match(app, /cashAppCashtag = cashAppCashtagLabel\(configuration\.cashAppCashtag\);/);
 });
 
 test("client error and funnel reporting is first-party, sanitized, batched, and non-blocking", async () => {

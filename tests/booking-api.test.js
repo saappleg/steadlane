@@ -359,7 +359,7 @@ test("booking API validates favorite bounds, directory names, and driver identif
     visible: true, displayName: " ", hometown: "Cincinnati", languages: ["English"],
     vehicle: { make: "Honda", model: "Accord", color: "Blue" }, drivingStory: "", licensePlate: "ABC1234",
   }), /display name/);
-  await assert.rejects(() => api.createBooking({ quoteId: "q", idempotencyKey: "i", paymentMethod: "cash", requestedDriverId: DRIVER_ID }), /in-app card checkout/);
+  await assert.rejects(() => api.createBooking({ quoteId: "q", idempotencyKey: "i", paymentMethod: "tap_to_pay", requestedDriverId: DRIVER_ID }), /Choose an available payment method/);
   await assert.rejects(() => api.createBooking({ quoteId: "q", idempotencyKey: "i", paymentMethod: "card", requestedDriverId: "bad" }), /valid preferred driver/);
 });
 
@@ -835,7 +835,7 @@ test("booking API rejects partial and malformed tuple cursors before network acc
   assert.equal(fetchCalls, 0);
 });
 
-test("booking API enforces card-only single ride requests before network access", async (t) => {
+test("booking API rejects unknown single ride payment methods before network access", async (t) => {
   installBrowserWindow(t);
   let fetchCalls = 0;
   installFetchMock(t, async () => {
@@ -844,8 +844,8 @@ test("booking API enforces card-only single ride requests before network access"
   });
   const api = createBookingApi({ getAccessToken: async () => "android-test-token" });
   await assert.rejects(() => api.createBooking({
-    quoteId: BOOKING_ID, idempotencyKey: EVENT_ID, paymentMethod: "cash",
-  }), /in-app card checkout/);
+    quoteId: BOOKING_ID, idempotencyKey: EVENT_ID, paymentMethod: "tap_to_pay",
+  }), /Choose an available payment method/);
   assert.equal(fetchCalls, 0);
 });
 
@@ -1122,6 +1122,64 @@ test("booking API rejects malformed quick messages and keeps server error codes"
     assert.match(error.message, /Wait a minute/);
     return true;
   });
+});
+
+test("booking API lists pending Cash App payments and sends owner approve or reject decisions", async (t) => {
+  installBrowserWindow(t);
+  const requests = [];
+  const ridePayment = {
+    kind: "ride", id: EVENT_ID, userId: DRIVER_ID, amountCents: 2000, reference: "CA-REF-1234",
+    receiptCode: "SL-ABCDEFGHIJ", bookingId: BOOKING_ID, topupId: null, createdAt: "2026-12-28T12:00:00.000Z",
+  };
+  const topupPayment = {
+    kind: "wallet_topup", id: TICKET_ID, userId: DRIVER_ID, amountCents: 2500, reference: "CA-TOPUP-1",
+    receiptCode: "SLW-ABCDEFGHIJ", bookingId: null, topupId: TICKET_ID, createdAt: "2026-12-28T12:05:00.000Z",
+  };
+  let response = { verifications: [ridePayment, topupPayment] };
+  installFetchMock(t, async (input, init = {}) => {
+    const url = new URL(input);
+    const body = init.body ? JSON.parse(init.body) : null;
+    requests.push({ url, method: init.method || "GET", body });
+    if (url.pathname === "/api/admin/direct-payments") return jsonResponse(response);
+    if (url.pathname === `/api/admin/direct-payments/${EVENT_ID}/verify`) {
+      return jsonResponse({ verification: {
+        resolved: true, kind: "ride", id: EVENT_ID, approved: false,
+        userId: DRIVER_ID, amountCents: 2000, receiptCode: "SL-ABCDEFGHIJ", bookingId: BOOKING_ID,
+      } });
+    }
+    if (url.pathname === `/api/admin/direct-payments/${TICKET_ID}/verify`) {
+      return jsonResponse({ verification: {
+        resolved: true, kind: "wallet_topup", id: TICKET_ID, approved: true,
+        userId: DRIVER_ID, amountCents: 2500, receiptCode: "SLW-ABCDEFGHIJ", balanceCents: 7500,
+      } });
+    }
+    throw new Error(`Unexpected request ${url.pathname}`);
+  });
+  const api = createBookingApi({ getAccessToken: async () => "android-test-token" });
+
+  const listed = await api.getAdminDirectPayments();
+  assert.equal(listed.verifications.length, 2);
+  assert.equal(listed.verifications[0].reference, "CA-REF-1234");
+  assert.equal(listed.verifications[1].kind, "wallet_topup");
+
+  const rejected = await api.verifyAdminDirectPayment({ id: EVENT_ID, kind: "ride", approve: false });
+  assert.equal(rejected.verification.approved, false);
+  assert.equal(rejected.verification.bookingId, BOOKING_ID);
+  const approved = await api.verifyAdminDirectPayment({ id: TICKET_ID, kind: "wallet_topup", approve: true });
+  assert.equal(approved.verification.balanceCents, 7500);
+  assert.deepEqual(requests.map(({ url, method }) => [url.pathname, method]), [
+    ["/api/admin/direct-payments", "GET"],
+    [`/api/admin/direct-payments/${EVENT_ID}/verify`, "POST"],
+    [`/api/admin/direct-payments/${TICKET_ID}/verify`, "POST"],
+  ]);
+  assert.deepEqual(requests[1].body, { kind: "ride", approve: false });
+  assert.deepEqual(requests[2].body, { kind: "wallet_topup", approve: true });
+
+  response = { verifications: [{ ...ridePayment, receiptCode: "SLW-ABCDEFGHIJ" }] };
+  await assert.rejects(() => api.getAdminDirectPayments(), /invalid data/);
+  response = { verifications: [{ ...topupPayment, bookingId: BOOKING_ID }] };
+  await assert.rejects(() => api.getAdminDirectPayments(), /invalid data/);
+  await assert.rejects(() => api.verifyAdminDirectPayment({ id: "bad", kind: "ride", approve: true }), /valid Cash App payment decision/);
 });
 
 test("booking API reports localized validation errors in Spanish and stays English by default", async (t) => {

@@ -123,6 +123,9 @@ Set Worker secrets in the Cloudflare dashboard under the `steadlane` Worker's va
 | `SUPABASE_SECRET_KEY` | Supabase API keys, then Cloudflare Worker | Used by server RPCs, trip-share lookup, account export, and owner operations. Rotating it also invalidates trip-share links when `TRIP_SHARE_SECRET` is unset. |
 | `STRIPE_SECRET_KEY` | Stripe Dashboard, then Cloudflare Worker | Must match `STRIPE_MODE`. Live and test keys never cross environments. |
 | `STRIPE_WEBHOOK_SECRET` | Stripe webhook endpoint, then Cloudflare Worker | Keep all required events enabled: authorization, capture success/failure, cancellation, refund, and tip events. |
+| `PAYPAL_CLIENT_ID`, `PAYPAL_CLIENT_SECRET` | PayPal Developer Dashboard, then Cloudflare Worker | REST app credentials for PayPal and Venmo Orders v2. Use sandbox credentials with `PAYPAL_API_BASE=https://api-m.sandbox.paypal.com`; live credentials with `https://api-m.paypal.com`. Funds route to the platform owner account. |
+| `PAYPAL_WEBHOOK_ID` | PayPal webhook for `/api/paypal/webhook`, then Cloudflare Worker | Verify `CHECKOUT.ORDER.APPROVED` and `PAYMENT.CAPTURE.COMPLETED` signatures. |
+| `CASH_COMMISSION_RATE_BPS` | Optional Worker variable | Cash commission basis points (0–5000). If unset, the database rate (default 1500) is used. |
 | `GOOGLE_MAPS_API_KEY` | Google Cloud Console, then Cloudflare Worker | Only map provider key. Restrict it to Places API (New), Routes API, Maps Static API, and Geocoding API; set billing limits. |
 | `GEOAPIFY_API_KEY` (retired) | Cloudflare Worker and local `.dev.vars` | Remove it. The Worker no longer reads this secret; search, reverse geocoding, routing, and maps use Google Maps Platform. |
 | `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT`, `VAPID_PUBLIC_KEY` | Generate a new web-push pair, update `VAPID_PRIVATE_KEY` as a secret and `VAPID_PUBLIC_KEY` as a public var, then deploy | Old browser push subscriptions stop working. Users must enable notifications again. Android FCM is separate. |
@@ -159,6 +162,10 @@ Support alerts also need `SUPPORT_ALERT_TO` and support gates. Email receipt tes
 - If a card charge succeeds for an old or no-longer-current attempt, new payment for that ride is blocked and the ride needs reconciliation. Retry only after Stripe state is clear.
 - Failed extra-time balances block new ride requests for that passenger. Review them before manually clearing anything.
 - Tip settlement (`STRIPE_TIP_SETTLEMENT_ENABLED`) stays off until Stripe Connect transfers are reviewed. Keep required tip webhooks active even when settlement is off.
+- Multi-method payment gates (`WALLET_ENABLED`, `CASH_RIDES_ENABLED`, `DIRECT_PAYMENTS_ENABLED`, `PAYPAL_VENMO_ENABLED`) are off in the checked-in vars. Apply `20261228000200_multi_method_payments_wallet.sql` before enabling any gate. The 5-minute job also drains `cancellation_charges` and `direct_settlements` when those gates are on.
+- PayPal and Venmo capture/void outcomes are settled by the scheduled queue. Failed backup-card charges and direct authorizations retry, then move to review and mark the ride `reconciliation_required`.
+- Cash App payments are verified manually by the owner in the **Cash App payment review** panel in the web app, which lists pending ride payments and wallet top-ups and calls `GET /api/admin/direct-payments` and `POST /api/admin/direct-payments/:id/verify`. Set public vars `CASH_APP_CASHTAG` and/or `CASH_APP_PAYMENT_LINK` before enabling Cash App. Cash App refunds are manual.
+- Cash ride completion writes a negative commission entry to `driver_ledger`; drivers see the balance through `GET /api/driver/ledger`. Review collection of driver-owed balances separately.
 
 ## 9. Alerts, logs, and budgets
 

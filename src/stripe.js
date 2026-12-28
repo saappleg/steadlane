@@ -49,7 +49,7 @@ function optionalTaxSettings(env) {
 
 async function stripeRequest(env, path, { method = "GET", body, idempotencyKey } = {}) {
   const secretKey = requireStripeSecret(env);
-  const allowedLivePath = /^\/v1\/(payment_intents(?:\/pi_[A-Za-z0-9]+(?:\/(capture|cancel))?)?|refunds)$/.test(path) ||
+  const allowedLivePath = /^\/v1\/(payment_intents(?:\/pi_[A-Za-z0-9]+(?:\/(capture|cancel))?)?|refunds|customers(?:\/cus_[A-Za-z0-9]+)?|setup_intents(?:\/seti_[A-Za-z0-9]+)?|payment_methods\/pm_[A-Za-z0-9]+(?:\/attach)?)$/.test(path) ||
     /^\/v1\/payment_intents\/pi_[A-Za-z0-9]+\?expand\[\]=latest_charge\.balance_transaction$/.test(path);
   if (liveRides(env) && !allowedLivePath) {
     throw new Error("Only ride payments are enabled for solo service.");
@@ -710,6 +710,191 @@ export async function refundCancelledRide(env, { bookingId, paymentIntentId, ref
       refund.amount !== refundCents || refund.currency !== "usd" ||
       !["pending", "succeeded"].includes(refund.status)) throw new Error("Unconfirmed ride refund.");
   return refund.id;
+}
+
+/** Create a Stripe customer that owns saved backup cards for one rider. */
+export async function createStripeCustomer(env, { userId, email = null }) {
+  if (!uuid(userId)) throw new Error("Customer details are invalid.");
+  const body = new URLSearchParams({
+    "metadata[steadlane_user_id]": userId,
+    description: "Steadlane rider backup payment profile",
+  });
+  const safeEmail = typeof email === "string" ? email.trim() : "";
+  if (safeEmail && safeEmail.length <= 254 && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(safeEmail)) {
+    body.set("email", safeEmail);
+  }
+  const customer = await stripeRequest(env, "/v1/customers", {
+    method: "POST",
+    body,
+    idempotencyKey: `steadlane-customer-${userId}`,
+  });
+  if (
+    !isPlainObject(customer) || typeof customer.id !== "string" || !/^cus_[A-Za-z0-9]+$/.test(customer.id) ||
+    customer.livemode !== liveRides(env) || customer.metadata?.steadlane_user_id !== userId
+  ) throw new Error("Stripe returned an invalid customer.");
+  return { customerId: customer.id };
+}
+
+/** Create an off-session SetupIntent that saves one verified backup card. */
+export async function createStripeBackupSetupIntent(env, { customerId, userId }) {
+  if (typeof customerId !== "string" || !/^cus_[A-Za-z0-9]+$/.test(customerId) || !uuid(userId)) {
+    throw new Error("Backup card setup details are invalid.");
+  }
+  const body = new URLSearchParams({
+    customer: customerId,
+    usage: "off_session",
+    "payment_method_types[0]": "card",
+    "metadata[steadlane_user_id]": userId,
+    "metadata[steadlane_purpose]": "cash_backup",
+  });
+  const setupIntent = await stripeRequest(env, "/v1/setup_intents", {
+    method: "POST",
+    body,
+    idempotencyKey: `steadlane-setup-intent-${userId}-${Date.now()}`,
+  });
+  if (
+    !isPlainObject(setupIntent) || typeof setupIntent.id !== "string" || !/^seti_[A-Za-z0-9]+$/.test(setupIntent.id) ||
+    setupIntent.livemode !== liveRides(env) || setupIntent.customer !== customerId ||
+    typeof setupIntent.client_secret !== "string" || !setupIntent.client_secret.startsWith(`${setupIntent.id}_secret_`) ||
+    !["requires_payment_method", "requires_confirmation", "requires_action"].includes(setupIntent.status)
+  ) throw new Error("Stripe returned an invalid backup card setup.");
+  return {
+    setupIntentId: setupIntent.id,
+    clientSecret: setupIntent.client_secret,
+    status: setupIntent.status,
+    customerId,
+  };
+}
+
+/** Read a SetupIntent to verify that the saved card setup succeeded. */
+export async function retrieveStripeSetupIntent(env, setupIntentId) {
+  if (typeof setupIntentId !== "string" || !/^seti_[A-Za-z0-9]+$/.test(setupIntentId)) {
+    throw new Error("Backup card setup ID is invalid.");
+  }
+  const setupIntent = await stripeRequest(env, `/v1/setup_intents/${encodeURIComponent(setupIntentId)}`);
+  if (
+    !isPlainObject(setupIntent) || setupIntent.id !== setupIntentId || setupIntent.livemode !== liveRides(env) ||
+    !["requires_payment_method", "requires_confirmation", "requires_action", "processing", "canceled", "succeeded"].includes(setupIntent.status) ||
+    !(setupIntent.customer === null || setupIntent.customer === undefined || (typeof setupIntent.customer === "string" && /^cus_[A-Za-z0-9]+$/.test(setupIntent.customer))) ||
+    !(setupIntent.payment_method === null || setupIntent.payment_method === undefined || (typeof setupIntent.payment_method === "string" && /^pm_[A-Za-z0-9]+$/.test(setupIntent.payment_method)))
+  ) throw new Error("Stripe returned an invalid backup card setup status.");
+  return {
+    setupIntentId: setupIntent.id,
+    customerId: setupIntent.customer || null,
+    paymentMethodId: setupIntent.payment_method || null,
+    status: setupIntent.status,
+  };
+}
+
+/** Read card display details for a verified Stripe PaymentMethod. */
+export async function retrieveStripePaymentMethod(env, paymentMethodId) {
+  if (typeof paymentMethodId !== "string" || !/^pm_[A-Za-z0-9]+$/.test(paymentMethodId)) {
+    throw new Error("Payment method ID is invalid.");
+  }
+  const method = await stripeRequest(env, `/v1/payment_methods/${encodeURIComponent(paymentMethodId)}`);
+  if (!isPlainObject(method) || method.id !== paymentMethodId || method.livemode !== liveRides(env) || method.type !== "card" || !isPlainObject(method.card)) {
+    throw new Error("Stripe returned an invalid card payment method.");
+  }
+  const card = method.card;
+  const brand = typeof card.brand === "string" ? card.brand.toLowerCase() : "";
+  const funding = ["credit", "debit", "prepaid", "unknown"].includes(card.funding) ? card.funding : "unknown";
+  if (!/^[a-z0-9_]{2,32}$/.test(brand) || typeof card.last4 !== "string" || !/^[0-9]{4}$/.test(card.last4) ||
+    !Number.isInteger(card.exp_month) || card.exp_month < 1 || card.exp_month > 12 ||
+    !Number.isInteger(card.exp_year) || card.exp_year < 2024 || card.exp_year > 2100) {
+    throw new Error("Stripe returned invalid card details.");
+  }
+  return {
+    paymentMethodId,
+    brand,
+    last4: card.last4,
+    expMonth: card.exp_month,
+    expYear: card.exp_year,
+    funding,
+  };
+}
+
+/** Create an automatically captured PaymentIntent for a wallet top-up. */
+export async function createStripeWalletTopupIntent(env, { topupId, userId, amountCents }) {
+  if (!uuid(topupId) || !uuid(userId) || ![2500, 5000, 10000].includes(amountCents)) {
+    throw new Error("Wallet top-up details are invalid.");
+  }
+  const body = new URLSearchParams({
+    amount: String(amountCents),
+    currency: "usd",
+    "automatic_payment_methods[enabled]": "true",
+    "automatic_payment_methods[allow_redirects]": "never",
+    capture_method: "automatic",
+    description: "Steadlane Wallet top-up",
+    "metadata[steadlane_wallet_topup_id]": topupId,
+    "metadata[steadlane_user_id]": userId,
+  });
+  const paymentIntent = validatePaymentIntent(await stripeRequest(env, "/v1/payment_intents", {
+    method: "POST",
+    body,
+    idempotencyKey: `steadlane-wallet-topup-${topupId}`,
+  }), { amountCents, live: liveRides(env), captureMethod: "automatic" });
+  if (paymentIntent.metadata?.steadlane_wallet_topup_id !== topupId) {
+    throw new Error("Stripe returned an unexpected wallet top-up.");
+  }
+  return {
+    paymentIntentId: paymentIntent.id,
+    clientSecret: paymentIntent.client_secret,
+    amountCents,
+    currency: "usd",
+  };
+}
+
+/** Read and validate a wallet top-up PaymentIntent after the browser confirms it. */
+export async function retrieveStripeWalletTopupIntent(env, paymentIntentId, amountCents) {
+  if (typeof paymentIntentId !== "string" || !/^pi_[A-Za-z0-9]+$/.test(paymentIntentId) ||
+    ![2500, 5000, 10000].includes(amountCents)) {
+    throw new Error("Wallet top-up intent details are invalid.");
+  }
+  const intent = await stripeRequest(env, `/v1/payment_intents/${encodeURIComponent(paymentIntentId)}`);
+  if (!isPlainObject(intent) || intent.id !== paymentIntentId || intent.livemode !== liveRides(env) ||
+    intent.currency !== "usd" || intent.capture_method !== "automatic" || intent.amount !== amountCents) {
+    throw new Error("Stripe returned an unexpected wallet top-up.");
+  }
+  return {
+    paymentIntentId,
+    status: typeof intent.status === "string" ? intent.status : "unknown",
+    amountReceived: Number.isSafeInteger(intent.amount_received) ? intent.amount_received : 0,
+  };
+}
+
+/** Charge a saved backup card off-session for a late cash cancellation fee. */
+export async function chargeStripeBackupPaymentMethod(env, { chargeId, customerId, paymentMethodId, amountCents, bookingId }) {
+  if (!uuid(chargeId) || !uuid(bookingId) ||
+    typeof customerId !== "string" || !/^cus_[A-Za-z0-9]+$/.test(customerId) ||
+    typeof paymentMethodId !== "string" || !/^pm_[A-Za-z0-9]+$/.test(paymentMethodId) ||
+    !Number.isSafeInteger(amountCents) || amountCents < 1 || amountCents > 250_000) {
+    throw new Error("Backup card charge details are invalid.");
+  }
+  const body = new URLSearchParams({
+    amount: String(amountCents),
+    currency: "usd",
+    customer: customerId,
+    payment_method: paymentMethodId,
+    off_session: "true",
+    confirm: "true",
+    capture_method: "automatic",
+    "payment_method_types[0]": "card",
+    description: "Steadlane late cancellation fee",
+    "metadata[steadlane_cancellation_charge_id]": chargeId,
+    "metadata[steadlane_booking_id]": bookingId,
+  });
+  const paymentIntent = await stripeRequest(env, "/v1/payment_intents", {
+    method: "POST",
+    body,
+    idempotencyKey: `steadlane-cancel-charge-${chargeId}-${amountCents}`,
+  });
+  if (
+    !isPlainObject(paymentIntent) || typeof paymentIntent.id !== "string" || !/^pi_[A-Za-z0-9]+$/.test(paymentIntent.id) ||
+    paymentIntent.livemode !== liveRides(env) || paymentIntent.currency !== "usd" ||
+    paymentIntent.amount !== amountCents || paymentIntent.capture_method !== "automatic" ||
+    !["succeeded", "processing"].includes(paymentIntent.status)
+  ) throw new Error("Stripe did not confirm the backup card charge.");
+  return { paymentIntentId: paymentIntent.id, status: paymentIntent.status };
 }
 
 // One automatic-capture intent for the separate, rider-confirmed completion balance.
