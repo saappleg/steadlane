@@ -72,6 +72,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.window.DialogWindowProvider
 import io.github.jan.supabase.auth.auth
 import io.github.jan.supabase.auth.status.SessionStatus
@@ -509,6 +510,7 @@ private fun SignedInShell(
     BoxWithConstraints {
         val wide = maxWidth >= 700.dp
         val compactHeader = maxWidth < 520.dp
+        val driverMode = mode == PortalMode.DRIVER
         Scaffold(
             modifier = Modifier.fillMaxSize(),
             contentWindowInsets = WindowInsets.safeDrawing,
@@ -525,12 +527,14 @@ private fun SignedInShell(
                         )
                     },
                     title = {
-                        if (compactHeader) {
+                        if (driverMode) {
+                            BrandLockup(markSize = 30.dp)
+                        } else if (compactHeader) {
                             BrandLockup(markSize = 32.dp)
                         } else Column {
                             BrandLockup(markSize = 32.dp)
                             Text(
-                                if (mode == PortalMode.DRIVER) tr("Driver portal", "Portal de conductor") else tr("Customer portal", "Portal de pasajero"),
+                                tr("Customer portal", "Portal de pasajero"),
                                 style = MaterialTheme.typography.labelMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -541,8 +545,40 @@ private fun SignedInShell(
                     ),
                     actions = {
                         if (isDriverAccount) {
-                            if (compactHeader) {
-                                androidx.compose.foundation.layout.Box {
+                            if (driverMode) {
+                                Box {
+                                    TextButton(
+                                        onClick = { modeMenuExpanded = true },
+                                        modifier = Modifier.height(48.dp),
+                                    ) {
+                                        Text(
+                                            "$accountName  ▾",
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.widthIn(max = 150.dp),
+                                        )
+                                    }
+                                    DropdownMenu(
+                                        expanded = modeMenuExpanded,
+                                        onDismissRequest = { modeMenuExpanded = false },
+                                    ) {
+                                        listOf(PortalMode.CUSTOMER, PortalMode.DRIVER).forEach { option ->
+                                            DropdownMenuItem(
+                                                text = { Text(option.label) },
+                                                onClick = {
+                                                    if (mode != option) {
+                                                        selectedModeName = option.name
+                                                        openBookingId = null
+                                                        showDriverSettings = false
+                                                    }
+                                                    modeMenuExpanded = false
+                                                },
+                                            )
+                                        }
+                                    }
+                                }
+                            } else if (compactHeader) {
+                                Box {
                                     TextButton(
                                         onClick = { modeMenuExpanded = true },
                                         modifier = Modifier.height(48.dp),
@@ -588,7 +624,7 @@ private fun SignedInShell(
                                 }
                             }
                         }
-                        if (!compactHeader) {
+                        if (!compactHeader && !driverMode) {
                             Text(
                                 accountName,
                                 modifier = Modifier.padding(horizontal = 8.dp),
@@ -600,7 +636,7 @@ private fun SignedInShell(
                 )
             },
             bottomBar = {
-                if (!wide && openBookingId == null) {
+                if ((!wide || driverMode) && openBookingId == null) {
                     NavigationBar(
                         modifier = Modifier.drawWithContent {
                             drawContent()
@@ -640,7 +676,7 @@ private fun SignedInShell(
                     .fillMaxSize()
                     .padding(innerPadding),
             ) {
-                if (wide && openBookingId == null) {
+                if (wide && !driverMode && openBookingId == null) {
                     NavigationRail(
                         modifier = Modifier.drawWithContent {
                             drawContent()

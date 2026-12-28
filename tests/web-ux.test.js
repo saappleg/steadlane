@@ -19,7 +19,7 @@ test("every precached shell script has one matching version in the service worke
   const expected = {
     "auth.js": "32",
     "booking-api.js": "28",
-    "map.js": "34",
+    "map.js": "35",
     "travel-time.js": "32",
     "pricing.js": "33",
   };
@@ -29,12 +29,12 @@ test("every precached shell script has one matching version in the service worke
   for (const file of ["auth.js", "travel-time.js"]) {
     assert.ok(app.includes(`from "./${file}?v=32"`), `app.js imports versioned ${file}`);
   }
-  assert.ok(app.includes('from "./map.js?v=34"'), "app.js imports versioned map.js");
+  assert.ok(app.includes('from "./map.js?v=35"'), "app.js imports versioned map.js");
   assert.ok(app.includes('from "./booking-api.js?v=28"'));
   assert.ok(app.includes('from "./i18n.js"'));
-  assert.ok(sw.includes('const CACHE_NAME = "steadlane-shell-v43";'));
-  assert.ok(sw.includes('"/src/app.js?v=42"'));
-  assert.ok(sw.includes('"/src/styles.css?v=29"'));
+  assert.ok(sw.includes('const CACHE_NAME = "steadlane-shell-v44";'));
+  assert.ok(sw.includes('"/src/app.js?v=43"'));
+  assert.ok(sw.includes('"/src/styles.css?v=30"'));
 });
 
 test("quote and panel navigation expose visible targets and one live error region", async () => {
@@ -355,6 +355,30 @@ test("quick messages are preset-only, versioned, and wired for passenger and dri
   assert.match(api, /async getQuickMessages\(\{ bookingId \}\)/);
   assert.match(api, /async sendQuickMessage\(\{ bookingId, templateKey, clientMessageId \}\)/);
   assert.match(api, /if \(Object\.keys\(entry\)\.some\(\(key\) => !\["id", "templateKey", "senderRole", "createdAt"\]\.includes\(key\)\)\) return null;/);
+});
+
+test("driver mode uses a map-first app shell with bottom tabs and real map states", async () => {
+  const [html, app, css, map] = await Promise.all([
+    source("index.html"), source("src/app.js"), source("src/styles.css"), source("src/map.js"),
+  ]);
+  assert.match(html, /<section id="driver-view" class="app-view driver-app" data-view="driver" data-driver-tab="home"/);
+  for (const name of ["home", "earnings", "schedule", "settings"]) {
+    assert.match(html, new RegExp(`id="driver-tab-${name}"[^>]*role="tab"[^>]*aria-controls="driver-panel-${name}"`), `driver tab ${name} controls its panel`);
+    assert.match(html, new RegExp(`id="driver-panel-${name}"[^>]*role="tabpanel"[^>]*aria-labelledby="driver-tab-${name}"[^>]*data-driver-panel="${name}"`), `driver panel ${name} is labelled by its tab`);
+  }
+  for (const id of ["driver-home-map", "driver-home-map-idle", "driver-home-map-fallback"]) {
+    assert.match(html, new RegExp(`id="${id}"`), `driver Home has ${id}`);
+  }
+  assert.match(app, /const DRIVER_TAB_IDS = Object\.freeze\(\["home", "earnings", "schedule", "settings"\]\);/);
+  assert.match(app, /const DRIVER_IDLE_MAP_VIEW = Object\.freeze\(\{ latitude: 39\.1031, longitude: -84\.5120, zoom: 11 \}\);/);
+  assert.match(app, /function setDriverTab\(name, \{ focus = false \} = \{\}\)/);
+  assert.match(app, /driverHomeMapController = createRouteMap\(container, \{\s*controls: true,\s*fullscreen: true,\s*fill: true,/);
+  assert.match(app, /const nextSrc = "\/api\/map\/static\?" \+ new URLSearchParams\(\{/);
+  assert.match(map, /const fillContainer = settings\.fill === true;/);
+  assert.match(css, /\.app-shell\[data-portal-mode="driver"\] #nav-driver,[\s\S]*?\.app-shell\[data-portal-mode="driver"\] > \.site-footer \{\s*display: none !important;\s*\}/);
+  assert.match(css, /\.driver-app__sheet \{[^}]*border-radius: 22px 22px 0 0;[^}]*background: var\(--surface\);/s);
+  assert.match(css, /\.driver-tabbar \{/);
+  assert.match(css, /\.driver-tab\[aria-selected="true"\] \{/);
 });
 
 test("driver mode can enable new-ride browser alerts without switching to Customer mode", async () => {
