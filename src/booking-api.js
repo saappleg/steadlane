@@ -845,6 +845,135 @@ function normalizePaymentIntent(payload, { tip = false, live = false } = {}) {
   };
 }
 
+function normalizeWallet(payload) {
+  const wallet = payload?.wallet;
+  if (!wallet || typeof wallet !== "object" || Array.isArray(wallet) ||
+    !Number.isSafeInteger(wallet.balanceCents) || wallet.balanceCents < 0 ||
+    !Number.isSafeInteger(wallet.heldCents) || wallet.heldCents < 0 ||
+    !Number.isSafeInteger(wallet.availableCents) || wallet.availableCents < 0 ||
+    wallet.availableCents !== wallet.balanceCents - wallet.heldCents || wallet.currency !== "USD" ||
+    !Array.isArray(payload.transactions) || payload.transactions.length > 50 ||
+    !Array.isArray(payload.topups) || payload.topups.length > 20) return null;
+  const transactions = payload.transactions.map((entry) => {
+    if (!entry || typeof entry !== "object" || Array.isArray(entry) || !isUuid(entry.id) ||
+      ![ "topup", "ride_charge", "cancellation_fee", "refund", "adjustment" ].includes(entry.kind) ||
+      !Number.isSafeInteger(entry.amountCents) || entry.amountCents === 0 ||
+      !Number.isSafeInteger(entry.balanceAfterCents) || entry.balanceAfterCents < 0) return null;
+    return { id: entry.id, kind: entry.kind, amountCents: entry.amountCents, balanceAfterCents: entry.balanceAfterCents,
+      bookingId: isUuid(entry.bookingId) ? entry.bookingId : null,
+      note: typeof entry.note === "string" ? entry.note.slice(0, 200) : null,
+      createdAt: typeof entry.createdAt === "string" ? entry.createdAt : null };
+  });
+  const topups = payload.topups.map((entry) => {
+    if (!entry || typeof entry !== "object" || Array.isArray(entry) || !isUuid(entry.id) ||
+      ![2500, 5000, 10000].includes(entry.amountCents) ||
+      ![ "stripe", "paypal", "venmo", "cash_app" ].includes(entry.provider) ||
+      ![ "pending", "pending_verification", "paid", "failed", "cancelled" ].includes(entry.status) ||
+      typeof entry.receiptCode !== "string" || !/^SLW-[A-Z0-9]{10}$/.test(entry.receiptCode)) return null;
+    return { id: entry.id, amountCents: entry.amountCents, provider: entry.provider, status: entry.status,
+      receiptCode: entry.receiptCode, createdAt: typeof entry.createdAt === "string" ? entry.createdAt : null };
+  });
+  if (transactions.some((entry) => !entry) || topups.some((entry) => !entry)) return null;
+  return {
+    wallet: { balanceCents: wallet.balanceCents, heldCents: wallet.heldCents, availableCents: wallet.availableCents, currency: "USD" },
+    transactions, topups,
+  };
+}
+
+function normalizeTopup(topup) {
+  if (!topup || typeof topup !== "object" || Array.isArray(topup) || !isUuid(topup.topupId) ||
+    ![2500, 5000, 10000].includes(topup.amountCents) ||
+    ![ "stripe", "paypal", "venmo", "cash_app" ].includes(topup.provider) ||
+    ![ "pending", "pending_verification", "paid", "failed", "cancelled" ].includes(topup.status) ||
+    typeof topup.receiptCode !== "string" || !/^SLW-[A-Z0-9]{10}$/.test(topup.receiptCode)) return null;
+  const safeUrl = (value) => typeof value === "string" && /^https:\/\/[^\s]{6,480}$/.test(value) ? value : undefined;
+  const result = { topupId: topup.topupId, amountCents: topup.amountCents, provider: topup.provider,
+    status: topup.status, receiptCode: topup.receiptCode };
+  if (safeUrl(topup.approvalUrl)) result.approvalUrl = topup.approvalUrl;
+  if (safeUrl(topup.paymentLink)) result.paymentLink = topup.paymentLink;
+  if (typeof topup.cashtag === "string" && /^\$[A-Za-z][A-Za-z0-9_-]{1,20}$/.test(topup.cashtag)) result.cashtag = topup.cashtag;
+  if (typeof topup.reference === "string" && /^[A-Za-z0-9._-]{4,80}$/.test(topup.reference)) result.reference = topup.reference;
+  return result;
+}
+
+function normalizeBackupMethod(method) {
+  if (!method || typeof method !== "object" || Array.isArray(method) || !isUuid(method.id) ||
+    method.provider !== "stripe" || typeof method.brand !== "string" || !/^[a-z0-9_]{2,32}$/.test(method.brand) ||
+    typeof method.last4 !== "string" || !/^[0-9]{4}$/.test(method.last4) ||
+    !Number.isInteger(method.expMonth) || method.expMonth < 1 || method.expMonth > 12 ||
+    !Number.isInteger(method.expYear) || method.expYear < 2024 || method.expYear > 2100 ||
+    ![ "credit", "debit", "prepaid", "unknown" ].includes(method.funding) || typeof method.isDefault !== "boolean") return null;
+  return { id: method.id, provider: "stripe", brand: method.brand, last4: method.last4,
+    expMonth: method.expMonth, expYear: method.expYear, funding: method.funding, isDefault: method.isDefault };
+}
+
+function normalizeDirectPayment(payment) {
+  if (!payment || typeof payment !== "object" || Array.isArray(payment) || !isUuid(payment.paymentId) ||
+    ![ "paypal", "venmo", "cash_app" ].includes(payment.provider) ||
+    ![ "pending", "pending_verification", "authorized", "captured", "voided", "failed" ].includes(payment.status) ||
+    !Number.isSafeInteger(payment.amountCents) || payment.amountCents < 1 || payment.amountCents > 500_000 ||
+    typeof payment.receiptCode !== "string" || !/^SL-[A-Z0-9]{10}$/.test(payment.receiptCode)) return null;
+  const safeUrl = (value) => typeof value === "string" && /^https:\/\/[^\s]{6,480}$/.test(value) ? value : undefined;
+  const result = { paymentId: payment.paymentId, provider: payment.provider, status: payment.status,
+    amountCents: payment.amountCents, receiptCode: payment.receiptCode };
+  for (const key of ["approvalUrl", "paymentLink"]) {
+    if (safeUrl(payment[key])) result[key] = payment[key];
+  }
+  if (typeof payment.providerReference === "string" && /^[A-Za-z0-9._-]{4,160}$/.test(payment.providerReference)) result.providerReference = payment.providerReference;
+  if (typeof payment.providerOrderId === "string" && /^[A-Za-z0-9_-]{4,80}$/.test(payment.providerOrderId)) result.providerOrderId = payment.providerOrderId;
+  if (typeof payment.cashtag === "string" && /^\$[A-Za-z][A-Za-z0-9_-]{1,20}$/.test(payment.cashtag)) result.cashtag = payment.cashtag;
+  return result;
+}
+
+function normalizeAdminDirectPayment(row) {
+  if (!row || typeof row !== "object" || Array.isArray(row) ||
+    !["ride", "wallet_topup"].includes(row.kind) || !isUuid(row.id) || !isUuid(row.userId) ||
+    !Number.isSafeInteger(row.amountCents) || row.amountCents < 1 || row.amountCents > 500_000 ||
+    typeof row.reference !== "string" || !/^[A-Za-z0-9._-]{4,80}$/.test(row.reference) ||
+    typeof row.receiptCode !== "string" ||
+    !(row.kind === "ride" ? /^SL-[A-Z0-9]{10}$/ : /^SLW-[A-Z0-9]{10}$/).test(row.receiptCode) ||
+    typeof row.createdAt !== "string" || !Number.isFinite(Date.parse(row.createdAt))) return null;
+  if (row.kind === "ride") {
+    if (!isUuid(row.bookingId) || row.topupId !== null) return null;
+  } else if (row.bookingId !== null || !isUuid(row.topupId)) {
+    return null;
+  }
+  return {
+    kind: row.kind, id: row.id, userId: row.userId, amountCents: row.amountCents,
+    reference: row.reference, receiptCode: row.receiptCode,
+    bookingId: row.bookingId, topupId: row.topupId, createdAt: row.createdAt,
+  };
+}
+
+function normalizeAdminDirectPayments(payload) {
+  const list = payload?.verifications;
+  if (!Array.isArray(list) || list.length > 100) return null;
+  const rows = list.map(normalizeAdminDirectPayment);
+  return rows.some((row) => !row) ? null : rows;
+}
+
+function normalizeAdminDirectVerification(payload) {
+  const raw = payload?.verification;
+  if (!raw || typeof raw !== "object" || Array.isArray(raw) || raw.resolved !== true ||
+    !["ride", "wallet_topup"].includes(raw.kind) || !isUuid(raw.id) || !isUuid(raw.userId) ||
+    typeof raw.approved !== "boolean" ||
+    !Number.isSafeInteger(raw.amountCents) || raw.amountCents < 1 || raw.amountCents > 500_000 ||
+    typeof raw.receiptCode !== "string" ||
+    !(raw.kind === "ride" ? /^SL-[A-Z0-9]{10}$/ : /^SLW-[A-Z0-9]{10}$/).test(raw.receiptCode)) return null;
+  const result = {
+    resolved: true, kind: raw.kind, id: raw.id, approved: raw.approved,
+    userId: raw.userId, amountCents: raw.amountCents, receiptCode: raw.receiptCode,
+  };
+  if (raw.kind === "ride") {
+    if (!isUuid(raw.bookingId)) return null;
+    result.bookingId = raw.bookingId;
+  } else if (raw.balanceCents !== undefined && raw.balanceCents !== null) {
+    if (!Number.isSafeInteger(raw.balanceCents) || raw.balanceCents < 0) return null;
+    result.balanceCents = raw.balanceCents;
+  }
+  return result;
+}
+
 function normalizeDriverRoute(payload) {
   const route = payload?.route;
   const geometry = route?.geometry;
@@ -1135,8 +1264,8 @@ export function createBookingApi(authClient, { weeklyBookingsEnabled = false, li
     },
 
     async createBooking({ quoteId, idempotencyKey, paymentMethod, requestedDriverId = null }) {
-      if (paymentMethod !== "card") {
-        throw new TypeError(t("Ride requests require in-app card checkout.", "Las solicitudes de viaje requieren pago con tarjeta dentro de la app."));
+      if (![ "card", "cash", "wallet", "paypal", "venmo", "cash_app" ].includes(paymentMethod)) {
+        throw new TypeError(t("Choose an available payment method.", "Elige un método de pago disponible."));
       }
       if (requestedDriverId !== null && !isUuid(requestedDriverId)) {
         throw new TypeError(t("Choose a valid preferred driver.", "Elige un conductor preferido válido."));
@@ -1763,6 +1892,25 @@ export function createBookingApi(authClient, { weeklyBookingsEnabled = false, li
       return { result: payload.result };
     },
 
+    async getAdminDirectPayments() {
+      const payload = await request("/api/admin/direct-payments");
+      const verifications = normalizeAdminDirectPayments(payload);
+      if (!verifications) throw new Error(t("The Cash App payment list returned invalid data.", "La lista de pagos de Cash App devolvió datos no válidos."));
+      return { verifications };
+    },
+
+    async verifyAdminDirectPayment({ id, kind, approve }) {
+      if (!isUuid(id) || !["ride", "wallet_topup"].includes(kind) || typeof approve !== "boolean") {
+        throw new TypeError(t("Choose a valid Cash App payment decision.", "Elige una decisión válida para el pago de Cash App."));
+      }
+      const payload = await request(`/api/admin/direct-payments/${encodeURIComponent(id)}/verify`, {
+        method: "POST", body: { kind, approve },
+      });
+      const verification = normalizeAdminDirectVerification(payload);
+      if (!verification) throw new Error(t("The Cash App payment review was not confirmed.", "No se confirmó la revisión del pago de Cash App."));
+      return { verification };
+    },
+
     async listSupportTickets({ bookingId } = {}) {
       const path = bookingId
         ? `/api/bookings/${encodeURIComponent(bookingId)}/support`
@@ -1801,6 +1949,141 @@ export function createBookingApi(authClient, { weeklyBookingsEnabled = false, li
         body: { availability },
       });
       return normalizeAvailability(payload?.availability);
+    },
+
+    async getWallet() {
+      const payload = await request("/api/wallet");
+      const wallet = normalizeWallet(payload);
+      if (!wallet) throw new Error(t("The Steadlane Wallet returned an invalid response.", "La Cartera Steadlane devolvió una respuesta no válida."));
+      return wallet;
+    },
+
+    async createWalletTopup({ amountCents, provider }) {
+      if (![2500, 5000, 10000].includes(amountCents)) throw new TypeError(t("Choose a $25, $50, or $100 top-up.", "Elige una recarga de $25, $50 o $100."));
+      if (![ "stripe", "paypal", "venmo", "cash_app" ].includes(provider)) throw new TypeError(t("Choose a top-up payment method.", "Elige un método de pago para la recarga."));
+      const payload = await request("/api/wallet/topups", { method: "POST", body: { amountCents, provider } });
+      const topup = normalizeTopup(payload?.topup);
+      if (!topup || topup.provider !== provider || topup.amountCents !== amountCents) {
+        throw new Error(t("The wallet top-up service returned an invalid response.", "El servicio de recarga devolvió una respuesta no válida."));
+      }
+      let payment = null;
+      if (payload?.payment !== undefined) {
+        payment = normalizePaymentIntent(payload, { live });
+        if (!payment) throw new Error(t("The wallet top-up payment returned an invalid response.", "El pago de recarga devolvió una respuesta no válida."));
+      }
+      return { topup, payment };
+    },
+
+    async confirmWalletTopup({ topupId }) {
+      if (!isUuid(topupId)) throw new TypeError(t("The wallet top-up ID is invalid.", "El ID de recarga no es válido."));
+      const payload = await request(`/api/wallet/topups/${encodeURIComponent(topupId)}/confirm`, { method: "POST", body: {} });
+      const topup = normalizeTopup(payload?.topup);
+      if (!topup || topup.topupId !== topupId || topup.status !== "paid") {
+        throw new Error(t("The wallet top-up confirmation returned an invalid response.", "La confirmación de recarga devolvió una respuesta no válida."));
+      }
+      return { topup, duplicate: payload.duplicate === true };
+    },
+
+    async submitWalletTopupReference({ topupId, reference }) {
+      if (!isUuid(topupId)) throw new TypeError(t("The wallet top-up ID is invalid.", "El ID de recarga no es válido."));
+      if (typeof reference !== "string" || !/^[A-Za-z0-9._-]{4,80}$/.test(reference.trim())) {
+        throw new TypeError(t("Enter the payment reference from your Cash App receipt.", "Ingresa la referencia de pago de tu recibo de Cash App."));
+      }
+      const payload = await request(`/api/wallet/topups/${encodeURIComponent(topupId)}/reference`, {
+        method: "POST", body: { reference: reference.trim() },
+      });
+      const topup = normalizeTopup(payload?.topup);
+      if (!topup || topup.topupId !== topupId || topup.status !== "pending_verification") {
+        throw new Error(t("The Cash App reference returned an invalid response.", "La referencia de Cash App devolvió una respuesta no válida."));
+      }
+      return { topup };
+    },
+
+    async listPaymentMethods() {
+      const payload = await request("/api/payment-methods");
+      const methods = Array.isArray(payload?.methods) && payload.methods.length <= 20
+        ? payload.methods.map(normalizeBackupMethod) : null;
+      if (!methods || methods.some((method) => !method)) {
+        throw new Error(t("The backup card service returned an invalid response.", "El servicio de tarjetas de respaldo devolvió una respuesta no válida."));
+      }
+      return { methods };
+    },
+
+    async createPaymentMethodSetupIntent() {
+      const payload = await request("/api/payment-methods/setup-intent", { method: "POST", body: {} });
+      const setup = payload?.setup;
+      if (!setup || typeof setup !== "object" || Array.isArray(setup) ||
+        typeof setup.setupIntentId !== "string" || !/^seti_[A-Za-z0-9]+$/.test(setup.setupIntentId) ||
+        typeof setup.clientSecret !== "string" || !setup.clientSecret.startsWith(`${setup.setupIntentId}_secret_`) ||
+        typeof setup.publishableKey !== "string" || !/^pk_(test|live)_[A-Za-z0-9_]{20,}$/.test(setup.publishableKey) ||
+        !setup.publishableKey.startsWith(live ? "pk_live_" : "pk_test_") || typeof setup.testMode !== "boolean") {
+        throw new Error(t("The backup card setup returned an invalid response.", "La configuración de tarjeta de respaldo devolvió una respuesta no válida."));
+      }
+      return { setup: { setupIntentId: setup.setupIntentId, clientSecret: setup.clientSecret,
+        publishableKey: setup.publishableKey, testMode: setup.testMode } };
+    },
+
+    async savePaymentMethod({ setupIntentId }) {
+      if (typeof setupIntentId !== "string" || !/^seti_[A-Za-z0-9]+$/.test(setupIntentId)) {
+        throw new TypeError(t("The backup card setup ID is invalid.", "El ID de configuración de tarjeta no es válido."));
+      }
+      const payload = await request("/api/payment-methods", { method: "POST", body: { setupIntentId } });
+      const method = normalizeBackupMethod(payload?.method);
+      if (!method) throw new Error(t("The saved backup card returned an invalid response.", "La tarjeta de respaldo devolvió una respuesta no válida."));
+      return { method };
+    },
+
+    async removePaymentMethod({ methodId }) {
+      if (!isUuid(methodId)) throw new TypeError(t("The backup card ID is invalid.", "El ID de la tarjeta de respaldo no es válido."));
+      const payload = await request(`/api/payment-methods/${encodeURIComponent(methodId)}`, { method: "DELETE" });
+      if (payload?.removed !== true) throw new Error(t("The backup card could not be removed.", "No se pudo quitar la tarjeta de respaldo."));
+      return { removed: true };
+    },
+
+    async startDirectPayment({ bookingId, provider }) {
+      if (!isUuid(bookingId) || ![ "paypal", "venmo", "cash_app" ].includes(provider)) {
+        throw new TypeError(t("Choose a valid ride and direct payment method.", "Elige un viaje y método de pago directo válidos."));
+      }
+      const payload = await request(`/api/bookings/${encodeURIComponent(bookingId)}/direct-payment`, {
+        method: "POST", body: { provider },
+      });
+      const payment = normalizeDirectPayment(payload?.payment);
+      if (!payment || payment.provider !== provider) throw new Error(t("The direct payment service returned an invalid response.", "El servicio de pago directo devolvió una respuesta no válida."));
+      return { payment };
+    },
+
+    async getDirectPayment({ bookingId }) {
+      if (!isUuid(bookingId)) throw new TypeError(t("The ride request ID is invalid.", "El ID de la solicitud de viaje no es válido."));
+      const payload = await request(`/api/bookings/${encodeURIComponent(bookingId)}/direct-payment`);
+      if (payload?.payment === null) return { payment: null };
+      const payment = normalizeDirectPayment(payload?.payment);
+      if (!payment) throw new Error(t("The direct payment service returned an invalid response.", "El servicio de pago directo devolvió una respuesta no válida."));
+      return { payment };
+    },
+
+    async confirmDirectPayment({ bookingId, reference = null }) {
+      if (!isUuid(bookingId)) throw new TypeError(t("The ride request ID is invalid.", "El ID de la solicitud de viaje no es válido."));
+      const body = {};
+      if (reference !== null) {
+        if (typeof reference !== "string" || !/^[A-Za-z0-9._-]{4,80}$/.test(reference.trim())) {
+          throw new TypeError(t("Enter the payment reference from your Cash App receipt.", "Ingresa la referencia de pago de tu recibo de Cash App."));
+        }
+        body.reference = reference.trim();
+      }
+      const payload = await request(`/api/bookings/${encodeURIComponent(bookingId)}/direct-payment/confirm`, { method: "POST", body });
+      const payment = normalizeDirectPayment(payload?.payment);
+      if (!payment) throw new Error(t("The direct payment confirmation returned an invalid response.", "La confirmación de pago directo devolvió una respuesta no válida."));
+      return { payment, bookingId: payload?.bookingId ?? bookingId };
+    },
+
+    async getDriverLedger() {
+      const payload = await request("/api/driver/ledger");
+      const ledger = payload?.ledger;
+      if (!ledger || typeof ledger !== "object" || !Number.isSafeInteger(ledger.balanceOwedCents) ||
+        ledger.balanceOwedCents < 0 || !Array.isArray(ledger.entries) || ledger.entries.length > 100) {
+        throw new Error(t("The driver ledger returned an invalid response.", "El libro del conductor devolvió una respuesta no válida."));
+      }
+      return { ledger: { balanceOwedCents: ledger.balanceOwedCents, entries: ledger.entries } };
     },
 
     async createRecurringBooking({ quoteId, idempotencyKey, weekdays, startDate, endDate, pickupTime, paymentMethod, requestedDriverId = null }) {

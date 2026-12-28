@@ -11,6 +11,13 @@ import {
   createStripeRidePaymentIntent,
   createStripeTipPaymentIntent,
   createStripeTipTransfer,
+  createStripeCustomer,
+  createStripeBackupSetupIntent,
+  createStripeWalletTopupIntent,
+  chargeStripeBackupPaymentMethod,
+  retrieveStripeSetupIntent,
+  retrieveStripePaymentMethod,
+  retrieveStripeWalletTopupIntent,
   expireStripeCheckoutSession,
   retrieveStripePaymentIntent,
   retrieveStripePaymentIntentFee,
@@ -20,6 +27,19 @@ import {
   retrieveStripeCheckoutSession,
   verifyStripeWebhook, liveRides, validStripeKey,
 } from "./stripe.js";
+import {
+  paypalConfigured,
+  venmoConfigured,
+  cashAppConfigured,
+  cashAppDetails,
+  createPayPalOrder,
+  getPayPalOrder,
+  authorizePayPalOrder,
+  capturePayPalOrder,
+  capturePayPalAuthorization,
+  voidPayPalAuthorization,
+  verifyPayPalWebhook,
+} from "./payments.js";
 import { sendWebPushMessage, webPushConfigured } from "./web-push.js";
 import { fcmConfigured, sendFcmMessage } from "./fcm.js";
 
@@ -54,7 +74,8 @@ const SITEMAP_CONTENT = [
   "",
 ].join("\n");
 const WEEKLY_SCHEDULE_TIME_ZONE = "America/New_York";
-const PAYMENT_METHODS = new Set(["card"]);
+const PAYMENT_METHODS = new Set(["card", "cash", "wallet", "paypal", "venmo", "cash_app"]);
+const WALLET_TOPUP_AMOUNTS = new Set([2500, 5000, 10000]);
 const SUPPORT_ALERT_FROM = "Steadlane Support <no-reply@steadlane.now>";
 const SUPPORT_ALERT_RECIPIENT_PATTERN = /^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]{1,64}@[A-Za-z0-9](?:[A-Za-z0-9.-]{0,188}[A-Za-z0-9])?\.[A-Za-z]{2,63}$/;
 const RECEIPT_FROM_PATTERN = /^(?:[^<>\r\n]{1,80}\s*<[^<>\s@]+@[^<>\s@]+\.[A-Za-z]{2,63}>|[^<>\s@]+@[^<>\s@]+\.[A-Za-z]{2,63})$/;
@@ -379,6 +400,59 @@ function stripePaymentsAreEnabled(env) {
 
 function weeklyRequestsEnabled(env) {
   return !liveRides(env) && bookingRequestsEnabled(env) && env.WEEKLY_BOOKINGS_ENABLED === "true";
+}
+
+function walletIsEnabled(env) {
+  return env.WALLET_ENABLED === "true" && stripePaymentsAreEnabled(env);
+}
+
+function cashRidesAreEnabled(env) {
+  return env.CASH_RIDES_ENABLED === "true" && stripePaymentsAreEnabled(env);
+}
+
+function directPaymentsAreEnabled(env) {
+  return env.DIRECT_PAYMENTS_ENABLED === "true";
+}
+
+function directProviderIsEnabled(env, provider) {
+  if (!directPaymentsAreEnabled(env)) return false;
+  if (provider === "paypal") return paypalConfigured(env);
+  if (provider === "venmo") return venmoConfigured(env);
+  if (provider === "cash_app") return cashAppConfigured(env);
+  return false;
+}
+
+function paymentMethodIsEnabled(env, method) {
+  if (method === "card" || method === "stripe") return stripePaymentsAreEnabled(env);
+  if (method === "cash") return cashRidesAreEnabled(env);
+  if (method === "wallet") return walletIsEnabled(env);
+  if (["paypal", "venmo", "cash_app"].includes(method)) return directProviderIsEnabled(env, method);
+  return false;
+}
+
+function requirePaymentMethodEnabled(env, method) {
+  if (!paymentMethodIsValid(method)) {
+    fail(400, "invalid_payment_method", "Choose an available payment method.");
+  }
+  if (!paymentMethodIsEnabled(env, method)) {
+    if (method === "card") fail(400, "card_payment_only", "Ride requests require in-app card checkout.");
+    fail(503, "payment_method_not_enabled", "This payment method is not available yet.");
+  }
+}
+
+function cashCommissionRateBps(env) {
+  const raw = env.CASH_COMMISSION_RATE_BPS;
+  if (raw === undefined || raw === null || raw === "") return null;
+  if (!["string", "number"].includes(typeof raw)) {
+    fail(503, "invalid_cash_commission", "The cash commission setting is invalid.");
+  }
+  const text = String(raw);
+  if (!/^\d{1,4}$/.test(text)) fail(503, "invalid_cash_commission", "The cash commission setting is invalid.");
+  const value = Number(text);
+  if (!Number.isSafeInteger(value) || value > 5000) {
+    fail(503, "invalid_cash_commission", "The cash commission setting is invalid.");
+  }
+  return value;
 }
 
 function rideMessagesEnabled(env) {
@@ -748,6 +822,14 @@ async function readUpstreamJson(response, serviceName) {
       if (message.includes("requested driver is not listed")) fail(409, "driver_not_listed", "That driver is not currently listed for ride requests.");
       if (message.includes("drivers cannot request themselves")) fail(400, "self_driver_request", "Choose another driver for this ride.");
       if (message.includes("payment method already selected")) fail(409, "payment_method_locked", "This ride already has a payment method. Cancel the pending request to choose another.");
+      if (message.includes("wallet balance is too low")) fail(409, "wallet_balance_low", "Your Steadlane Wallet balance is too low. Add funds and try again.");
+      if (message.includes("verified backup payment method is required")) fail(409, "backup_payment_method_required", "Add a verified backup card before requesting a cash ride.");
+      if (message.includes("payment is not ready for driver acceptance")) fail(409, "payment_not_ready", "The ride payment is not ready for driver acceptance yet.");
+      if (message.includes("payment method does not match") || message.includes("payment is already complete") || message.includes("not ready for direct payment")) fail(409, "direct_payment_conflict", "This ride payment changed. Refresh the ride and try again.");
+      if (message.includes("cash app payment not found") || message.includes("cash app payment reference") || message.includes("cash app reference")) fail(409, "cash_app_reference_invalid", "Submit a valid Cash App payment reference for the pending ride payment.");
+      if (message.includes("stripe customer already exists")) fail(409, "stripe_customer_conflict", "Your saved card profile is already set up. Refresh and try again.");
+      if (message.includes("choose a supported payment method")) fail(400, "invalid_payment_method", "Choose an available payment method.");
+      if (message.includes("cash commission rate")) fail(503, "invalid_cash_commission", "The cash commission setting is invalid.");
       if (message.includes("weekly rides require")) fail(400, "arrival_payment_required", "Weekly rides need a payment method collected on arrival.");
       if (message.includes("fresh card authorization")) fail(409, "card_authorization_required", "A current card hold is required before a driver can accept this ride.");
       if (message.includes("arrival payment method is required")) fail(409, "arrival_payment_required", "Choose a payment method collected on arrival before this ride can be accepted.");
@@ -813,6 +895,28 @@ async function supabaseRequest(env, path, { method = "GET", accessToken, secretK
     "/rest/v1/rpc/append_support_assistant_reply",
     "/rest/v1/rpc/claim_support_alert",
     "/rest/v1/rpc/record_support_alert_attempt",
+    "/rest/v1/rpc/record_wallet_topup_provider",
+    "/rest/v1/rpc/complete_wallet_topup",
+    "/rest/v1/rpc/fail_wallet_topup",
+    "/rest/v1/rpc/get_wallet_topup_context",
+    "/rest/v1/rpc/record_rider_stripe_customer",
+    "/rest/v1/rpc/save_rider_payment_method",
+    "/rest/v1/rpc/get_rider_payment_method_context",
+    "/rest/v1/rpc/record_direct_payment_order",
+    "/rest/v1/rpc/confirm_direct_payment",
+    "/rest/v1/rpc/get_direct_payment_context",
+    "/rest/v1/rpc/get_direct_payment_context_by_order",
+    "/rest/v1/rpc/record_direct_payment_event",
+    "/rest/v1/rpc/list_pending_direct_verifications",
+    "/rest/v1/rpc/resolve_cash_app_verification",
+    "/rest/v1/rpc/release_cancelled_booking_funds",
+    "/rest/v1/rpc/claim_cancellation_charges",
+    "/rest/v1/rpc/complete_cancellation_charge",
+    "/rest/v1/rpc/fail_cancellation_charge",
+    "/rest/v1/rpc/claim_direct_settlements",
+    "/rest/v1/rpc/complete_direct_settlement",
+    "/rest/v1/rpc/fail_direct_settlement",
+    "/rest/v1/rpc/set_cash_commission_rate",
   ]);
   const allowedSecretOperation =
     (path === "/rest/v1/ride_quotes" && method === "POST") ||
@@ -3786,10 +3890,8 @@ async function createBooking(request, env, user) {
   ) {
     fail(400, "invalid_booking", "Check the ride request details and try again.");
   }
-  if (body.paymentMethod !== "card" || !paymentMethodIsValid(body.paymentMethod)) {
-    fail(400, "card_payment_only", "Ride requests require in-app card checkout.");
-  }
-  requireStripeKey(env);
+  requirePaymentMethodEnabled(env, body.paymentMethod);
+  if (body.paymentMethod === "card") requireStripeKey(env);
   const result = await supabaseRequest(env, "/rest/v1/rpc/create_booking_with_dispatch", {
     method: "POST",
     accessToken: user.token,
@@ -3805,9 +3907,9 @@ async function createBooking(request, env, user) {
   }
   if (result.booking.status === "cancelled" && result.booking.payment_method === "card") {
     await processPendingCardReleases(env, [result.booking.id]);
-  } else if (result.booking.status === "pending" && result.booking.payment_method !== "card") {
-    // Card rides become visible to the driver only after Stripe confirms the hold.
-    // The Stripe webhook sends the ride_requested push at that point.
+  } else if (result.booking.status === "pending" && ["cash", "wallet"].includes(result.booking.payment_method)) {
+    // Card and direct-account rides become ready for drivers only after payment is authorized.
+    // Cash rides need a verified backup card (checked in the database) and wallet funds are held now.
     await sendBookingPush(env, result.booking.id, "ride_requested", {
       fareCents: result.booking.fare_total_cents,
       bookingFeeCents: result.booking.fare_booking_fee_cents,
@@ -3893,7 +3995,8 @@ async function respondToBooking(request, env, user) {
     bookingResult = { ...result, payment_status: capture.paymentStatus };
   }
   if (body.decision === "decline" && result.status === "cancelled") {
-    await processPendingCardReleases(env, [result.id]);
+    if (result.payment_method === "card") await processPendingCardReleases(env, [result.id]);
+    else await releaseNonCardPayment(env, result.id, result.payment_method);
   }
   if (body.decision === "accept") {
     await sendBookingPush(env, result.id, "accepted");
@@ -3930,7 +4033,14 @@ async function cancelBooking(request, env, user, bookingId) {
       body: { p_booking_id: bookingId, p_expected_status: body.expectedStatus, p_fee_cents: body.feeCents },
     });
     if (booking?.id !== bookingId || booking.status !== "cancelled") fail(502, "booking_invalid_response", "Refresh your rides to verify the cancellation.");
-    try { await drainRideRefunds(env); } catch { /* The durable refund queue retries on schedule. */ }
+    if (booking.payment_method === "card") {
+      try { await drainRideRefunds(env); } catch { /* The durable refund queue retries on schedule. */ }
+    } else if (booking.payment_method === "cash" || ["paypal", "venmo"].includes(booking.payment_method)) {
+      if (booking.payment_method !== "cash" || booking.cancellationChargeQueued === true) {
+        try { await drainCancellationCharges(env); } catch { /* The durable charge queue retries on schedule. */ }
+      }
+      try { await drainDirectSettlements(env); } catch { /* The durable settlement queue retries on schedule. */ }
+    }
     await sendBookingPush(env, bookingId, "cancelled", { byDriver: false });
     return { booking };
   }
@@ -3941,6 +4051,7 @@ async function cancelBooking(request, env, user, bookingId) {
   });
   if (!isPlainObject(result) || !validUuid(result.id)) fail(502, "booking_invalid_response", "The booking service returned an invalid response.");
   if (result.payment_method === "card") await releaseCancelledBookingPayment(env, bookingId);
+  else await releaseNonCardPayment(env, bookingId, result.payment_method);
   const [booking] = await attachContacts(env, user, [result]);
   return { booking };
 }
@@ -3974,6 +4085,17 @@ async function updateBookingLifecycle(request, env, user, bookingId) {
   ) {
     fail(400, "invalid_lifecycle_status", "Choose the next valid ride status.");
   }
+  if (body.status === "completed") {
+    const rateBps = cashCommissionRateBps(env);
+    if (rateBps !== null) {
+      const saved = await supabaseRequest(env, "/rest/v1/rpc/set_cash_commission_rate", {
+        method: "POST", secretKey: requireSupabaseSecretKey(env), body: { p_bps: rateBps },
+      });
+      if (!isPlainObject(saved) || saved.recorded !== true) {
+        fail(502, "cash_commission_unavailable", "The cash commission rate could not be saved.");
+      }
+    }
+  }
   const result = await supabaseRequest(env, "/rest/v1/rpc/update_booking_lifecycle", {
     method: "POST",
     accessToken: user.token,
@@ -3981,6 +4103,9 @@ async function updateBookingLifecycle(request, env, user, bookingId) {
   });
   if (!isPlainObject(result) || result.id !== bookingId || !BOOKING_STATUSES.has(result.status)) {
     fail(502, "booking_invalid_response", "The lifecycle service returned an invalid ride status.");
+  }
+  if (body.status === "completed" && ["paypal", "venmo"].includes(result.payment_method)) {
+    try { await drainDirectSettlements(env); } catch { /* The durable capture queue retries on schedule. */ }
   }
   await sendBookingPush(env, bookingId, result.status);
   return { booking: result };
@@ -4831,6 +4956,673 @@ async function releaseCancelledBookingPayment(env, bookingId) {
   await processPendingCardReleases(env, [bookingId]);
 }
 
+function logProviderFailure(label, cause) {
+  const detail = typeof cause?.stripeDetail === "string" ? cause.stripeDetail
+    : typeof cause?.paypalDetail === "string" ? cause.paypalDetail : "";
+  console.error(label, String(cause?.message || cause).replace(/\s+/g, " ").slice(0, 160), detail.slice(0, 200));
+}
+
+function failProvider(label, cause, code, message) {
+  if (cause instanceof HttpError) throw cause;
+  logProviderFailure(label, cause);
+  fail(502, code, message);
+}
+
+function paymentFailureReason(error) {
+  const detail = [error?.stripeDetail, error?.paypalDetail, error?.message]
+    .filter((value) => typeof value === "string").join(" ").toLowerCase();
+  if (detail.includes("insufficient_funds") || detail.includes("insufficient funds")) return "insufficient_funds";
+  if (detail.includes("expired_card")) return "expired_card";
+  if (detail.includes("authentication_required")) return "authentication_required";
+  if (detail.includes("card_declined") || detail.includes("do_not_honor") || detail.includes("generic_decline")) return "card_declined";
+  if (detail.includes("processing_error")) return "processing_error";
+  if (detail.includes("could not be reached")) return "provider_unreachable";
+  if (detail.includes("paypal") || detail.includes("stripe")) return "provider_declined";
+  return "provider_error";
+}
+
+function backupMethodSafe(value) {
+  if (
+    !isPlainObject(value) || !validUuid(value.id) || value.provider !== "stripe" ||
+    typeof value.brand !== "string" || !/^[a-z0-9_]{2,32}$/.test(value.brand) ||
+    typeof value.last4 !== "string" || !/^[0-9]{4}$/.test(value.last4) ||
+    !Number.isInteger(value.expMonth) || value.expMonth < 1 || value.expMonth > 12 ||
+    !Number.isInteger(value.expYear) || value.expYear < 2024 || value.expYear > 2100 ||
+    !["credit", "debit", "prepaid", "unknown"].includes(value.funding) ||
+    typeof value.isDefault !== "boolean"
+  ) fail(502, "payment_method_invalid_response", "The saved backup card details are invalid.");
+  return {
+    id: value.id, provider: "stripe", brand: value.brand, last4: value.last4,
+    expMonth: value.expMonth, expYear: value.expYear, funding: value.funding,
+    isDefault: value.isDefault,
+    verifiedAt: typeof value.verifiedAt === "string" && Number.isFinite(Date.parse(value.verifiedAt)) ? value.verifiedAt : null,
+  };
+}
+
+async function getStoredStripeCustomer(env, user) {
+  const result = await supabaseRequest(env, "/rest/v1/rpc/get_rider_stripe_customer", {
+    method: "POST", accessToken: user.token, body: {},
+  });
+  if (!isPlainObject(result) || !(result.customerId === null ||
+    (typeof result.customerId === "string" && /^cus_[A-Za-z0-9]+$/.test(result.customerId)))) {
+    fail(502, "payment_method_invalid_response", "The saved backup card profile could not be loaded.");
+  }
+  return result.customerId;
+}
+
+async function ensureRiderStripeCustomer(env, user) {
+  requireStripeKey(env);
+  const existing = await getStoredStripeCustomer(env, user);
+  if (existing) return existing;
+  let created;
+  try {
+    created = await createStripeCustomer(env, { userId: user.id, email: user.email });
+  } catch (cause) {
+    failProvider("create_stripe_customer_failed", cause, "stripe_unavailable", "The backup card profile could not be created. Try again shortly.");
+  }
+  try {
+    const recorded = await supabaseRequest(env, "/rest/v1/rpc/record_rider_stripe_customer", {
+      method: "POST", secretKey: requireSupabaseSecretKey(env),
+      body: { p_user_id: user.id, p_customer_id: created.customerId },
+    });
+    if (!isPlainObject(recorded) || recorded.recorded !== true) throw new Error("Stripe customer was not recorded.");
+  } catch (cause) {
+    if (cause instanceof HttpError) {
+      const again = await getStoredStripeCustomer(env, user).catch(() => null);
+      if (again) return again;
+      throw cause;
+    }
+    failProvider("record_stripe_customer_failed", cause, "payment_storage_unavailable", "The backup card profile could not be saved. Try again shortly.");
+  }
+  return created.customerId;
+}
+
+async function createBackupSetupIntent(env, user) {
+  const customerId = await ensureRiderStripeCustomer(env, user);
+  let setup;
+  try {
+    setup = await createStripeBackupSetupIntent(env, { customerId, userId: user.id });
+  } catch (cause) {
+    failProvider("create_backup_setup_failed", cause, "stripe_unavailable", "The backup card setup could not start. Try again shortly.");
+  }
+  return { setup: {
+    setupIntentId: setup.setupIntentId, clientSecret: setup.clientSecret,
+    publishableKey: env.STRIPE_PUBLISHABLE_KEY.trim(), testMode: !liveRides(env),
+  } };
+}
+
+async function saveBackupPaymentMethod(request, env, user) {
+  const body = await readJson(request);
+  if (Object.keys(body).some((key) => key !== "setupIntentId") ||
+    typeof body.setupIntentId !== "string" || !/^seti_[A-Za-z0-9]+$/.test(body.setupIntentId)) {
+    fail(400, "invalid_setup_intent", "Check the backup card setup and try again.");
+  }
+  const customerId = await getStoredStripeCustomer(env, user);
+  if (!customerId) fail(409, "backup_customer_missing", "Start the backup card setup again.");
+  let setup;
+  try {
+    setup = await retrieveStripeSetupIntent(env, body.setupIntentId);
+  } catch (cause) {
+    failProvider("retrieve_backup_setup_failed", cause, "stripe_unavailable", "The backup card setup could not be verified.");
+  }
+  if (setup.customerId !== customerId) fail(409, "backup_setup_mismatch", "This backup card setup does not match your account.");
+  if (setup.status !== "succeeded" || !setup.paymentMethodId) {
+    fail(409, "backup_setup_incomplete", "Finish adding the backup card before saving it.");
+  }
+  let card;
+  try {
+    card = await retrieveStripePaymentMethod(env, setup.paymentMethodId);
+  } catch (cause) {
+    failProvider("retrieve_backup_card_failed", cause, "stripe_unavailable", "The backup card details could not be verified.");
+  }
+  const saved = await supabaseRequest(env, "/rest/v1/rpc/save_rider_payment_method", {
+    method: "POST", secretKey: requireSupabaseSecretKey(env),
+    body: {
+      p_user_id: user.id, p_customer_id: customerId, p_payment_method_id: card.paymentMethodId,
+      p_brand: card.brand, p_last4: card.last4, p_exp_month: card.expMonth,
+      p_exp_year: card.expYear, p_funding: card.funding, p_make_default: true,
+    },
+  });
+  return { method: backupMethodSafe(saved) };
+}
+
+async function listBackupPaymentMethods(env, user) {
+  const result = await supabaseRequest(env, "/rest/v1/rpc/list_rider_payment_methods", {
+    method: "POST", accessToken: user.token, body: {},
+  });
+  if (!Array.isArray(result) || result.length > 20) {
+    fail(502, "payment_method_invalid_response", "The saved backup cards could not be loaded.");
+  }
+  return result.map(backupMethodSafe);
+}
+
+async function removeBackupPaymentMethod(env, user, methodId) {
+  if (!validUuid(methodId)) fail(400, "invalid_payment_method_id", "The backup card ID is invalid.");
+  const removed = await supabaseRequest(env, "/rest/v1/rpc/remove_rider_payment_method", {
+    method: "POST", accessToken: user.token, body: { p_method_id: methodId },
+  });
+  if (!isPlainObject(removed) || removed.removed !== true) {
+    fail(502, "payment_method_invalid_response", "The backup card could not be removed.");
+  }
+  return { removed: true, id: methodId };
+}
+
+function walletPayload(raw) {
+  if (
+    !isPlainObject(raw) || !isPlainObject(raw.wallet) ||
+    !Number.isSafeInteger(raw.wallet.balanceCents) || raw.wallet.balanceCents < 0 ||
+    !Number.isSafeInteger(raw.wallet.heldCents) || raw.wallet.heldCents < 0 ||
+    !Number.isSafeInteger(raw.wallet.availableCents) || raw.wallet.availableCents < 0 ||
+    raw.wallet.availableCents !== raw.wallet.balanceCents - raw.wallet.heldCents ||
+    raw.wallet.currency !== "USD" || !Array.isArray(raw.transactions) || raw.transactions.length > 50 ||
+    !Array.isArray(raw.topups) || raw.topups.length > 20
+  ) fail(502, "wallet_invalid_response", "The Steadlane Wallet details could not be loaded.");
+  return {
+    wallet: {
+      balanceCents: raw.wallet.balanceCents, heldCents: raw.wallet.heldCents,
+      availableCents: raw.wallet.availableCents, currency: "USD",
+    },
+    transactions: raw.transactions,
+    topups: raw.topups,
+  };
+}
+
+async function getWallet(env, user) {
+  if (!walletIsEnabled(env)) fail(503, "wallet_not_enabled", "Steadlane Wallet is not available yet.");
+  const raw = await supabaseRequest(env, "/rest/v1/rpc/get_my_wallet", {
+    method: "POST", accessToken: user.token, body: {},
+  });
+  return walletPayload(raw);
+}
+
+async function failWalletTopupQuietly(env, topupId, provider) {
+  try {
+    await supabaseRequest(env, "/rest/v1/rpc/fail_wallet_topup", {
+      method: "POST", secretKey: requireSupabaseSecretKey(env),
+      body: { p_topup_id: topupId, p_provider: provider },
+    });
+  } catch { /* The top-up stays pending until the provider expires it. */ }
+}
+
+async function createWalletTopup(request, env, user) {
+  if (!walletIsEnabled(env)) fail(503, "wallet_not_enabled", "Steadlane Wallet is not available yet.");
+  const body = await readJson(request);
+  if (
+    Object.keys(body).some((key) => !["amountCents", "provider"].includes(key)) ||
+    !WALLET_TOPUP_AMOUNTS.has(body.amountCents) ||
+    !["stripe", "paypal", "venmo", "cash_app"].includes(body.provider)
+  ) fail(400, "invalid_wallet_topup", "Choose a $25, $50, or $100 top-up and a payment method.");
+  const { amountCents, provider } = body;
+  if (!paymentMethodIsEnabled(env, provider)) {
+    fail(503, "payment_method_not_enabled", "This top-up method is not available yet.");
+  }
+  const prepared = await supabaseRequest(env, "/rest/v1/rpc/prepare_wallet_topup", {
+    method: "POST", accessToken: user.token,
+    body: { p_amount_cents: amountCents, p_provider: provider },
+  });
+  if (!isPlainObject(prepared) || !validUuid(prepared.topupId) || prepared.amountCents !== amountCents ||
+    prepared.provider !== provider || prepared.status !== "pending" || typeof prepared.receiptCode !== "string") {
+    fail(502, "wallet_invalid_response", "The wallet top-up could not be prepared.");
+  }
+  const topup = {
+    topupId: prepared.topupId, amountCents, provider, currency: "USD", status: "pending",
+    receiptCode: prepared.receiptCode,
+  };
+  if (provider === "stripe") {
+    let payment;
+    try {
+      payment = await createStripeWalletTopupIntent(env, { topupId: topup.topupId, userId: user.id, amountCents });
+    } catch (cause) {
+      await failWalletTopupQuietly(env, topup.topupId, provider);
+      failProvider("create_wallet_topup_intent_failed", cause, "stripe_unavailable", "The card top-up could not be prepared. Try again shortly.");
+    }
+    let recorded;
+    try {
+      recorded = await supabaseRequest(env, "/rest/v1/rpc/record_wallet_topup_provider", {
+        method: "POST", secretKey: requireSupabaseSecretKey(env),
+        body: { p_topup_id: topup.topupId, p_provider: "stripe", p_provider_order_id: payment.paymentIntentId, p_payment_link: null },
+      });
+    } catch (cause) { failProvider("record_wallet_topup_failed", cause, "payment_storage_unavailable", "The wallet top-up could not be saved. Try again shortly."); }
+    if (!isPlainObject(recorded) || recorded.recorded !== true) fail(502, "wallet_invalid_response", "The wallet top-up could not be saved.");
+    return { topup, payment: {
+      paymentIntentId: payment.paymentIntentId, clientSecret: payment.clientSecret,
+      publishableKey: env.STRIPE_PUBLISHABLE_KEY.trim(), amountCents: payment.amountCents,
+      currency: "usd", testMode: !liveRides(env),
+    } };
+  }
+  const appOrigin = new URL(request.url).origin;
+  if (provider === "cash_app") {
+    const details = cashAppDetails(env);
+    if (!details) fail(503, "payment_method_not_enabled", "Cash App is not available yet.");
+    const paymentLink = details.paymentLink || `https://cash.app/${details.cashtag}`;
+    const recorded = await supabaseRequest(env, "/rest/v1/rpc/record_wallet_topup_provider", {
+      method: "POST", secretKey: requireSupabaseSecretKey(env),
+      body: { p_topup_id: topup.topupId, p_provider: "cash_app", p_provider_order_id: null, p_payment_link: paymentLink },
+    });
+    if (!isPlainObject(recorded) || recorded.recorded !== true) fail(502, "wallet_invalid_response", "The wallet top-up could not be saved.");
+    return { topup: { ...topup, paymentLink, cashtag: details.cashtag } };
+  }
+  let order;
+  try {
+    order = await createPayPalOrder(env, {
+      provider, purpose: "wallet_topup", referenceId: topup.topupId, amountCents,
+      returnUrl: `${appOrigin}/?wallet=return&topup=${encodeURIComponent(topup.topupId)}`,
+      cancelUrl: `${appOrigin}/?wallet=cancel&topup=${encodeURIComponent(topup.topupId)}`,
+      description: "Steadlane Wallet top-up",
+    });
+  } catch (cause) {
+    await failWalletTopupQuietly(env, topup.topupId, provider);
+    failProvider("create_wallet_topup_order_failed", cause, "paypal_unavailable", "PayPal or Venmo could not start this top-up. Try again shortly.");
+  }
+  const recorded = await supabaseRequest(env, "/rest/v1/rpc/record_wallet_topup_provider", {
+    method: "POST", secretKey: requireSupabaseSecretKey(env),
+    body: { p_topup_id: topup.topupId, p_provider: provider, p_provider_order_id: order.orderId, p_payment_link: order.approvalUrl },
+  });
+  if (!isPlainObject(recorded) || recorded.recorded !== true) fail(502, "wallet_invalid_response", "The wallet top-up could not be saved.");
+  return { topup: { ...topup, approvalUrl: order.approvalUrl, providerOrderId: order.orderId } };
+}
+
+function paymentNotApprovedError(message) {
+  const error = new Error(message);
+  error.paymentPending = true;
+  return error;
+}
+
+async function finalizePayPalTopupOrder(env, orderId) {
+  const order = await getPayPalOrder(env, orderId);
+  if (order.status === "COMPLETED" && order.captureId) return { captureId: order.captureId };
+  if (order.status === "APPROVED") {
+    const captured = await capturePayPalOrder(env, orderId);
+    return { captureId: captured.captureId };
+  }
+  throw paymentNotApprovedError("PayPal payment is not approved yet.");
+}
+
+async function confirmWalletTopup(request, env, user, topupId) {
+  if (!walletIsEnabled(env)) fail(503, "wallet_not_enabled", "Steadlane Wallet is not available yet.");
+  if (!validUuid(topupId)) fail(400, "invalid_topup_id", "The wallet top-up ID is invalid.");
+  const body = await readJson(request);
+  if (Object.keys(body).length !== 0) fail(400, "invalid_wallet_topup_request", "Confirm the saved wallet top-up without extra details.");
+  const context = await supabaseRequest(env, "/rest/v1/rpc/get_wallet_topup_context", {
+    method: "POST", secretKey: requireSupabaseSecretKey(env), body: { p_topup_id: topupId },
+  });
+  if (!isPlainObject(context) || typeof context.found !== "boolean") {
+    fail(502, "wallet_invalid_response", "The wallet top-up status could not be loaded.");
+  }
+  if (!context.found || context.userId !== user.id) fail(404, "wallet_topup_not_found", "That wallet top-up could not be found.");
+  if (!["stripe", "paypal", "venmo"].includes(context.provider) || ![2500, 5000, 10000].includes(context.amountCents)) {
+    fail(400, "invalid_topup_provider", "This wallet top-up cannot be confirmed here.");
+  }
+  const topup = { topupId, provider: context.provider, amountCents: context.amountCents, receiptCode: context.receiptCode };
+  if (context.status === "paid") return { topup: { ...topup, status: "paid" }, duplicate: true };
+  if (context.status !== "pending" || typeof context.providerOrderId !== "string") {
+    fail(409, "wallet_topup_not_payable", "This wallet top-up is no longer waiting for payment.");
+  }
+  if (!paymentMethodIsEnabled(env, context.provider)) fail(503, "payment_method_not_enabled", "This top-up method is not available yet.");
+  if (context.provider === "stripe") {
+    if (!/^pi_[A-Za-z0-9]+$/.test(context.providerOrderId)) {
+      fail(409, "wallet_topup_not_payable", "This wallet top-up is no longer waiting for payment.");
+    }
+    let intent;
+    try {
+      intent = await retrieveStripeWalletTopupIntent(env, context.providerOrderId, context.amountCents);
+    } catch (cause) {
+      failProvider("confirm_wallet_topup_failed", cause, "stripe_unavailable", "Stripe could not confirm this top-up. Try again shortly.");
+    }
+    if (intent.status !== "succeeded" || intent.amountReceived !== context.amountCents) {
+      fail(409, "payment_not_approved", "The card top-up is not complete yet. Finish the card payment and try again.");
+    }
+    const completedCard = await supabaseRequest(env, "/rest/v1/rpc/complete_wallet_topup", {
+      method: "POST", secretKey: requireSupabaseSecretKey(env),
+      body: { p_topup_id: topupId, p_provider: "stripe", p_provider_reference: intent.paymentIntentId, p_amount_cents: context.amountCents },
+    });
+    if (!isPlainObject(completedCard) || completedCard.recorded !== true) {
+      fail(502, "wallet_invalid_response", "The wallet top-up receipt could not be saved.");
+    }
+    return {
+      topup: { ...topup, status: "paid" }, balanceCents: completedCard.balanceCents,
+      availableCents: completedCard.availableCents, duplicate: completedCard.duplicate === true,
+    };
+  }
+  let capture;
+  try {
+    capture = await finalizePayPalTopupOrder(env, context.providerOrderId);
+  } catch (cause) {
+    if (cause?.paymentPending) fail(409, "payment_not_approved", "Approve the payment in PayPal or Venmo first, then confirm it here.");
+    failProvider("confirm_wallet_topup_failed", cause, "paypal_unavailable", "PayPal or Venmo could not confirm this top-up. Try again shortly.");
+  }
+  const completed = await supabaseRequest(env, "/rest/v1/rpc/complete_wallet_topup", {
+    method: "POST", secretKey: requireSupabaseSecretKey(env),
+    body: { p_topup_id: topupId, p_provider: context.provider, p_provider_reference: capture.captureId, p_amount_cents: context.amountCents },
+  });
+  if (!isPlainObject(completed) || completed.recorded !== true) {
+    fail(502, "wallet_invalid_response", "The wallet top-up receipt could not be saved.");
+  }
+  return {
+    topup: { ...topup, status: "paid" }, balanceCents: completed.balanceCents,
+    availableCents: completed.availableCents, duplicate: completed.duplicate === true,
+  };
+}
+
+async function submitWalletTopupReference(request, env, user, topupId) {
+  if (!walletIsEnabled(env)) fail(503, "wallet_not_enabled", "Steadlane Wallet is not available yet.");
+  if (!validUuid(topupId)) fail(400, "invalid_topup_id", "The wallet top-up ID is invalid.");
+  const body = await readJson(request);
+  const reference = typeof body.reference === "string" ? body.reference.trim() : "";
+  if (Object.keys(body).some((key) => key !== "reference") || !/^[A-Za-z0-9._-]{4,80}$/.test(reference)) {
+    fail(400, "invalid_cash_app_reference", "Enter the payment reference from your Cash App receipt.");
+  }
+  const result = await supabaseRequest(env, "/rest/v1/rpc/submit_wallet_topup_reference", {
+    method: "POST", accessToken: user.token, body: { p_topup_id: topupId, p_reference: reference },
+  });
+  if (!isPlainObject(result) || result.topupId !== topupId || result.status !== "pending_verification") {
+    fail(502, "wallet_invalid_response", "The Cash App reference could not be saved.");
+  }
+  return { topup: {
+    topupId, provider: "cash_app", status: "pending_verification", amountCents: result.amountCents,
+    reference, receiptCode: result.receiptCode,
+  } };
+}
+
+function directPaymentSummary(found, raw) {
+  if (!found) return { payment: null };
+  if (
+    !isPlainObject(raw) || !validUuid(raw.paymentId) ||
+    !["paypal", "venmo", "cash_app"].includes(raw.provider) ||
+    !["pending", "pending_verification", "authorized", "captured", "voided", "failed"].includes(raw.status) ||
+    !Number.isSafeInteger(raw.amountCents) || raw.amountCents < 1 ||
+    typeof raw.receiptCode !== "string" || !/^SL-[A-Z0-9]{10}$/.test(raw.receiptCode)
+  ) fail(502, "direct_payment_invalid_response", "The direct payment details could not be loaded.");
+  return { payment: {
+    paymentId: raw.paymentId, provider: raw.provider, status: raw.status,
+    amountCents: raw.amountCents, receiptCode: raw.receiptCode,
+    providerReference: typeof raw.providerReference === "string" ? raw.providerReference : null,
+    paymentLink: typeof raw.paymentLink === "string" && raw.paymentLink.startsWith("https://") ? raw.paymentLink : null,
+  } };
+}
+
+async function getBookingDirectPayment(env, user, bookingId) {
+  if (!validUuid(bookingId)) fail(400, "invalid_booking_id", "The ride request ID is invalid.");
+  const raw = await supabaseRequest(env, "/rest/v1/rpc/get_direct_payment_for_booking", {
+    method: "POST", accessToken: user.token, body: { p_booking_id: bookingId },
+  });
+  if (!isPlainObject(raw) || typeof raw.found !== "boolean") {
+    fail(502, "direct_payment_invalid_response", "The direct payment status could not be loaded.");
+  }
+  return directPaymentSummary(raw.found, raw);
+}
+
+async function startDirectPayment(request, env, user, bookingId) {
+  if (!directPaymentsAreEnabled(env)) fail(503, "direct_payments_not_enabled", "Direct account payments are not available yet.");
+  if (!validUuid(bookingId)) fail(400, "invalid_booking_id", "The ride request ID is invalid.");
+  const body = await readJson(request);
+  const provider = body.provider;
+  if (Object.keys(body).some((key) => key !== "provider") || !["paypal", "venmo", "cash_app"].includes(provider)) {
+    fail(400, "invalid_direct_payment", "Choose PayPal, Venmo, or Cash App for this ride.");
+  }
+  if (!directProviderIsEnabled(env, provider)) fail(503, "payment_method_not_enabled", "This payment method is not available yet.");
+  const raw = await supabaseRequest(env, "/rest/v1/rpc/prepare_direct_payment", {
+    method: "POST", accessToken: user.token, body: { p_booking_id: bookingId, p_provider: provider },
+  });
+  const base = directPaymentSummary(true, raw).payment;
+  if (["authorized", "captured", "pending_verification"].includes(base.status)) return { payment: base };
+  if (base.status !== "pending") fail(409, "direct_payment_conflict", "Start a new ride request to try this payment method again.");
+  if (provider === "cash_app") {
+    const details = cashAppDetails(env);
+    if (!details) fail(503, "payment_method_not_enabled", "Cash App is not available yet.");
+    return { payment: {
+      ...base, paymentLink: base.paymentLink || details.paymentLink || `https://cash.app/${details.cashtag}`,
+      cashtag: details.cashtag,
+    } };
+  }
+  let orderId = typeof raw.providerOrderId === "string" && /^[A-Za-z0-9_-]{4,80}$/.test(raw.providerOrderId) ? raw.providerOrderId : null;
+  let approvalUrl = base.paymentLink;
+  if (!orderId || !approvalUrl) {
+    const appOrigin = new URL(request.url).origin;
+    let order;
+    try {
+      order = await createPayPalOrder(env, {
+        provider, purpose: "ride", referenceId: base.paymentId, amountCents: base.amountCents,
+        returnUrl: `${appOrigin}/?ride=${encodeURIComponent(bookingId)}&direct=return`,
+        cancelUrl: `${appOrigin}/?ride=${encodeURIComponent(bookingId)}&direct=cancel`,
+        description: "Steadlane scheduled ride",
+      });
+    } catch (cause) {
+      failProvider("create_direct_ride_order_failed", cause, "paypal_unavailable", "PayPal or Venmo could not start this payment. Try again shortly.");
+    }
+    const recorded = await supabaseRequest(env, "/rest/v1/rpc/record_direct_payment_order", {
+      method: "POST", secretKey: requireSupabaseSecretKey(env),
+      body: { p_payment_id: base.paymentId, p_provider_order_id: order.orderId, p_payment_link: order.approvalUrl },
+    });
+    if (!isPlainObject(recorded) || recorded.recorded !== true) {
+      fail(502, "payment_storage_unavailable", "The direct payment order could not be saved. Try again shortly.");
+    }
+    orderId = order.orderId;
+    approvalUrl = order.approvalUrl;
+  }
+  return { payment: { ...base, providerOrderId: orderId, approvalUrl, paymentLink: approvalUrl } };
+}
+
+async function settlePayPalRideFromOrder(env, context) {
+  const order = await getPayPalOrder(env, context.providerOrderId);
+  let authorizationId = order.authorizationId;
+  if (!authorizationId) {
+    if (order.status === "APPROVED") {
+      const authorized = await authorizePayPalOrder(env, context.providerOrderId);
+      authorizationId = authorized.authorizationId;
+    } else {
+      return { recorded: false, reason: "not_approved" };
+    }
+  }
+  return supabaseRequest(env, "/rest/v1/rpc/confirm_direct_payment", {
+    method: "POST", secretKey: requireSupabaseSecretKey(env),
+    body: { p_payment_id: context.paymentId, p_provider_authorization_id: authorizationId, p_amount_cents: context.amountCents },
+  });
+}
+
+async function confirmDirectPayment(request, env, user, bookingId) {
+  if (!validUuid(bookingId)) fail(400, "invalid_booking_id", "The ride request ID is invalid.");
+  const body = await readJson(request);
+  const { payment } = await getBookingDirectPayment(env, user, bookingId);
+  if (!payment) fail(404, "direct_payment_not_found", "Start a direct payment for this ride first.");
+  if (payment.status === "authorized" || payment.status === "captured") {
+    return { payment, bookingId, duplicate: true };
+  }
+  if (payment.provider === "cash_app") {
+    const reference = typeof body.reference === "string" ? body.reference.trim() : "";
+    if (Object.keys(body).some((key) => key !== "reference") || !/^[A-Za-z0-9._-]{4,80}$/.test(reference)) {
+      fail(400, "invalid_cash_app_reference", "Enter the payment reference from your Cash App receipt.");
+    }
+    if (!directProviderIsEnabled(env, "cash_app")) fail(503, "payment_method_not_enabled", "Cash App is not available yet.");
+    if (payment.status !== "pending") fail(409, "direct_payment_conflict", "This Cash App payment was already submitted or changed.");
+    const submitted = await supabaseRequest(env, "/rest/v1/rpc/submit_direct_payment_reference", {
+      method: "POST", accessToken: user.token,
+      body: { p_booking_id: bookingId, p_provider: "cash_app", p_reference: reference },
+    });
+    if (!isPlainObject(submitted) || submitted.status !== "pending_verification") {
+      fail(502, "direct_payment_invalid_response", "The Cash App reference could not be saved.");
+    }
+    return { payment: { ...payment, status: "pending_verification", providerReference: reference, receiptCode: submitted.receiptCode }, bookingId };
+  }
+  if (!["paypal", "venmo"].includes(payment.provider) || !directProviderIsEnabled(env, payment.provider)) {
+    fail(503, "payment_method_not_enabled", "This payment method is not available yet.");
+  }
+  if (Object.keys(body).length !== 0) fail(400, "invalid_direct_payment_request", "Confirm the saved PayPal or Venmo payment without extra details.");
+  if (payment.status !== "pending") fail(409, "direct_payment_conflict", "This direct payment is no longer waiting for confirmation.");
+  const context = await supabaseRequest(env, "/rest/v1/rpc/get_direct_payment_context", {
+    method: "POST", secretKey: requireSupabaseSecretKey(env), body: { p_payment_id: payment.paymentId },
+  });
+  if (!isPlainObject(context) || typeof context.found !== "boolean") {
+    fail(502, "direct_payment_invalid_response", "The direct payment details could not be loaded.");
+  }
+  if (!context.found) fail(404, "direct_payment_not_found", "Start a direct payment for this ride first.");
+  if (context.userId !== user.id || context.purpose !== "ride" || context.provider !== payment.provider ||
+    typeof context.providerOrderId !== "string" || !Number.isSafeInteger(context.amountCents)) {
+    fail(409, "direct_payment_conflict", "Refresh the ride payment and try again.");
+  }
+  let order;
+  let authorizeError = null;
+  try {
+    order = await getPayPalOrder(env, context.providerOrderId);
+    if (!order.authorizationId && order.status === "APPROVED") {
+      order = await authorizePayPalOrder(env, context.providerOrderId);
+    }
+  } catch (cause) {
+    authorizeError = cause;
+    try {
+      order = await getPayPalOrder(env, context.providerOrderId);
+    } catch { /* Keep the original provider failure. */ }
+  }
+  if (!order?.authorizationId) {
+    if (["CREATED", "SAVED", "PAYER_ACTION_REQUIRED"].includes(order?.status)) {
+      fail(409, "payment_not_approved", "Approve the payment in PayPal or Venmo first, then confirm it here.");
+    }
+    if (order?.status === "APPROVED" && authorizeError) {
+      fail(409, "payment_not_approved", "PayPal or Venmo could not authorize this payment. Try a different payment method or start a new attempt.");
+    }
+    if (authorizeError) {
+      failProvider("confirm_direct_payment_failed", authorizeError, "paypal_unavailable", "PayPal or Venmo could not confirm this payment. Try again shortly.");
+    }
+    fail(409, "payment_not_approved", "PayPal did not approve this payment. Start a new payment attempt.");
+  }
+  const confirmed = await supabaseRequest(env, "/rest/v1/rpc/confirm_direct_payment", {
+    method: "POST", secretKey: requireSupabaseSecretKey(env),
+    body: { p_payment_id: payment.paymentId, p_provider_authorization_id: order.authorizationId, p_amount_cents: context.amountCents },
+  });
+  if (!isPlainObject(confirmed) || typeof confirmed.recorded !== "boolean") {
+    fail(502, "direct_payment_invalid_response", "The direct payment confirmation could not be saved.");
+  }
+  if (!confirmed.recorded) {
+    if (confirmed.reason === "not_payable") fail(409, "direct_payment_conflict", "This ride payment changed. Refresh the ride and try again.");
+    fail(409, "direct_payment_conflict", "This ride payment could not be confirmed. Refresh the ride and try again.");
+  }
+  if (confirmed.userId !== user.id) fail(502, "direct_payment_invalid_response", "The direct payment confirmation is invalid.");
+  if (confirmed.duplicate !== true) {
+    await sendBookingPush(env, bookingId, "ride_requested", { fareCents: context.amountCents, currency: "USD" });
+  }
+  return { payment: {
+    paymentId: payment.paymentId, provider: payment.provider, status: "authorized",
+    amountCents: context.amountCents, receiptCode: confirmed.receiptCode || payment.receiptCode,
+    providerReference: order.authorizationId,
+  }, bookingId, duplicate: confirmed.duplicate === true };
+}
+
+async function drainCancellationCharges(env) {
+  const secretKey = typeof env.SUPABASE_SECRET_KEY === "string" ? env.SUPABASE_SECRET_KEY.trim() : "";
+  if (!currentConfig(env) || !/^sb_secret_/.test(secretKey)) return;
+  if (env.CASH_RIDES_ENABLED !== "true" && env.DIRECT_PAYMENTS_ENABLED !== "true") return;
+  const claimed = await supabaseRequest(env, "/rest/v1/rpc/claim_cancellation_charges", {
+    method: "POST", secretKey, body: { p_limit: 5 },
+  });
+  if (!Array.isArray(claimed) || claimed.length > 10) return;
+  for (const charge of claimed) {
+    if (!isPlainObject(charge) || !validUuid(charge.chargeId) || !validUuid(charge.bookingId) ||
+      !Number.isSafeInteger(charge.amountCents) || charge.amountCents < 1) continue;
+    try {
+      let reference;
+      if (charge.paymentMethod === "cash") {
+        if (typeof charge.stripeCustomerId !== "string" || typeof charge.stripePaymentMethodId !== "string") {
+          const error = new Error("Backup payment method is missing.");
+          error.permanent = true;
+          throw error;
+        }
+        const result = await chargeStripeBackupPaymentMethod(env, {
+          chargeId: charge.chargeId, customerId: charge.stripeCustomerId,
+          paymentMethodId: charge.stripePaymentMethodId, amountCents: charge.amountCents, bookingId: charge.bookingId,
+        });
+        reference = result.paymentIntentId;
+      } else if (["paypal", "venmo"].includes(charge.paymentMethod)) {
+        if (typeof charge.providerReference !== "string") {
+          const error = new Error("Direct payment authorization is missing.");
+          error.permanent = true;
+          throw error;
+        }
+        const result = await capturePayPalAuthorization(env, {
+          authorizationId: charge.providerReference, amountCents: charge.amountCents, finalCapture: true,
+        });
+        reference = result.captureId;
+      } else {
+        const error = new Error("Unsupported cancellation charge method.");
+        error.permanent = true;
+        throw error;
+      }
+      const completed = await supabaseRequest(env, "/rest/v1/rpc/complete_cancellation_charge", {
+        method: "POST", secretKey, body: { p_charge_id: charge.chargeId, p_provider_reference: reference },
+      });
+      if (!isPlainObject(completed) || completed.recorded !== true) throw new Error("Cancellation charge receipt was not recorded.");
+    } catch (error) {
+      const reason = error?.permanent
+        ? (String(error.message).includes("Backup") ? "backup_method_missing" : "authorization_missing")
+        : paymentFailureReason(error);
+      try {
+        const failed = await supabaseRequest(env, "/rest/v1/rpc/fail_cancellation_charge", {
+          method: "POST", secretKey,
+          body: { p_charge_id: charge.chargeId, p_error: reason, p_final: error?.permanent === true },
+        });
+        if (!isPlainObject(failed)) throw new Error("Cancellation charge retry state is invalid.");
+      } catch { /* The claim lease lets a later scheduled run retry. */ }
+    }
+  }
+}
+
+async function drainDirectSettlements(env) {
+  const secretKey = typeof env.SUPABASE_SECRET_KEY === "string" ? env.SUPABASE_SECRET_KEY.trim() : "";
+  if (!currentConfig(env) || !/^sb_secret_/.test(secretKey) || env.DIRECT_PAYMENTS_ENABLED !== "true") return;
+  const claimed = await supabaseRequest(env, "/rest/v1/rpc/claim_direct_settlements", {
+    method: "POST", secretKey, body: { p_limit: 5 },
+  });
+  if (!Array.isArray(claimed) || claimed.length > 10) return;
+  for (const item of claimed) {
+    if (!isPlainObject(item) || !validUuid(item.queueId) || !validUuid(item.bookingId) || !["capture", "void"].includes(item.kind)) continue;
+    try {
+      if (!["paypal", "venmo"].includes(item.provider) || typeof item.providerAuthorizationId !== "string") {
+        const error = new Error("Direct settlement context is missing.");
+        error.permanent = true;
+        throw error;
+      }
+      let reference = "voided";
+      if (item.kind === "capture") {
+        if (!Number.isSafeInteger(item.amountCents) || item.amountCents < 1) {
+          const error = new Error("Direct settlement amount is missing.");
+          error.permanent = true;
+          throw error;
+        }
+        const captured = await capturePayPalAuthorization(env, {
+          authorizationId: item.providerAuthorizationId, amountCents: item.amountCents, finalCapture: true,
+        });
+        reference = captured.captureId;
+      } else {
+        await voidPayPalAuthorization(env, item.providerAuthorizationId);
+      }
+      const completed = await supabaseRequest(env, "/rest/v1/rpc/complete_direct_settlement", {
+        method: "POST", secretKey, body: { p_queue_id: item.queueId, p_provider_reference: reference },
+      });
+      if (!isPlainObject(completed) || completed.recorded !== true) throw new Error("Direct settlement receipt was not recorded.");
+    } catch (error) {
+      const reason = error?.permanent ? "settlement_context_missing" : paymentFailureReason(error);
+      try {
+        const failed = await supabaseRequest(env, "/rest/v1/rpc/fail_direct_settlement", {
+          method: "POST", secretKey, body: { p_queue_id: item.queueId, p_error: reason, p_final: false },
+        });
+        if (!isPlainObject(failed)) throw new Error("Direct settlement retry state is invalid.");
+      } catch { /* The claim lease lets a later scheduled run retry. */ }
+    }
+  }
+}
+
+async function releaseNonCardPayment(env, bookingId, paymentMethod) {
+  if (!["wallet", "paypal", "venmo", "cash_app"].includes(paymentMethod) || !currentConfig(env)) return;
+  let released;
+  try {
+    released = await supabaseRequest(env, "/rest/v1/rpc/release_cancelled_booking_funds", {
+      method: "POST", secretKey: requireSupabaseSecretKey(env), body: { p_booking_id: bookingId },
+    });
+  } catch { return; }
+  if (isPlainObject(released) && released.queuedVoid === true) {
+    try { await drainDirectSettlements(env); } catch { /* The durable queue retries on schedule. */ }
+  }
+}
+
 async function prepareBookingCheckout(env, user, bookingId) {
   const result = await supabaseRequest(env, "/rest/v1/rpc/prepare_booking_checkout", {
     method: "POST",
@@ -5260,6 +6052,133 @@ async function drainPendingRideTipTransfers(env) {
   return { skipped: false, processed };
 }
 
+async function handlePayPalWebhook(request, env) {
+  if (!paypalConfigured(env)) {
+    fail(503, "paypal_webhook_not_configured", "The payment notification endpoint is not configured yet.");
+  }
+  const rawBody = await readStripeWebhookBody(request);
+  let event;
+  try {
+    event = await verifyPayPalWebhook(env, request.headers, rawBody);
+  } catch (cause) {
+    logProviderFailure("paypal_webhook_verify_failed", cause);
+    fail(400, "invalid_paypal_webhook", "The PayPal notification could not be verified.");
+  }
+  const resource = event.resource;
+  const providerHint = isPlainObject(resource.payment_source) && Object.hasOwn(resource.payment_source, "venmo") ? "venmo" : "paypal";
+  const recorded = await supabaseRequest(env, "/rest/v1/rpc/record_direct_payment_event", {
+    method: "POST", secretKey: requireSupabaseSecretKey(env),
+    body: {
+      p_event_id: event.id.slice(0, 160), p_provider: providerHint,
+      p_event_type: event.event_type.slice(0, 80),
+      p_provider_reference: typeof resource.id === "string" ? resource.id.slice(0, 160) : null,
+      p_payload: { id: event.id, event_type: event.event_type },
+    },
+  });
+  if (!isPlainObject(recorded) || typeof recorded.recorded !== "boolean") {
+    fail(502, "direct_payment_invalid_response", "The PayPal notification could not be recorded.");
+  }
+  if (recorded.duplicate === true) return { received: true, duplicate: true, ignored: true };
+  if (!["CHECKOUT.ORDER.APPROVED", "PAYMENT.CAPTURE.COMPLETED"].includes(event.event_type)) {
+    return { received: true, ignored: true };
+  }
+  const orderId = event.event_type === "CHECKOUT.ORDER.APPROVED"
+    ? resource.id
+    : resource.supplementary_data?.related_ids?.order_id;
+  if (typeof orderId !== "string" || !/^[A-Za-z0-9-]{6,40}$/.test(orderId)) return { received: true, ignored: true };
+  let context = null;
+  for (const provider of ["paypal", "venmo"]) {
+    const found = await supabaseRequest(env, "/rest/v1/rpc/get_direct_payment_context_by_order", {
+      method: "POST", secretKey: requireSupabaseSecretKey(env), body: { p_provider: provider, p_order_id: orderId },
+    });
+    if (!isPlainObject(found) || typeof found.found !== "boolean") {
+      fail(502, "direct_payment_invalid_response", "The PayPal order status could not be loaded.");
+    }
+    if (found.found) { context = found; break; }
+  }
+  if (!context) return { received: true, ignored: true };
+  if (context.purpose === "wallet_topup") {
+    if (context.status !== "pending") return { received: true, ignored: true };
+    let capture;
+    try {
+      capture = await finalizePayPalTopupOrder(env, orderId);
+    } catch (cause) {
+      if (cause?.paymentPending) return { received: true, ignored: true };
+      logProviderFailure("paypal_webhook_topup_failed", cause);
+      fail(502, "paypal_unavailable", "The wallet top-up could not be completed yet.");
+    }
+    const saved = await supabaseRequest(env, "/rest/v1/rpc/complete_wallet_topup", {
+      method: "POST", secretKey: requireSupabaseSecretKey(env),
+      body: { p_topup_id: context.topupId, p_provider: context.provider, p_provider_reference: capture.captureId, p_amount_cents: context.amountCents },
+    });
+    if (!isPlainObject(saved) || saved.recorded !== true) fail(502, "wallet_invalid_response", "The wallet top-up receipt could not be saved.");
+    return { received: true };
+  }
+  if (context.purpose === "ride") {
+    if (context.status !== "pending") return { received: true, ignored: true };
+    let confirmed;
+    try {
+      confirmed = await settlePayPalRideFromOrder(env, context);
+    } catch (cause) {
+      logProviderFailure("paypal_webhook_ride_failed", cause);
+      fail(502, "paypal_unavailable", "The ride payment could not be confirmed yet.");
+    }
+    if (!isPlainObject(confirmed) || typeof confirmed.recorded !== "boolean") {
+      fail(502, "direct_payment_invalid_response", "The ride payment could not be confirmed yet.");
+    }
+    if (confirmed.recorded && confirmed.duplicate !== true) {
+      await sendBookingPush(env, context.bookingId, "ride_requested", { fareCents: context.amountCents, currency: "USD" });
+    }
+    return { received: true };
+  }
+  return { received: true, ignored: true };
+}
+
+async function listPendingDirectVerifications(env, user) {
+  await requireOwnerAccess(env, user);
+  const result = await supabaseRequest(env, "/rest/v1/rpc/list_pending_direct_verifications", {
+    method: "POST", secretKey: requireSupabaseSecretKey(env), body: {},
+  });
+  if (!Array.isArray(result) || result.length > 100) {
+    fail(502, "direct_payment_invalid_response", "Pending Cash App payments could not be loaded.");
+  }
+  return { verifications: result };
+}
+
+async function verifyCashAppPayment(request, env, user, verificationId) {
+  await requireOwnerAccess(env, user);
+  if (!validUuid(verificationId)) fail(400, "invalid_verification_id", "The Cash App verification ID is invalid.");
+  const body = await readJson(request);
+  if (Object.keys(body).some((key) => !["kind", "approve"].includes(key)) ||
+    !["ride", "wallet_topup"].includes(body.kind) || typeof body.approve !== "boolean") {
+    fail(400, "invalid_verification", "Choose the payment type and approve or reject it.");
+  }
+  const result = await supabaseRequest(env, "/rest/v1/rpc/resolve_cash_app_verification", {
+    method: "POST", secretKey: requireSupabaseSecretKey(env),
+    body: { p_kind: body.kind, p_id: verificationId, p_approve: body.approve, p_verified_by: user.id },
+  });
+  if (!isPlainObject(result) || typeof result.resolved !== "boolean") {
+    fail(502, "direct_payment_invalid_response", "The Cash App payment could not be verified.");
+  }
+  if (!result.resolved) fail(409, "verification_not_pending", "This Cash App payment is no longer waiting for review.");
+  if (result.kind === "ride" && result.approved === true) {
+    await sendBookingPush(env, result.bookingId, "ride_requested", { fareCents: result.amountCents, currency: "USD" });
+  }
+  return { verification: result };
+}
+
+async function getDriverLedger(env, user) {
+  const profile = await getProfile(user, env);
+  if (profile.role !== "driver") fail(403, "driver_required", "Invited driver access is required for this action.");
+  const result = await supabaseRequest(env, "/rest/v1/rpc/get_driver_ledger", {
+    method: "POST", accessToken: user.token, body: {},
+  });
+  if (!isPlainObject(result) || !Number.isSafeInteger(result.balanceOwedCents) || !Array.isArray(result.entries) || result.entries.length > 100) {
+    fail(502, "ledger_invalid_response", "The driver ledger could not be loaded.");
+  }
+  return { ledger: { balanceOwedCents: result.balanceOwedCents, entries: result.entries } };
+}
+
 async function handleStripeWebhook(request, env) {
   if (typeof env.STRIPE_WEBHOOK_SECRET !== "string" || !/^whsec_[A-Za-z0-9_]{20,}$/.test(env.STRIPE_WEBHOOK_SECRET.trim())) {
     fail(503, "stripe_webhook_not_configured", "The payment notification endpoint is not configured yet.");
@@ -5326,6 +6245,36 @@ async function handleStripeWebhook(request, env) {
       try { await drainPendingRideTipTransfers(env); } catch { /* The scheduled queue drain retries any pending settlement. */ }
     }
     return { received: true, ignored: !synced.recorded };
+  }
+  if (typeof object.metadata?.steadlane_wallet_topup_id === "string" &&
+    ["payment_intent.succeeded", "payment_intent.payment_failed", "payment_intent.canceled"].includes(event.type)) {
+    const topupId = object.metadata.steadlane_wallet_topup_id;
+    if (!validUuid(topupId) || object.livemode !== liveRides(env) || object.currency !== "usd" ||
+      !/^pi_[A-Za-z0-9]+$/.test(object.id) || object.capture_method !== "automatic" ||
+      ![2500, 5000, 10000].includes(object.amount)) {
+      return { received: true, ignored: true };
+    }
+    if (event.type === "payment_intent.succeeded") {
+      if (object.status !== "succeeded" || object.amount_received !== object.amount) {
+        fail(400, "invalid_wallet_topup", "Invalid wallet top-up payment.");
+      }
+      const saved = await supabaseRequest(env, "/rest/v1/rpc/complete_wallet_topup", {
+        method: "POST", secretKey: requireSupabaseSecretKey(env),
+        body: { p_topup_id: topupId, p_provider: "stripe", p_provider_reference: object.id, p_amount_cents: object.amount },
+      });
+      if (!isPlainObject(saved) || saved.recorded !== true) {
+        fail(502, "wallet_invalid_response", "The wallet top-up receipt could not be saved.");
+      }
+      return { received: true };
+    }
+    const saved = await supabaseRequest(env, "/rest/v1/rpc/fail_wallet_topup", {
+      method: "POST", secretKey: requireSupabaseSecretKey(env),
+      body: { p_topup_id: topupId, p_provider: "stripe" },
+    });
+    if (!isPlainObject(saved) || typeof saved.recorded !== "boolean") {
+      fail(502, "wallet_invalid_response", "The wallet top-up status could not be saved.");
+    }
+    return { received: true };
   }
   if (validUuid(object.metadata?.steadlane_extra_time)) {
     const refund = event.type === "charge.refunded";
@@ -6475,6 +7424,13 @@ async function handleApiRequest(request, env) {
     return jsonResponse(await handleStripeWebhook(request, env));
   }
 
+  if (path === "/api/paypal/webhook") {
+    if (request.method !== "POST") {
+      return jsonResponse({ error: { code: "method_not_allowed", message: "Method not allowed." } }, 405, { allow: "POST" });
+    }
+    return jsonResponse(await handlePayPalWebhook(request, env));
+  }
+
   if (path === "/api/config" && request.method === "GET") {
     ensureSameOrigin(request);
     const config = currentConfig(env);
@@ -6500,6 +7456,14 @@ async function handleApiRequest(request, env) {
       driverFeedbackEnabled: featureEnabled(env, "DRIVER_FEEDBACK_ENABLED"),
       driverTipsEnabled: tipCheckoutIsEnabled(env),
       weeklyBookingsEnabled: weeklyRequestsEnabled(env),
+      walletEnabled: walletIsEnabled(env),
+      cashRidesEnabled: cashRidesAreEnabled(env),
+      directPaymentsEnabled: directPaymentsAreEnabled(env),
+      paypalEnabled: directProviderIsEnabled(env, "paypal"),
+      venmoEnabled: directProviderIsEnabled(env, "venmo"),
+      cashAppEnabled: directProviderIsEnabled(env, "cash_app"),
+      cashAppCashtag: cashAppDetails(env)?.cashtag || null,
+      cashAppPaymentLink: cashAppDetails(env)?.paymentLink || null,
       supportAssistantEnabled: supportTicketsAreEnabled(env),
       webPushPublicKey: webPushConfigured(env) ? env.VAPID_PUBLIC_KEY.trim() : null,
     });
@@ -6580,6 +7544,102 @@ async function handleApiRequest(request, env) {
     const user = await requireUser(request, env);
     const profile = await getProfile(user, env);
     return jsonResponse({ profile: formatProfile(user, profile, await getPricingAdmin(user, env)) });
+  }
+
+  if (path === "/api/wallet" && request.method === "GET") {
+    const user = await requireUser(request, env);
+    await requireCustomer(user, env);
+    return jsonResponse(await getWallet(env, user));
+  }
+
+  if (path === "/api/wallet/topups" && request.method === "POST") {
+    const user = await requireUser(request, env);
+    await requireCustomer(user, env);
+    return jsonResponse(await createWalletTopup(request, env, user), 201);
+  }
+
+  const walletTopupConfirmMatch = /^\/api\/wallet\/topups\/([^/]+)\/confirm$/.exec(path);
+  if (walletTopupConfirmMatch && request.method === "POST") {
+    const user = await requireUser(request, env);
+    await requireCustomer(user, env);
+    let topupId;
+    try { topupId = decodeURIComponent(walletTopupConfirmMatch[1]); } catch { fail(400, "invalid_topup_id", "The wallet top-up ID is invalid."); }
+    return jsonResponse(await confirmWalletTopup(request, env, user, topupId));
+  }
+
+  const walletTopupReferenceMatch = /^\/api\/wallet\/topups\/([^/]+)\/reference$/.exec(path);
+  if (walletTopupReferenceMatch && request.method === "POST") {
+    const user = await requireUser(request, env);
+    await requireCustomer(user, env);
+    let topupId;
+    try { topupId = decodeURIComponent(walletTopupReferenceMatch[1]); } catch { fail(400, "invalid_topup_id", "The wallet top-up ID is invalid."); }
+    return jsonResponse(await submitWalletTopupReference(request, env, user, topupId));
+  }
+
+  if (path === "/api/payment-methods" && request.method === "GET") {
+    const user = await requireUser(request, env);
+    await requireCustomer(user, env);
+    return jsonResponse({ methods: await listBackupPaymentMethods(env, user) });
+  }
+
+  if (path === "/api/payment-methods/setup-intent" && request.method === "POST") {
+    const user = await requireUser(request, env);
+    await requireCustomer(user, env);
+    const body = await readJson(request);
+    if (Object.keys(body).length !== 0) fail(400, "invalid_setup_intent_request", "The backup card setup accepts no card details here.");
+    return jsonResponse(await createBackupSetupIntent(env, user), 201);
+  }
+
+  if (path === "/api/payment-methods" && request.method === "POST") {
+    const user = await requireUser(request, env);
+    await requireCustomer(user, env);
+    return jsonResponse(await saveBackupPaymentMethod(request, env, user), 201);
+  }
+
+  const paymentMethodMatch = /^\/api\/payment-methods\/([^/]+)$/.exec(path);
+  if (paymentMethodMatch && request.method === "DELETE") {
+    const user = await requireUser(request, env);
+    await requireCustomer(user, env);
+    let methodId;
+    try { methodId = decodeURIComponent(paymentMethodMatch[1]); } catch { fail(400, "invalid_payment_method_id", "The backup card ID is invalid."); }
+    return jsonResponse(await removeBackupPaymentMethod(env, user, methodId));
+  }
+
+  const directPaymentMatch = /^\/api\/bookings\/([^/]+)\/direct-payment$/.exec(path);
+  if (directPaymentMatch && ["GET", "POST"].includes(request.method)) {
+    const user = await requireUser(request, env);
+    await requireCustomer(user, env);
+    let bookingId;
+    try { bookingId = decodeURIComponent(directPaymentMatch[1]); } catch { fail(400, "invalid_booking_id", "The ride request ID is invalid."); }
+    if (request.method === "GET") return jsonResponse(await getBookingDirectPayment(env, user, bookingId));
+    return jsonResponse(await startDirectPayment(request, env, user, bookingId), 201);
+  }
+
+  const directConfirmMatch = /^\/api\/bookings\/([^/]+)\/direct-payment\/confirm$/.exec(path);
+  if (directConfirmMatch && request.method === "POST") {
+    const user = await requireUser(request, env);
+    await requireCustomer(user, env);
+    let bookingId;
+    try { bookingId = decodeURIComponent(directConfirmMatch[1]); } catch { fail(400, "invalid_booking_id", "The ride request ID is invalid."); }
+    return jsonResponse(await confirmDirectPayment(request, env, user, bookingId));
+  }
+
+  if (path === "/api/driver/ledger" && request.method === "GET") {
+    const user = await requireUser(request, env);
+    return jsonResponse(await getDriverLedger(env, user));
+  }
+
+  if (path === "/api/admin/direct-payments" && request.method === "GET") {
+    const user = await requireUser(request, env);
+    return jsonResponse(await listPendingDirectVerifications(env, user));
+  }
+
+  const verifyCashAppMatch = /^\/api\/admin\/direct-payments\/([^/]+)\/verify$/.exec(path);
+  if (verifyCashAppMatch && request.method === "POST") {
+    const user = await requireUser(request, env);
+    let verificationId;
+    try { verificationId = decodeURIComponent(verifyCashAppMatch[1]); } catch { fail(400, "invalid_verification_id", "The Cash App verification ID is invalid."); }
+    return jsonResponse(await verifyCashAppPayment(request, env, user, verificationId));
   }
 
   if (path === "/api/account/export" && request.method === "GET") {
@@ -7153,6 +8213,10 @@ async function runScheduledJobs(env) {
     ["tip_transfers", () => drainPendingRideTipTransfers(env)],
     ["refunds", () => drainRideRefunds(env)],
     ...(liveRides(env) ? [["card_releases", () => processPendingCardReleases(env)]] : []),
+    ...(env.CASH_RIDES_ENABLED === "true" || env.DIRECT_PAYMENTS_ENABLED === "true"
+      ? [["cancellation_charges", () => drainCancellationCharges(env)]] : []),
+    ...(env.DIRECT_PAYMENTS_ENABLED === "true"
+      ? [["direct_settlements", () => drainDirectSettlements(env)]] : []),
   ];
   const failures = [];
   for (const [name, run] of jobs) {

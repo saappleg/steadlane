@@ -17,12 +17,30 @@ const PAYMENT_REVIEW_ID = "66666666-6666-4666-8666-666666666666";
 const FAILED_EXTRA_ID = "77777777-7777-4777-8777-777777777777";
 const TIP_REVIEW_ID = "88888888-8888-4888-8888-888888888888";
 const DRIVER_REQUEST_BOOKING_ID = "99999999-9999-4999-8999-999999999999";
+const CASH_APP_RIDE_ID = "a1a1a1a1-a1a1-4a1a-8a1a-a1a1a1a1a1a1";
+const CASH_APP_TOPUP_ID = "b2b2b2b2-b2b2-4b2b-8b2b-b2b2b2b2b2b2";
 const QUICK_MESSAGE_KEYS = [
   "at_pickup", "coming_out", "two_minutes", "on_my_way", "rideshare_zone", "at_door", "running_late", "waiting",
 ];
 const QUICK_MESSAGE_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const quickMessagesByBooking = new Map();
 const quickMessageClientResults = new Map();
+
+function initialDirectPaymentVerifications() {
+  return [
+    {
+      kind: "ride", id: CASH_APP_RIDE_ID, userId: OWNER_ID, amountCents: 2000, reference: "CA-REF-1234",
+      receiptCode: "SL-ABCDEFGHIJ", bookingId: ACTIVE_BOOKING_ID, topupId: null, createdAt: isoFromNow(-12),
+    },
+    {
+      kind: "wallet_topup", id: CASH_APP_TOPUP_ID, userId: OWNER_ID, amountCents: 2500, reference: "CA-TOPUP-1",
+      receiptCode: "SLW-ABCDEFGHIJ", bookingId: null, topupId: CASH_APP_TOPUP_ID, createdAt: isoFromNow(-6),
+    },
+  ];
+}
+
+let directPaymentVerifications = initialDirectPaymentVerifications();
+let walletBalanceCents = 0;
 
 const ROUTE_GEOMETRY = {
   type: "LineString",
@@ -263,6 +281,14 @@ function configPayload() {
     driverTipsEnabled: true,
     rideMessagesEnabled: true,
     weeklyBookingsEnabled: false,
+    walletEnabled: true,
+    cashRidesEnabled: false,
+    directPaymentsEnabled: true,
+    paypalEnabled: false,
+    venmoEnabled: false,
+    cashAppEnabled: true,
+    cashAppCashtag: "$steadlane",
+    cashAppPaymentLink: null,
     supportAssistantEnabled: false,
     webPushPublicKey: null,
   };
@@ -310,6 +336,11 @@ async function handleApi(req, res, url) {
   const { pathname } = url;
   const method = req.method || "GET";
 
+  if (pathname === "/api/e2e/reset" && method === "POST") {
+    directPaymentVerifications = initialDirectPaymentVerifications();
+    walletBalanceCents = 0;
+    return json(res, 200, { reset: true });
+  }
   if (pathname === "/api/config" && method === "GET") {
     return json(res, 200, configPayload());
   }
@@ -470,6 +501,73 @@ async function handleApi(req, res, url) {
       return json(res, 401, { error: { code: "sign_in_required", message: "Sign in to continue." } });
     }
     return json(res, 200, operationsPayload());
+  }
+  if (pathname === "/api/admin/direct-payments" && method === "GET") {
+    if (!req.headers.authorization) {
+      return json(res, 401, { error: { code: "sign_in_required", message: "Sign in to continue." } });
+    }
+    return json(res, 200, { verifications: directPaymentVerifications.map((row) => ({ ...row })) });
+  }
+  const directPaymentVerifyMatch = pathname.match(/^\/api\/admin\/direct-payments\/([^/]+)\/verify$/);
+  if (directPaymentVerifyMatch && method === "POST") {
+    if (!req.headers.authorization) {
+      return json(res, 401, { error: { code: "sign_in_required", message: "Sign in to continue." } });
+    }
+    const body = await readJsonBody(req);
+    if (
+      !body || typeof body !== "object" || Array.isArray(body) ||
+      Object.keys(body).some((key) => !["kind", "approve"].includes(key)) ||
+      !["ride", "wallet_topup"].includes(body.kind) || typeof body.approve !== "boolean"
+    ) {
+      return json(res, 400, { error: { code: "invalid_verification", message: "Choose the payment type and approve or reject it." } });
+    }
+    const id = directPaymentVerifyMatch[1];
+    const row = directPaymentVerifications.find((item) => item.id === id && item.kind === body.kind);
+    if (!row) {
+      return json(res, 409, { error: { code: "verification_not_pending", message: "This Cash App payment is no longer waiting for review." } });
+    }
+    directPaymentVerifications = directPaymentVerifications.filter((item) => item !== row);
+    const verification = {
+      resolved: true, kind: row.kind, id: row.id, approved: body.approve,
+      userId: row.userId, amountCents: row.amountCents, receiptCode: row.receiptCode,
+    };
+    if (row.kind === "ride") verification.bookingId = row.bookingId;
+    if (row.kind === "wallet_topup" && body.approve) {
+      walletBalanceCents += row.amountCents;
+      verification.balanceCents = walletBalanceCents;
+    }
+    return json(res, 200, { verification });
+  }
+  if (pathname === "/api/wallet" && method === "GET") {
+    if (!req.headers.authorization) {
+      return json(res, 401, { error: { code: "sign_in_required", message: "Sign in to continue." } });
+    }
+    return json(res, 200, {
+      wallet: { balanceCents: walletBalanceCents, heldCents: 0, availableCents: walletBalanceCents, currency: "USD" },
+      transactions: [], topups: [],
+    });
+  }
+  if (pathname === "/api/payment-methods" && method === "GET") {
+    if (!req.headers.authorization) {
+      return json(res, 401, { error: { code: "sign_in_required", message: "Sign in to continue." } });
+    }
+    return json(res, 200, { methods: [] });
+  }
+  if (pathname === "/api/wallet/topups" && method === "POST") {
+    if (!req.headers.authorization) {
+      return json(res, 401, { error: { code: "sign_in_required", message: "Sign in to continue." } });
+    }
+    const body = await readJsonBody(req);
+    if (!body || typeof body !== "object" || Array.isArray(body) || ![2500, 5000, 10000].includes(body.amountCents) || body.provider !== "cash_app") {
+      return json(res, 400, { error: { code: "invalid_topup", message: "Choose a $25, $50, or $100 Cash App top-up." } });
+    }
+    // Leave out cashtag and paymentLink so the dialog uses the single-$ config fallback.
+    return json(res, 201, {
+      topup: {
+        topupId: randomUUID(), provider: "cash_app", status: "pending",
+        amountCents: body.amountCents, receiptCode: "SLW-ABCDEFGHIJ",
+      },
+    });
   }
   if (pathname === "/api/admin/operations/retry" && method === "POST") {
     if (!req.headers.authorization) {

@@ -207,7 +207,7 @@ test("booking API blocks off-app payments and weekly rides before network access
   const api = createBookingApi({ getAccessToken: async () => "signed-in-token" });
   await assert.rejects(
     () => api.createBooking({ quoteId: BOOKING_ID, idempotencyKey: PAYMENT_ATTEMPT_ID, paymentMethod: "tap_to_pay" }),
-    /in-app card checkout/,
+    /Choose an available payment method/,
   );
   await assert.rejects(() => api.createRecurringBooking({
     quoteId: BOOKING_ID,

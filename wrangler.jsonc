@@ -23,6 +23,10 @@
     "STRIPE_TIPS_ENABLED": "true",
     "STRIPE_TIP_SETTLEMENT_ENABLED": "false",
     "WEEKLY_BOOKINGS_ENABLED": "false",
+    "WALLET_ENABLED": "false",
+    "CASH_RIDES_ENABLED": "false",
+    "DIRECT_PAYMENTS_ENABLED": "false",
+    "PAYPAL_VENMO_ENABLED": "false",
     "SUPPORT_AI_ENABLED": "false",
     "VAPID_PUBLIC_KEY": "BJWWRXn6rvQnLFbcvbICuxlN74GnXDZHAQl80Ya9FY69cwVPqWk7d9Ukk2Iw92OO9s3klOASFdqKsv_gtGArV1s",
     "ANDROID_LATEST_TAG": "v0.1.0-beta.38"
@@ -76,6 +80,10 @@
       "STRIPE_TIPS_ENABLED": "false",
       "STRIPE_TIP_SETTLEMENT_ENABLED": "false",
       "WEEKLY_BOOKINGS_ENABLED": "false",
+      "WALLET_ENABLED": "false",
+      "CASH_RIDES_ENABLED": "false",
+      "DIRECT_PAYMENTS_ENABLED": "false",
+      "PAYPAL_VENMO_ENABLED": "false",
       "SUPPORT_AI_ENABLED": "false",
       "ANDROID_LATEST_TAG": "v0.1.0-beta.38"
     },

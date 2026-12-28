@@ -5,6 +5,8 @@ const SESSION_KEY = "steadlane.auth.v1.test.supabase.co";
 const OWNER_ID = "11111111-1111-4111-8111-111111111111";
 const ACTIVE_BOOKING_ID = "22222222-2222-4222-8222-222222222222";
 const DRIVER_REQUEST_BOOKING_ID = "99999999-9999-4999-8999-999999999999";
+const CASH_APP_RIDE_ID = "a1a1a1a1-a1a1-4a1a-8a1a-a1a1a1a1a1a1";
+const CASH_APP_TOPUP_ID = "b2b2b2b2-b2b2-4b2b-8b2b-b2b2b2b2b2b2";
 
 async function seedSession(page) {
   await page.addInitScript(({ key, session }) => {
@@ -550,6 +552,98 @@ test.describe("signed-in passenger and owner", () => {
     await page.locator(".local-nav [data-passenger-panel-target='history']").click();
     await expect(page.locator("#passenger-history-panel")).toBeVisible();
     await expect(page.locator("#ride-boarding-code")).toHaveText("4821");
+    await expectNoHorizontalOverflow(page);
+    expect(errors).toEqual([]);
+  });
+});
+
+test.describe("owner Cash App payments", () => {
+  test("lists pending payments and lets the owner reject or approve them", async ({ page, request }) => {
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await seedSession(page);
+    const errors = collectErrors(page);
+    const dialogs = [];
+    page.on("dialog", async (dialog) => {
+      dialogs.push(dialog.message());
+      await dialog.accept();
+    });
+    const reset = await request.post("/api/e2e/reset");
+    expect(reset.ok()).toBe(true);
+    await page.goto("/");
+    await expect(page.locator("#app-shell")).toHaveAttribute("data-auth-state", "signed-in");
+
+    const manager = page.locator("#owner-cash-app-manager");
+    await manager.locator("summary").click();
+    await expect(manager).toHaveAttribute("open", "");
+    const list = page.locator("#owner-cash-app-list");
+    await expect(list.locator(".owner-cash-app__item")).toHaveCount(2);
+    await expect(list).toContainText("Ride payment · $20.00 · Reference: CA-REF-1234");
+    await expect(list).toContainText("Receipt code: SL-ABCDEFGHIJ");
+    await expect(list).toContainText("Wallet top-up · $25.00 · Reference: CA-TOPUP-1");
+    await expect(list).toContainText("Receipt code: SLW-ABCDEFGHIJ");
+    await expect(page.locator("#owner-cash-app-generated")).not.toHaveText("not yet");
+    await expect(page.locator("#owner-cash-app-error")).toBeHidden();
+
+    const rejectButton = list.locator(`[data-owner-cash-app-action="reject"][data-owner-cash-app-id="${CASH_APP_RIDE_ID}"]`);
+    const [rejectRequest] = await Promise.all([
+      page.waitForRequest((request) => request.url().endsWith(`/api/admin/direct-payments/${CASH_APP_RIDE_ID}/verify`) && request.method() === "POST"),
+      rejectButton.click(),
+    ]);
+    expect(rejectRequest.postDataJSON()).toEqual({ kind: "ride", approve: false });
+    await expect(page.locator("#owner-cash-app-status")).toHaveText("Cash App payment rejected.");
+    await expect(list.locator(".owner-cash-app__item")).toHaveCount(1);
+
+    const approveButton = list.locator(`[data-owner-cash-app-action="approve"][data-owner-cash-app-id="${CASH_APP_TOPUP_ID}"]`);
+    const [approveRequest] = await Promise.all([
+      page.waitForRequest((request) => request.url().endsWith(`/api/admin/direct-payments/${CASH_APP_TOPUP_ID}/verify`) && request.method() === "POST"),
+      approveButton.click(),
+    ]);
+    expect(approveRequest.postDataJSON()).toEqual({ kind: "wallet_topup", approve: true });
+    await expect(page.locator("#owner-cash-app-status")).toHaveText("Cash App wallet top-up approved. The wallet was credited.");
+    await expect(list).toBeHidden();
+    await expect(page.locator("#owner-cash-app-empty")).toBeVisible();
+    await expect(page.locator("#owner-cash-app-empty")).toHaveText("No pending Cash App payments need review.");
+    expect(dialogs).toHaveLength(2);
+    expect(dialogs[0]).toContain("CA-REF-1234");
+    expect(dialogs[1]).toContain("CA-TOPUP-1");
+    await expectNoHorizontalOverflow(page);
+    expect(errors).toEqual([]);
+  });
+
+  test("Cash App dialog shows a single dollar sign in the cashtag and link", async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await seedSession(page);
+    const errors = collectErrors(page);
+    await page.goto("/");
+    await expect(page.locator("#app-shell")).toHaveAttribute("data-auth-state", "signed-in");
+
+    await page.locator("#pickup").fill("Union Terminal");
+    await page.locator("#pickup-options [role='option']").first().click();
+    await page.locator("#destination").fill("CVG Airport");
+    await page.locator("#destination-options [role='option']").first().click();
+    await page.locator("[data-quick-pickup='30']").click();
+    await page.getByRole("button", { name: "Get route and fare" }).click();
+    await expect(page.locator("#quote-details")).toBeVisible();
+    await expect(page.locator("#wallet-panel")).toBeVisible();
+    await page.locator("#wallet-topup-provider").selectOption("cash_app");
+    const [topupRequest] = await Promise.all([
+      page.waitForRequest((request) => request.url().endsWith("/api/wallet/topups") && request.method() === "POST"),
+      page.locator("#wallet-topup-button").click(),
+    ]);
+    expect(topupRequest.postDataJSON()).toEqual({ amountCents: 2500, provider: "cash_app" });
+
+    const dialog = page.locator("#external-payment-dialog");
+    await expect(dialog).toBeVisible();
+    const instructions = page.locator("#external-payment-instructions");
+    await expect(instructions).toBeVisible();
+    await expect(instructions).toContainText("Send $25.00 to $steadlane.");
+    await expect(instructions).toContainText("Add receipt code SLW-ABCDEFGHIJ in the note.");
+    expect(await instructions.textContent()).not.toMatch(/\$\$/);
+    await expect(page.locator("#external-payment-receipt")).toHaveText("Receipt code: SLW-ABCDEFGHIJ");
+    await expect(page.locator("#external-payment-link")).toBeVisible();
+    await expect(page.locator("#external-payment-link")).toHaveAttribute("href", "https://cash.app/$steadlane");
+    await page.locator("#external-payment-close").click();
+    await expect(dialog).toBeHidden();
     await expectNoHorizontalOverflow(page);
     expect(errors).toEqual([]);
   });

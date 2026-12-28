@@ -306,6 +306,184 @@ try {
   await db.exec("reset role");
   assert.equal((await rows("select extra_time_failed from public.bookings"))[0].extra_time_failed,false);
   await db.exec("reset role");
+
+  // Multi-method payments, wallet credit, cash backup charges, and direct account settlement.
+  const mkQuote = async (hours) => {
+    const q = crypto.randomUUID();
+    await db.exec(`reset role;
+      insert into public.ride_quotes(id,passenger_id,pickup_label,pickup_latitude,pickup_longitude,
+        destination_label,destination_latitude,destination_longitude,pickup_at,passenger_count,
+        distance_meters,duration_seconds,distance_miles,duration_minutes,route_geometry,
+        fare_base_cents,fare_distance_cents,fare_duration_cents,fare_minimum_adjustment_cents,
+        fare_booking_fee_cents,fare_stop_cents,fare_known_subtotal_cents,fare_total_cents,pricing_version,expires_at,extra_time_v1)
+      select '${q}',passenger_id,pickup_label,pickup_latitude,pickup_longitude,
+        destination_label,destination_latitude,destination_longitude,
+        (date_trunc('day',now() at time zone 'America/New_York')+interval '${hours} hours') at time zone 'America/New_York',
+        passenger_count,distance_meters,duration_seconds,distance_miles,duration_minutes,route_geometry,
+        fare_base_cents,fare_distance_cents,fare_duration_cents,fare_minimum_adjustment_cents,
+        fare_booking_fee_cents,fare_stop_cents,fare_known_subtotal_cents,fare_total_cents,
+        pricing_version,now()+interval '10 minutes',extra_time_v1
+      from public.ride_quotes where id='${quote}'`);
+    return q;
+  };
+
+  // Wallet: top up, hold at request, release on cancel, charge at completion.
+  await asUser(rider);
+  assert.equal((await rpc('get_my_wallet')).wallet.balanceCents, 0);
+  const wTopup = await rpc('prepare_wallet_topup', 5000, 'stripe');
+  assert.equal(wTopup.status, 'pending');
+  assert.match(wTopup.receiptCode, /^SLW-[A-Z0-9]{10}$/);
+  await db.exec('reset role; set role service_role');
+  assert.equal((await rpc('record_wallet_topup_provider', wTopup.topupId, 'stripe', 'pi_topup_rehearse', null)).recorded, true);
+  const wDone = await rpc('complete_wallet_topup', wTopup.topupId, 'stripe', 'pi_topup_rehearse', 5000);
+  assert.equal(wDone.recorded, true);
+  assert.equal(wDone.balanceCents, 5000);
+  assert.equal((await rpc('complete_wallet_topup', wTopup.topupId, 'stripe', 'pi_topup_rehearse', 5000)).duplicate, true);
+  const wQuote = await mkQuote(38);
+  await asUser(rider);
+  const wBooking = (await rpc('create_booking_with_dispatch', wQuote, crypto.randomUUID(), 'wallet', null)).booking;
+  assert.equal(wBooking.payment_method, 'wallet');
+  assert.equal(wBooking.payment_status, 'authorized');
+  assert.equal((await rpc('get_my_wallet')).wallet.heldCents, 2000);
+  assert.equal((await rpc('cancel_booking', wBooking.id)).status, 'cancelled');
+  let walletNow = await rpc('get_my_wallet');
+  assert.equal(walletNow.wallet.heldCents, 0);
+  assert.equal(walletNow.wallet.availableCents, 5000);
+  const wQuote2 = await mkQuote(40);
+  const wBooking2 = (await rpc('create_booking_with_dispatch', wQuote2, crypto.randomUUID(), 'wallet', null)).booking;
+  await asUser(driver);
+  assert.equal((await rpc('respond_to_booking', wBooking2.id, 'accept')).status, 'assigned');
+  for (const status of ['driver_en_route', 'arrived', 'in_progress', 'completed']) {
+    await rpc('update_booking_lifecycle', wBooking2.id, status);
+  }
+  await asUser(rider);
+  walletNow = await rpc('get_my_wallet');
+  assert.equal(walletNow.wallet.balanceCents, 3000);
+  assert.equal(walletNow.wallet.heldCents, 0);
+  assert.ok(walletNow.transactions.some((t) => t.kind === 'ride_charge' && t.amountCents === -2000 && t.bookingId === wBooking2.id));
+
+  // Cash App top-up reference and owner verification.
+  const caTopup = await rpc('prepare_wallet_topup', 2500, 'cash_app');
+  await db.exec('reset role; set role service_role');
+  assert.equal((await rpc('record_wallet_topup_provider', caTopup.topupId, 'cash_app', null, 'https://cash.app/$steadlane')).recorded, true);
+  await asUser(rider);
+  const caRef = await rpc('submit_wallet_topup_reference', caTopup.topupId, 'CA-TOPUP-REF1');
+  assert.equal(caRef.status, 'pending_verification');
+  assert.equal(caRef.amountCents, 2500);
+  await db.exec('reset role; set role service_role');
+  const pendingTopup = await rpc('list_pending_direct_verifications');
+  assert.ok(pendingTopup.some((v) => v.kind === 'wallet_topup' && v.id === caTopup.topupId));
+  const verifiedTopup = await rpc('resolve_cash_app_verification', 'wallet_topup', caTopup.topupId, true, driver);
+  assert.equal(verifiedTopup.resolved, true);
+  assert.equal(verifiedTopup.approved, true);
+  await asUser(rider);
+  assert.equal((await rpc('get_my_wallet')).wallet.balanceCents, 5500);
+
+  // Verified backup card is required for cash rides.
+  await db.exec('reset role; set role service_role');
+  assert.equal((await rpc('record_rider_stripe_customer', rider, 'cus_rehearse1')).recorded, true);
+  const savedMethod = await rpc('save_rider_payment_method', rider, 'cus_rehearse1', 'pm_rehearse1', 'visa', '4242', 12, 2030, 'credit', true);
+  assert.equal(savedMethod.provider, 'stripe');
+  assert.equal(savedMethod.last4, '4242');
+  assert.equal(savedMethod.isDefault, true);
+  await asUser(rider);
+  assert.equal((await rpc('list_rider_payment_methods'))[0].id, savedMethod.id);
+  await rpc('remove_rider_payment_method', savedMethod.id);
+  const cashQuote = await mkQuote(42);
+  await assert.rejects(rpc('create_booking_with_dispatch', cashQuote, crypto.randomUUID(), 'cash', null), /backup payment method is required/i);
+  await db.exec('reset role; set role service_role');
+  assert.equal((await rpc('save_rider_payment_method', rider, 'cus_rehearse1', 'pm_rehearse1', 'visa', '4242', 12, 2030, 'credit', true)).id, savedMethod.id);
+
+  // Cash ride: late cancellation fee is queued to the backup card.
+  await asUser(rider);
+  const cashBooking = (await rpc('create_booking_with_dispatch', cashQuote, crypto.randomUUID(), 'cash', null)).booking;
+  assert.equal(cashBooking.payment_status, 'due_on_arrival');
+  assert.equal(cashBooking.backup_payment_method_id, savedMethod.id);
+  await asUser(driver);
+  assert.equal((await rpc('respond_to_booking', cashBooking.id, 'accept')).status, 'assigned');
+  await rpc('update_booking_lifecycle', cashBooking.id, 'driver_en_route');
+  await asUser(rider);
+  const cashCancel = await rpc('cancel_accepted_ride', cashBooking.id, 'driver_en_route', 1000);
+  assert.equal(cashCancel.status, 'cancelled');
+  assert.equal(cashCancel.feeCents, 1000);
+  await db.exec('reset role; set role service_role');
+  const cashCharges = await rpc('claim_cancellation_charges');
+  const cashCharge = cashCharges.find((c) => c.bookingId === cashBooking.id);
+  assert.ok(cashCharge);
+  assert.equal(cashCharge.amountCents, 1000);
+  assert.equal(cashCharge.paymentMethod, 'cash');
+  assert.equal(cashCharge.provider, 'stripe');
+  assert.equal(cashCharge.stripeCustomerId, 'cus_rehearse1');
+  assert.equal(cashCharge.stripePaymentMethodId, 'pm_rehearse1');
+  assert.equal((await rpc('complete_cancellation_charge', cashCharge.chargeId, 'pi_cancel_rehearse')).recorded, true);
+  await db.exec('reset role');
+  assert.equal((await rows(`select payment_status from public.bookings where id='${cashBooking.id}'`))[0].payment_status, 'paid');
+
+  // Cash ride completion: fare received and negative commission on the driver ledger.
+  const cashQuote2 = await mkQuote(44);
+  await asUser(rider);
+  const cashBooking2 = (await rpc('create_booking_with_dispatch', cashQuote2, crypto.randomUUID(), 'cash', null)).booking;
+  await db.exec('reset role; set role service_role');
+  assert.equal((await rpc('set_cash_commission_rate', 1500)).recorded, true);
+  await asUser(driver);
+  await rpc('respond_to_booking', cashBooking2.id, 'accept');
+  for (const status of ['driver_en_route', 'arrived', 'in_progress']) await rpc('update_booking_lifecycle', cashBooking2.id, status);
+  const cashComplete = await rpc('update_booking_lifecycle', cashBooking2.id, 'completed');
+  assert.equal(cashComplete.payment_status, 'received');
+  const ledger = await rpc('get_driver_ledger');
+  assert.ok(ledger.entries.some((e) => e.bookingId === cashBooking2.id && e.entryType === 'cash_commission' && e.amountCents === -300 && e.commissionRateBps === 1500));
+  assert.equal(ledger.balanceOwedCents, 300);
+
+  // PayPal ride: authorize at booking, capture through the durable settlement queue at completion.
+  const ppQuote = await mkQuote(46);
+  await asUser(rider);
+  const ppBooking = (await rpc('create_booking_with_dispatch', ppQuote, crypto.randomUUID(), 'paypal', null)).booking;
+  assert.equal(ppBooking.payment_status, 'authorization_pending');
+  const ppPrepared = await rpc('prepare_direct_payment', ppBooking.id, 'paypal');
+  assert.equal(ppPrepared.status, 'pending');
+  assert.match(ppPrepared.receiptCode, /^SL-[A-Z0-9]{10}$/);
+  await db.exec('reset role; set role service_role');
+  assert.equal((await rpc('record_direct_payment_order', ppPrepared.paymentId, 'ORDER-REHEARSE1', 'https://www.sandbox.paypal.com/checkoutnow?token=ORDER-REHEARSE1')).recorded, true);
+  const ppConfirmed = await rpc('confirm_direct_payment', ppPrepared.paymentId, 'AUTH-REHEARSE1', 2000);
+  assert.equal(ppConfirmed.recorded, true);
+  assert.equal((await rpc('confirm_direct_payment', ppPrepared.paymentId, 'AUTH-REHEARSE1', 2000)).duplicate, true);
+  await asUser(driver);
+  const ppAccepted = await rpc('respond_to_booking', ppBooking.id, 'accept');
+  assert.equal(ppAccepted.status, 'assigned');
+  assert.equal(ppAccepted.payment_status, 'authorized');
+  for (const status of ['driver_en_route', 'arrived', 'in_progress', 'completed']) await rpc('update_booking_lifecycle', ppBooking.id, status);
+  await db.exec('reset role; set role service_role');
+  const settlements = await rpc('claim_direct_settlements');
+  const ppCapture = settlements.find((s) => s.bookingId === ppBooking.id && s.kind === 'capture');
+  assert.ok(ppCapture);
+  assert.equal(ppCapture.amountCents, 2000);
+  assert.equal(ppCapture.provider, 'paypal');
+  assert.equal(ppCapture.providerAuthorizationId, 'AUTH-REHEARSE1');
+  assert.equal((await rpc('complete_direct_settlement', ppCapture.queueId, 'CAPTURE-REHEARSE1')).recorded, true);
+  await db.exec('reset role');
+  assert.equal((await rows(`select payment_status from public.bookings where id='${ppBooking.id}'`))[0].payment_status, 'paid');
+
+  // Cash App ride: reference submitted, owner verifies, fare is marked authorized; zero-fee cancel voids it.
+  const caQuote = await mkQuote(48);
+  await asUser(rider);
+  const caBooking = (await rpc('create_booking_with_dispatch', caQuote, crypto.randomUUID(), 'cash_app', null)).booking;
+  const caPrepared = await rpc('prepare_direct_payment', caBooking.id, 'cash_app');
+  assert.equal(caPrepared.status, 'pending');
+  const caSubmitted = await rpc('submit_direct_payment_reference', caBooking.id, 'cash_app', 'CA-RIDE-REF1');
+  assert.equal(caSubmitted.status, 'pending_verification');
+  await db.exec('reset role; set role service_role');
+  const pendingRides = await rpc('list_pending_direct_verifications');
+  assert.ok(pendingRides.some((v) => v.kind === 'ride' && v.id === caPrepared.paymentId));
+  const verifiedRide = await rpc('resolve_cash_app_verification', 'ride', caPrepared.paymentId, true, driver);
+  assert.equal(verifiedRide.resolved, true);
+  assert.equal(verifiedRide.approved, true);
+  await asUser(driver);
+  assert.equal((await rpc('respond_to_booking', caBooking.id, 'accept')).status, 'assigned');
+  await asUser(rider);
+  assert.equal((await rpc('cancel_accepted_ride', caBooking.id, 'assigned', 0)).status, 'cancelled');
+  await db.exec('reset role');
+  assert.equal((await rows(`select payment_status from public.bookings where id='${caBooking.id}'`))[0].payment_status, 'cancelled');
+
   console.log("Passed migrations, gates, permissions, support, booking, simulated payment, eight cancellation cases, ride completion and Stripe fee earnings.");
 } catch (error) {
   console.error(error.message, error.position ?? "");
