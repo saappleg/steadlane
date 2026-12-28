@@ -1,10 +1,10 @@
 # Steadlane Android
 
-Native Android app for passengers and drivers. The app uses Kotlin, Jetpack Compose, and Material 3 Expressive with Steadlane’s green and neutral palette. Package name: `now.steadlane.app`. Beta version: `0.1.0-beta.30`.
+Native Android app for passengers and drivers. The app uses Kotlin, Jetpack Compose, and Material 3 Expressive with Steadlane’s green and neutral palette. Package name: `now.steadlane.app`. Beta version: `0.1.0-beta.31`.
 
 ## Service and account setup
 
-The app connects to the production Cloudflare Worker at `https://steadlane.sapplegater.workers.dev`. It fetches the Supabase project URL and publishable key from the public `/api/config` response. It does not contain a Supabase secret, Geoapify key, Stripe key, or service credential. Authenticated Worker requests use the signed-in user’s Supabase access token.
+The app connects to the production Cloudflare Worker at `https://steadlane.sapplegater.workers.dev`. It fetches the Supabase project URL and publishable key from the public `/api/config` response. It does not contain a Supabase secret, Google Maps API key, Stripe key, or service credential. Authenticated Worker requests use the signed-in user’s Supabase access token.
 
 Supabase sessions are encrypted at rest with a non-exportable Android Keystore key. Email confirmation and password recovery use browser redirects to the Worker website root. There is no Android app link callback: complete the email confirmation or password change in the browser, return to this app, and sign in. Supabase Auth’s redirect URL allowlist must include `https://steadlane.sapplegater.workers.dev/`; the live allowlist and signed-in native email flows have not been verified from this build environment.
 

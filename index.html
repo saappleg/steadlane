@@ -28,8 +28,8 @@
     <link rel="manifest" href="./manifest.webmanifest">
     <link rel="icon" type="image/svg+xml" href="./assets/steadlane-icon.svg">
     <link rel="apple-touch-icon" href="./assets/steadlane-icon.svg">
-    <link rel="stylesheet" href="./src/styles.css?v=26">
-    <script type="module" src="./src/app.js?v=39"></script>
+    <link rel="stylesheet" href="./src/styles.css?v=28">
+    <script type="module" src="./src/app.js?v=41"></script>
   </head>
   <body>
     <a class="skip-link" href="#main-content">Skip to main content</a>
@@ -462,6 +462,13 @@
                 </div>
 
                 <form id="ride-form" class="ride-form">
+                  <div id="saved-place-shortcuts" class="saved-place-shortcuts" hidden>
+                    <div class="saved-place-shortcuts__heading">
+                      <h3 id="saved-place-shortcuts-heading" class="saved-place-shortcuts__title">Saved destinations</h3>
+                      <p class="input-hint">Choose a saved place to fill your destination.</p>
+                    </div>
+                    <div id="saved-place-shortcuts-list" class="saved-place-shortcuts__list" role="group" aria-labelledby="saved-place-shortcuts-heading"></div>
+                  </div>
                   <div class="form-field location-field">
                     <label for="pickup">Pickup location</label>
                     <input
@@ -918,12 +925,6 @@
               <p id="ride-tracking-error" class="state-message state-message--error" role="alert" hidden>We couldn’t load your ride status. Try again.</p>
               <article id="ride-tracking-content" class="ride-tracking-content" data-booking-id aria-labelledby="ride-tracking-content-heading" hidden>
                 <h4 id="ride-tracking-content-heading">Current ride</h4>
-                <p id="ride-tracking-status" class="ride-tracking-lifecycle-status" role="status" aria-live="polite"></p>
-                <div id="tracking-meter" data-travel-meter hidden></div>
-                <div id="ride-tracking-pickup-fee" class="ride-tracking-controls" hidden>
-                  <p id="ride-tracking-pickup-fee-copy"></p>
-                  <button id="ride-tracking-pickup-fee-approve" class="button" type="button" hidden>Approve pickup fee</button>
-                </div>
                 <div class="map-shell ride-tracking-map-shell">
                   <div
                     id="ride-tracking-map"
@@ -933,14 +934,22 @@
                     aria-describedby="ride-tracking-map-status"
                   >
                     <p id="ride-tracking-map-loading" class="map-state" role="status" aria-live="polite" hidden>Loading ride map…</p>
-                    <p id="ride-tracking-map-status" class="map-state map-state--error" role="status" aria-live="polite" hidden>Map unavailable. Ride status and estimated arrival are still shown above.</p>
+                    <p id="ride-tracking-map-status" class="map-state map-state--error" role="status" aria-live="polite" hidden>Map unavailable. Ride status and estimated arrival are still shown below.</p>
                   </div>
+                  <div class="ride-tracking-map-summary" role="group" aria-label="Live ride summary">
+                    <p id="ride-tracking-status" class="ride-tracking-lifecycle-status" role="status" aria-live="polite"></p>
+                    <p class="ride-tracking-map-eta"><span>Estimated arrival</span> <strong id="ride-tracking-eta"></strong></p>
+                  </div>
+                </div>
+                <div id="tracking-meter" data-travel-meter hidden></div>
+                <div id="ride-tracking-pickup-fee" class="ride-tracking-controls" hidden>
+                  <p id="ride-tracking-pickup-fee-copy"></p>
+                  <button id="ride-tracking-pickup-fee-approve" class="button" type="button" hidden>Approve pickup fee</button>
                 </div>
                 <dl class="ride-tracking-details">
                   <div><dt>Route</dt><dd id="ride-tracking-route"></dd></div>
                   <div><dt>Pickup time</dt><dd id="ride-tracking-pickup-time"></dd></div>
                   <div><dt>Distance</dt><dd id="ride-tracking-distance"></dd></div>
-                  <div><dt>Estimated arrival</dt><dd id="ride-tracking-eta"></dd></div>
                   <div><dt>Driver</dt><dd id="ride-tracking-driver"></dd></div>
                   <div><dt>Last updated</dt><dd><time id="ride-tracking-content-updated"></time></dd></div>
                 </dl>
@@ -1034,6 +1043,9 @@
                   <button class="button button--quiet" type="button" data-history-book-again hidden>Book again</button>
                   <button class="button button--quiet" type="button" data-history-receipt hidden>Copy receipt</button>
                   <button class="button button--quiet" type="button" data-history-email-receipt hidden>Email receipt</button>
+                  <button class="button button--quiet" type="button" data-history-save-pickup hidden>Save pickup</button>
+                  <button class="button button--quiet" type="button" data-history-save-destination hidden>Save destination</button>
+                  <p data-history-place-status class="form-status" role="status" aria-live="polite" hidden></p>
                   <p data-history-receipt-status class="form-status" role="status" aria-live="polite" hidden></p>
                   <button class="button button--quiet" type="button" data-history-driver-details hidden>View assigned driver and vehicle</button>
                   <p data-history-driver-details-status class="form-status" role="status" aria-live="polite" hidden></p>
@@ -1720,6 +1732,29 @@
             <div class="request-actions">
               <button id="receipt-dialog-select" class="button button--primary" type="button">Select text</button>
               <button id="receipt-dialog-close" class="button button--quiet" type="button">Close</button>
+            </div>
+          </div>
+        </dialog>
+
+        <dialog id="save-history-place-dialog" class="history-save-dialog" aria-labelledby="save-history-place-heading" aria-describedby="save-history-place-address">
+          <div class="history-save-dialog__content">
+            <p class="step-label">Saved places</p>
+            <h2 id="save-history-place-heading">Save this place</h2>
+            <p id="save-history-place-address" class="history-save-dialog__address"></p>
+            <div class="form-field">
+              <label for="save-history-place-label">Label</label>
+              <input id="save-history-place-label" name="label" type="text" maxlength="30" placeholder="Home, Work, or another name" list="save-history-place-label-suggestions" autocomplete="off">
+              <datalist id="save-history-place-label-suggestions">
+                <option value="Home"></option>
+                <option value="Work"></option>
+              </datalist>
+              <p class="input-hint">Use a short name like Home or Work. You can save up to 6 places.</p>
+            </div>
+            <p id="save-history-place-error" class="form-error" role="alert" hidden></p>
+            <p id="save-history-place-status" class="form-status" role="status" aria-live="polite" hidden></p>
+            <div class="request-actions">
+              <button id="save-history-place-save" class="button button--primary" type="button">Save place</button>
+              <button id="save-history-place-cancel" class="button button--quiet" type="button">Cancel</button>
             </div>
           </div>
         </dialog>

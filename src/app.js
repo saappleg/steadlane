@@ -2,7 +2,7 @@ import { travelTime, elapsedLabel } from "./travel-time.js?v=32";
 import { createAuthClient } from "./auth.js?v=32";
 import { getLocale, quickMessageText as localizedQuickMessageText, t } from "./i18n.js";
 import { createBookingApi } from "./booking-api.js?v=28";
-import { createRouteMap } from "./map.js?v=32";
+import { createRouteMap } from "./map.js?v=34";
 
 const $ = (selector) => document.querySelector(selector);
 const $$ = (selector) => [...document.querySelectorAll(selector)];
@@ -63,6 +63,8 @@ const savedPlacesEmpty = $("#saved-places-empty");
 const savedPlacesForm = $("#saved-places-form");
 const savedPlacesAddButton = $("#saved-places-add");
 const savedPlacesStatus = $("#saved-places-status");
+const savedPlaceShortcuts = $("#saved-place-shortcuts");
+const savedPlaceShortcutsList = $("#saved-place-shortcuts-list");
 const quickPickupTimes = $("#quick-pickup-times");
 const cvgPickupHint = $("#cvg-pickup-hint");
 const shareTripButton = $("#share-trip-button");
@@ -206,6 +208,8 @@ const SUPPORT_INTRO_COPY = t("Send a message about your account or a ride. Ask S
 const SUPPORT_CLOSED_INTRO_COPY = t("In-app support is not open yet. Email Steadlane from the address on your account. If someone is in immediate danger, call 911.", "El soporte en la app aún no está abierto. Escribe a Steadlane desde la dirección de tu cuenta. Si alguien está en peligro inmediato, llama al 911.");
 let recentPlaces = [];
 let savedPlaces = [];
+let historyPlaceSave = null;
+let historyPlaceSaveBusy = false;
 const passengerSafetyByBooking = new Map();
 const passengerSafetyRequests = new Set();
 const driverSafetyByBooking = new Map();
@@ -1027,6 +1031,20 @@ function renderSavedPlaces() {
     item.append(label, actions);
     savedPlacesList.append(item);
   });
+  if (savedPlaceShortcuts && savedPlaceShortcutsList) {
+    savedPlaceShortcuts.hidden = savedPlaces.length === 0;
+    savedPlaceShortcutsList.replaceChildren();
+    savedPlaces.forEach((place, index) => {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "button button--quiet saved-place-shortcut";
+      button.textContent = place.name;
+      button.title = place.label;
+      button.dataset.savedPlaceShortcut = String(index);
+      button.setAttribute("aria-label", t(`Use saved place as destination: ${place.name}, ${place.label}`, `Usar lugar guardado como destino: ${place.name}, ${place.label}`));
+      savedPlaceShortcutsList.append(button);
+    });
+  }
 }
 
 function closeSavedPlaceForm() {
@@ -1060,6 +1078,41 @@ function openSavedPlaceForm() {
   $("#saved-place-label").focus();
 }
 
+function validateSavedPlaceLabel(label) {
+  if (!label || label.length > SAVED_PLACES_LABEL_MAX_LENGTH || /[\u0000-\u001f\u007f]/.test(label)) {
+    return t(`Enter a label from 1 to ${SAVED_PLACES_LABEL_MAX_LENGTH} characters.`, `Escribe una etiqueta de 1 a ${SAVED_PLACES_LABEL_MAX_LENGTH} caracteres.`);
+  }
+  return "";
+}
+
+function saveNamedSavedPlace(place, rawLabel) {
+  const label = String(rawLabel || "").trim();
+  const labelError = validateSavedPlaceLabel(label);
+  if (labelError) return { error: labelError, focusLabel: true };
+  const normalized = normalizeSavedPlaces([{ placeId: place?.placeId, label: place?.label, name: label }])[0];
+  if (!normalized) {
+    return { error: t("That place cannot be saved. Choose another address.", "Ese lugar no se puede guardar. Elige otra dirección.") };
+  }
+  const existingIndex = savedPlaces.findIndex((item) => item.name.toLowerCase() === label.toLowerCase());
+  const otherNameIndex = savedPlaces.findIndex((item) => item.placeId === normalized.placeId && item.name.toLowerCase() !== label.toLowerCase());
+  if (existingIndex < 0 && otherNameIndex >= 0) {
+    return {
+      error: t(`That address is already saved as “${savedPlaces[otherNameIndex].name}”. Use that label or remove it first.`, `Esa dirección ya está guardada como “${savedPlaces[otherNameIndex].name}”. Usa esa etiqueta o quítala primero.`),
+      focusLabel: true,
+    };
+  }
+  if (existingIndex < 0 && savedPlaces.length >= SAVED_PLACES_LIMIT) {
+    return { error: t(`You can save up to ${SAVED_PLACES_LIMIT} places. Remove one first.`, `Puedes guardar hasta ${SAVED_PLACES_LIMIT} lugares. Quita uno primero.`) };
+  }
+  if (existingIndex >= 0) {
+    savedPlaces[existingIndex] = normalized;
+  } else {
+    savedPlaces = [...savedPlaces, normalized];
+  }
+  persistSavedPlaces();
+  return { place: normalized, updated: existingIndex >= 0 };
+}
+
 function savePlaceFromForm(event) {
   event.preventDefault();
   if (!savedPlacesForm) return;
@@ -1072,36 +1125,16 @@ function savePlaceFromForm(event) {
     setFormError(errorEl, t("Choose a pickup or destination from the suggestions first.", "Elige primero una recogida o un destino de las sugerencias."));
     return;
   }
-  if (!label || label.length > SAVED_PLACES_LABEL_MAX_LENGTH || /[\u0000-\u001f\u007f]/.test(label)) {
-    setFormError(errorEl, t(`Enter a label from 1 to ${SAVED_PLACES_LABEL_MAX_LENGTH} characters.`, `Escribe una etiqueta de 1 a ${SAVED_PLACES_LABEL_MAX_LENGTH} caracteres.`));
-    labelInput.focus();
+  const result = saveNamedSavedPlace(selectedPlaces[kind], label);
+  if (result.error) {
+    setFormError(errorEl, result.error);
+    if (result.focusLabel) labelInput.focus();
     return;
   }
-  const place = { placeId: selectedPlaces[kind].placeId, label: selectedPlaces[kind].label, name: label };
-  const normalized = normalizeSavedPlaces([place])[0];
-  if (!normalized) {
-    setFormError(errorEl, t("That place cannot be saved. Choose another address.", "Ese lugar no se puede guardar. Elige otra dirección."));
-    return;
-  }
-  const existingIndex = savedPlaces.findIndex((item) => item.name.toLowerCase() === label.toLowerCase());
-  const otherNameIndex = savedPlaces.findIndex((item) => item.placeId === normalized.placeId && item.name.toLowerCase() !== label.toLowerCase());
-  if (existingIndex < 0 && otherNameIndex >= 0) {
-    setFormError(errorEl, t(`That address is already saved as “${savedPlaces[otherNameIndex].name}”. Use that label or remove it first.`, `Esa dirección ya está guardada como “${savedPlaces[otherNameIndex].name}”. Usa esa etiqueta o quítala primero.`));
-    labelInput.focus();
-    return;
-  }
-  if (existingIndex >= 0) {
-    savedPlaces[existingIndex] = normalized;
-  } else {
-    if (savedPlaces.length >= SAVED_PLACES_LIMIT) {
-      setFormError(errorEl, t(`You can save up to ${SAVED_PLACES_LIMIT} places. Remove one first.`, `Puedes guardar hasta ${SAVED_PLACES_LIMIT} lugares. Quita uno primero.`));
-      return;
-    }
-    savedPlaces = [...savedPlaces, normalized];
-  }
-  persistSavedPlaces();
   closeSavedPlaceForm();
-  setSavedPlacesStatus(existingIndex >= 0 ? t(`Updated saved place “${normalized.name}”.`, `Se actualizó el lugar guardado “${normalized.name}”.`) : t(`Saved “${normalized.name}”.`, `Se guardó “${normalized.name}”.`));
+  setSavedPlacesStatus(result.updated
+    ? t(`Updated saved place “${result.place.name}”.`, `Se actualizó el lugar guardado “${result.place.name}”.`)
+    : t(`Saved “${result.place.name}”.`, `Se guardó “${result.place.name}”.`));
 }
 
 function applySavedPlace(kind, index) {
@@ -3619,7 +3652,7 @@ function renderTrackingMap(booking, tracking) {
   mapLoading.hidden = false;
   mapStatus.hidden = true;
   if (!trackingRouteMap) {
-    mapStatus.textContent = t("Map unavailable. Ride status and estimated arrival are still shown above.", "Mapa no disponible. El estado del viaje y la llegada estimada se muestran arriba.");
+    mapStatus.textContent = t("Map unavailable. Ride status and estimated arrival are still shown below.", "Mapa no disponible. El estado del viaje y la llegada estimada se muestran abajo.");
     mapStatus.hidden = false;
     mapLoading.hidden = true;
     return;
@@ -3655,7 +3688,7 @@ function renderTrackingMap(booking, tracking) {
     }
   } catch {
     trackingRouteMap.clearRoute();
-    mapStatus.textContent = t("Map unavailable. Ride status and estimated arrival are still shown above.", "Mapa no disponible. El estado del viaje y la llegada estimada se muestran arriba.");
+    mapStatus.textContent = t("Map unavailable. Ride status and estimated arrival are still shown below.", "Mapa no disponible. El estado del viaje y la llegada estimada se muestran abajo.");
     mapStatus.hidden = false;
   } finally {
     mapLoading.hidden = true;
@@ -5876,6 +5909,18 @@ async function loadHistory({ quiet = false } = {}) {
         emailReceiptButton.hidden = !completed;
         emailReceiptButton.onclick = completed ? () => void emailRideReceipt(booking, receiptStatus, emailReceiptButton) : null;
       }
+      const savePickupButton = fragment.querySelector("[data-history-save-pickup]");
+      if (savePickupButton) {
+        savePickupButton.hidden = !completed;
+        savePickupButton.dataset.bookingId = booking.id;
+        savePickupButton.setAttribute("aria-label", t(`Save pickup: ${booking.pickupLabel || "pickup"}`, `Guardar recogida: ${booking.pickupLabel || t("Pickup", "Recogida")}`));
+      }
+      const saveDestinationButton = fragment.querySelector("[data-history-save-destination]");
+      if (saveDestinationButton) {
+        saveDestinationButton.hidden = !completed;
+        saveDestinationButton.dataset.bookingId = booking.id;
+        saveDestinationButton.setAttribute("aria-label", t(`Save destination: ${booking.destinationLabel || "destination"}`, `Guardar destino: ${booking.destinationLabel || t("Destination", "Destino")}`));
+      }
       if (completed && !trackedCompletedBookingIds.has(booking.id)) {
         trackedCompletedBookingIds.add(booking.id);
         trackFunnelEvent("ride_completed");
@@ -6510,7 +6555,156 @@ async function submitRideTipForm(event) {
   }
 }
 
+function bookingRouteEndpoints(booking) {
+  let geometry = booking?.routeGeometry;
+  if (typeof geometry === "string") {
+    try {
+      geometry = JSON.parse(geometry);
+    } catch {
+      geometry = null;
+    }
+  }
+  const coordinates = geometry?.type === "LineString" ? geometry.coordinates : null;
+  if (!Array.isArray(coordinates) || coordinates.length < 2) return null;
+  const readPoint = (coordinate) => {
+    if (!Array.isArray(coordinate) || coordinate.length < 2) return null;
+    const longitude = Number(coordinate[0]);
+    const latitude = Number(coordinate[1]);
+    if (!Number.isFinite(latitude) || !Number.isFinite(longitude) || latitude < -90 || latitude > 90 || longitude < -180 || longitude > 180) return null;
+    return { latitude, longitude };
+  };
+  const pickup = readPoint(coordinates[0]);
+  const destination = readPoint(coordinates[coordinates.length - 1]);
+  return pickup && destination ? { pickup, destination } : null;
+}
+
+function openHistoryPlaceDialog(button) {
+  const dialog = $("#save-history-place-dialog");
+  if (!dialog) return;
+  const bookingId = button.dataset.bookingId || button.closest(".history-item")?.dataset.bookingId;
+  const booking = historyBookings.get(bookingId);
+  if (!booking || String(booking.status || "").toLowerCase() !== "completed") return;
+  const kind = button.hasAttribute("data-history-save-pickup") ? "pickup" : "destination";
+  const endpoints = bookingRouteEndpoints(booking);
+  const address = (kind === "pickup" ? booking.pickupLabel : booking.destinationLabel) || "";
+  historyPlaceSave = { bookingId, kind, point: endpoints ? endpoints[kind] : null, returnFocus: button };
+  historyPlaceSaveBusy = false;
+  const addressEl = $("#save-history-place-address");
+  addressEl.textContent = t(
+    `${kind === "pickup" ? "Pickup" : "Destination"}: ${address || "Address unavailable"}`,
+    `${kind === "pickup" ? "Recogida" : "Destino"}: ${address || "Dirección no disponible"}`,
+  );
+  const labelInput = $("#save-history-place-label");
+  const errorEl = $("#save-history-place-error");
+  const statusEl = $("#save-history-place-status");
+  const saveButton = $("#save-history-place-save");
+  const cancelButton = $("#save-history-place-cancel");
+  labelInput.value = "";
+  labelInput.disabled = false;
+  saveButton.disabled = false;
+  cancelButton.disabled = false;
+  setFormError(errorEl, "");
+  statusEl.hidden = true;
+  if (!dialog.open) {
+    try {
+      dialog.showModal();
+    } catch {
+      historyPlaceSave = null;
+      return;
+    }
+  }
+  labelInput.focus();
+}
+
+function closeHistoryPlaceDialog() {
+  const dialog = $("#save-history-place-dialog");
+  if (dialog?.open) dialog.close();
+}
+
+async function saveHistoryPlace() {
+  const dialog = $("#save-history-place-dialog");
+  const request = historyPlaceSave;
+  if (!dialog?.open || !request || historyPlaceSaveBusy) return;
+  const labelInput = $("#save-history-place-label");
+  const errorEl = $("#save-history-place-error");
+  const statusEl = $("#save-history-place-status");
+  const saveButton = $("#save-history-place-save");
+  const label = labelInput.value.trim();
+  setFormError(errorEl, "");
+  statusEl.hidden = true;
+  const labelError = validateSavedPlaceLabel(label);
+  if (labelError) {
+    setFormError(errorEl, labelError);
+    labelInput.focus();
+    return;
+  }
+  if (!request.point) {
+    setFormError(errorEl, t("This ride does not have saved route details. Search for the address instead.", "Este viaje no tiene detalles de ruta guardados. Busca la dirección en su lugar."));
+    labelInput.focus();
+    return;
+  }
+  if (!navigator.onLine) {
+    setFormError(errorEl, t("Connect to the internet to save this place.", "Conéctate a internet para guardar este lugar."));
+    return;
+  }
+  if (!bookingApi) {
+    setFormError(errorEl, t("Saved places are not ready yet. Try again in a moment.", "Los lugares guardados aún no están listos. Inténtalo en un momento."));
+    return;
+  }
+  historyPlaceSaveBusy = true;
+  labelInput.disabled = true;
+  saveButton.disabled = true;
+  statusEl.hidden = false;
+  statusEl.textContent = t("Looking up this address…", "Buscando esta dirección…");
+  try {
+    const resolved = await bookingApi.lookupCoordinates(request.point.latitude, request.point.longitude);
+    if (historyPlaceSave !== request || !dialog.open) return;
+    const result = saveNamedSavedPlace({ placeId: resolved.placeId, label: resolved.label }, label);
+    if (result.error) {
+      setFormError(errorEl, result.error);
+      statusEl.hidden = true;
+      labelInput.disabled = false;
+      saveButton.disabled = false;
+      if (result.focusLabel) labelInput.focus();
+      return;
+    }
+    setSavedPlacesStatus(result.updated
+      ? t(`Updated saved place “${result.place.name}”.`, `Se actualizó el lugar guardado “${result.place.name}”.`)
+      : t(`Saved “${result.place.name}”.`, `Se guardó “${result.place.name}”.`));
+    const row = [...$$("#history-list .history-item")].find((item) => item.dataset.bookingId === request.bookingId);
+    const rowStatus = row?.querySelector("[data-history-place-status]");
+    if (rowStatus) {
+      const kindLabel = request.kind === "pickup" ? t("pickup", "recogida") : t("destination", "destino");
+      rowStatus.hidden = false;
+      rowStatus.textContent = result.updated
+        ? t(`Updated “${result.place.name}” as a ${kindLabel}.`, `Se actualizó “${result.place.name}” como ${kindLabel}.`)
+        : t(`Saved “${result.place.name}” as a ${kindLabel}.`, `Se guardó “${result.place.name}” como ${kindLabel}.`);
+    }
+    dialog.close();
+  } catch (error) {
+    if (historyPlaceSave !== request) return;
+    statusEl.hidden = true;
+    labelInput.disabled = false;
+    saveButton.disabled = false;
+    setFormError(errorEl, errorMessage(error, t("We couldn’t look up this address. Check your connection and try again.", "No pudimos buscar esta dirección. Revisa tu conexión e inténtalo de nuevo.")));
+  } finally {
+    if (historyPlaceSave === request) {
+      historyPlaceSaveBusy = false;
+      if (dialog.open) {
+        labelInput.disabled = false;
+        saveButton.disabled = false;
+        statusEl.hidden = true;
+      }
+    }
+  }
+}
+
 async function handleHistoryAction(event) {
+  const savePlaceButton = event.target.closest("[data-history-save-pickup], [data-history-save-destination]");
+  if (savePlaceButton && !savePlaceButton.hidden) {
+    openHistoryPlaceDialog(savePlaceButton);
+    return;
+  }
   const driverButton = event.target.closest("[data-history-driver-details]");
   if (driverButton && !driverButton.hidden) {
     const status = driverButton.parentElement.querySelector("[data-history-driver-details-status]");
@@ -8628,14 +8822,31 @@ async function initializeApplication() {
     hidden("#pricing-retry-button", false);
     signInButton.disabled = true;
   }
+  const mapLabels = {
+    mapLabel: t("Driving route map. Pickup is a circle, destination is a square, and the driver is a car.", "Mapa de la ruta de conducción. La recogida es un círculo, el destino es un cuadrado y el conductor es un coche."),
+    mapControls: t("Map controls", "Controles del mapa"),
+    readyStatus: t("Driving route map", "Mapa de la ruta de conducción"),
+    waitingStatus: t("Add a route to see the map.", "Añade una ruta para ver el mapa."),
+    mapErrorStatus: t("Map unavailable. Route still shown.", "Mapa no disponible. La ruta aún se muestra."),
+    zoomIn: t("Zoom in", "Acercar"),
+    zoomOut: t("Zoom out", "Alejar"),
+    fitRoute: t("Fit route", "Ajustar ruta"),
+    fitShort: t("Fit", "Ajustar"),
+    centerOnDriver: t("Center on driver", "Centrar en el conductor"),
+    centerShort: t("Center", "Centrar"),
+    expandMap: t("Expand map", "Ampliar mapa"),
+    expandShort: t("Expand", "Ampliar"),
+    closeExpandedMap: t("Close expanded map", "Cerrar mapa ampliado"),
+    closeShort: t("Close", "Cerrar"),
+  };
   try {
-    routeMap = routeMapElement ? createRouteMap(routeMapElement) : null;
+    routeMap = routeMapElement ? createRouteMap(routeMapElement, { controls: true, fullscreen: true, labels: mapLabels }) : null;
   } catch {
     routeMap = null;
   }
   try {
     const trackingMapElement = $("#ride-tracking-map");
-    trackingRouteMap = trackingMapElement ? createRouteMap(trackingMapElement) : null;
+    trackingRouteMap = trackingMapElement ? createRouteMap(trackingMapElement, { controls: true, fullscreen: true, labels: mapLabels }) : null;
   } catch {
     trackingRouteMap = null;
   }
@@ -9415,6 +9626,29 @@ $("#receipt-dialog-close").addEventListener("click", () => {
   const dialog = $("#receipt-dialog");
   if (dialog?.open) dialog.close();
 });
+$("#save-history-place-save")?.addEventListener("click", () => void saveHistoryPlace());
+$("#save-history-place-cancel")?.addEventListener("click", closeHistoryPlaceDialog);
+$("#save-history-place-label")?.addEventListener("keydown", (event) => {
+  if (event.key === "Enter" && !event.isComposing) {
+    event.preventDefault();
+    void saveHistoryPlace();
+  }
+});
+$("#save-history-place-dialog")?.addEventListener("click", (event) => {
+  if (event.target === event.currentTarget) closeHistoryPlaceDialog();
+});
+$("#save-history-place-dialog")?.addEventListener("close", () => {
+  const returnFocus = historyPlaceSave?.returnFocus;
+  historyPlaceSave = null;
+  historyPlaceSaveBusy = false;
+  const labelInput = $("#save-history-place-label");
+  const saveButton = $("#save-history-place-save");
+  const statusEl = $("#save-history-place-status");
+  if (labelInput) labelInput.disabled = false;
+  if (saveButton) saveButton.disabled = false;
+  if (statusEl) statusEl.hidden = true;
+  if (returnFocus?.isConnected) returnFocus.focus();
+});
 $("#pwa-update-button").addEventListener("click", () => window.location.reload());
 $("#recent-places-list").addEventListener("click", (event) => {
   const button = event.target.closest("[data-recent-place-kind]");
@@ -9451,6 +9685,11 @@ savedPlacesList?.addEventListener("click", (event) => {
   const button = event.target.closest("[data-saved-place-action]");
   if (!button) return;
   applySavedPlace(button.dataset.savedPlaceAction, Number(button.dataset.savedPlaceIndex));
+});
+savedPlaceShortcutsList?.addEventListener("click", (event) => {
+  const button = event.target.closest("[data-saved-place-shortcut]");
+  if (!button) return;
+  applySavedPlace("destination", Number(button.dataset.savedPlaceShortcut));
 });
 for (const button of $$("[data-quick-pickup]")) {
   button.addEventListener("click", () => {
@@ -9566,8 +9805,14 @@ window.setInterval(() => {
 }, 10000);
 
 window.setInterval(() => {
+  if (document.hidden || !navigator.onLine || passengerView.hidden || !driverTrackingEnabled || !selectedTrackingBookingId) return;
+  if ($("#passenger-history-panel").hidden) return;
+  void loadSelectedRideTracking({ quiet: true });
+}, 5_000);
+
+window.setInterval(() => {
   if (!navigator.onLine || passengerView.hidden || !driverTrackingEnabled || !selectedTrackingBookingId) return;
-  if ($("#passenger-history-panel").hidden && !areRideAlertsEnabled()) return;
+  if (!$("#passenger-history-panel").hidden || !areRideAlertsEnabled()) return;
   void loadSelectedRideTracking({ quiet: true });
 }, 15_000);
 

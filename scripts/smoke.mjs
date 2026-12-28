@@ -117,6 +117,33 @@ await check("GET /api/address?q=CVG finds the airport", async () => {
   return `${payload.suggestions.length} suggestion(s)`;
 });
 
+await check("Google static map proxy returns a private PNG", async () => {
+  const response = await request("/api/map/static?lat=39.1&lng=-84.5&zoom=13&width=400&height=240", {
+    headers: { accept: "image/png" },
+  });
+  const contentType = response.headers.get("content-type") || "";
+  const cacheControl = response.headers.get("cache-control") || "";
+  const bytes = response.status === 200 ? (await response.arrayBuffer()).byteLength : 0;
+  await response.body?.cancel();
+  assert(response.status === 200, `status ${response.status}`);
+  assert(/^image\//.test(contentType), `content-type ${contentType || "missing"}`);
+  assert(bytes > 1000, `image size ${bytes}`);
+  assert(/no-store/.test(cacheControl), `cache-control ${cacheControl || "missing"}`);
+  return `${contentType}, ${bytes} bytes`;
+});
+
+await check("Google reverse lookup returns a gp place", async () => {
+  const response = await request("/api/address/reverse?lat=39.1&lon=-84.5");
+  assert(response.status === 200, `status ${response.status}`);
+  const payload = await readJson(response);
+  assert(
+    typeof payload.place?.placeId === "string" && payload.place.placeId.startsWith("gp_"),
+    "placeId is not Google-prefixed",
+  );
+  assert(typeof payload.place?.label === "string" && payload.place.label.length > 0, "label missing");
+  return payload.place.label;
+});
+
 await check("GET / sends security headers", async () => {
   const response = await request("/", { headers: { accept: "text/html" } });
   assert(response.status === 200, `status ${response.status}`);
@@ -168,6 +195,20 @@ await check("GET /api/bookings/{id}/safety rejects anonymous callers", async () 
   await response.body?.cancel?.();
   assert(response.status === 401, `expected 401, got ${response.status}`);
   return "401";
+});
+
+await check("Quick message endpoint guard matches public config", async () => {
+  const configResponse = await request("/api/config");
+  assert(configResponse.status === 200, `config status ${configResponse.status}`);
+  const config = await readJson(configResponse);
+  const response = await request("/api/bookings/00000000-0000-0000-0000-000000000000/messages");
+  await response.body?.cancel();
+  if (config.rideMessagesEnabled) {
+    assert(response.status === 401, `expected 401 for anonymous quick messages, got ${response.status}`);
+    return "enabled, anonymous 401";
+  }
+  assert(response.status === 503, `expected 503 while quick messages are off, got ${response.status}`);
+  return "disabled, 503";
 });
 
 await check("GET /api/trip-share/bad rejects a bad token", async () => {

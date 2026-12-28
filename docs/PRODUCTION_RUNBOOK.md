@@ -20,7 +20,7 @@ Last updated: December 28, 2026. This runbook describes the live Worker at `http
 | `supportTicketsEnabled` | `false` |
 | `supportAssistantEnabled` | `false` |
 | `weeklyBookingsEnabled` | `false` |
-| `rideMessagesEnabled` (live after the December 27 deploy) | `false` (pending migration; messages endpoint returns 503) |
+| `rideMessagesEnabled` | `true` (quick-message migration applied; anonymous message calls return 401) |
 
 Other facts to check:
 
@@ -28,8 +28,12 @@ Other facts to check:
 - Top-level `vars` in `wrangler.jsonc` hold live settings, including `STRIPE_MODE: "live"`. The `previews` block uses test mode and keeps gates off. Never set a secret in either block.
 - `GET /api/rates` returned `provisional: true`: base $3, $1.20 per mile, $0.12 per minute, $5 minimum, $1 booking fee, $2 per stop, and $0.30 per minute of stop wait.
 - `ANDROID_LATEST_TAG` in `wrangler.jsonc` top-level vars is the fallback Android release tag for `/api/app/android/latest` and `/download/android`. Keep it equal to the newest published signed APK tag after a release. The Worker uses it only when the GitHub release feed and API both fail. The check ignores rate limits and server errors on the APK `HEAD` request.
-- The local `supabase/migrations/` folder has 27 files through `20261228000100_booking_stripe_fee.sql`. The hosted migration ledger was read on December 28, 2026. The Stripe-fee migration was applied as hosted migration `booking_stripe_fee` (version `20261228013357`). The quick-message migration is still pending. Check the ledger before any database change.
-- The language selector is live on `main`. Quick messages are deployed but stay hidden while `rideMessagesEnabled` is false; verify and apply the pending migration before turning them on.
+- The local `supabase/migrations/` folder has 27 files through `20261228000100_booking_stripe_fee.sql`. The hosted migration ledger was read on December 28, 2026. The Stripe-fee migration was applied as hosted migration `booking_stripe_fee` (version `20261228013357`). The quick-message migration was applied as hosted migration `booking_quick_messages` (version `20261228033500`). Check the ledger before any database change.
+- The language selector and preset in-ride quick messages are live on `main`. The quick-message table and RPCs are applied; `RIDE_MESSAGES_ENABLED` is `"true"` in top-level vars and stays `"false"` in Preview.
+- **Android release:** Version `0.1.0-beta.31` (`versionCode` 31) adds the map-first active ride view, Google Static Maps, and saved places. `ANDROID_LATEST_TAG` is `v0.1.0-beta.31`.
+- **Web cache versions (release candidate, verified after deploy):** live production served `app.js?v=39` after the December 28 Stripe-fee deploy. This release raises web assets to `styles.css?v=28`, `app.js?v=41`, `map.js?v=34`, and service worker cache `steadlane-shell-v42`. Recheck the live page after deploy.
+- **Ride map and saved places (release candidate, no migration):** web and Android active rides use a map-first view with zoom, fit, driver-center controls, A/B/numbered markers, a driver car badge, and an expanded or large live map. Saved destination shortcuts fill the destination field. Completed rides can save the pickup or destination by resolving the route endpoint through `GET /api/address/reverse` (Google Geocoding API); saved places stay device-only (localStorage on web, SharedPreferences on Android). Map backgrounds use Google Static Maps only; the legacy tile proxy route was removed. No database migration or new dependency is needed, and the Android version is `0.1.0-beta.31`.
+- **Google Maps Platform setup:** `GOOGLE_MAPS_API_KEY` is the only map provider secret. Enable Places API (New), Routes API, Maps Static API, and Geocoding API on the key, restrict it to those APIs, and set billing limits. Remove the retired `GEOAPIFY_API_KEY` secret from the Worker and local `.dev.vars`. Verify `/api/address?q=Cincinnati`, `/api/address/reverse?lat=39.1&lon=-84.5`, a route estimate, and a `/api/map/static` image after deploy.
 
 The checked-in state and Cloudflare runtime state can differ. Check `/api/config`, the Cloudflare dashboard, and Supabase before every release.
 
@@ -112,8 +116,8 @@ Set Worker secrets in the Cloudflare dashboard under the `steadlane` Worker's va
 | `SUPABASE_SECRET_KEY` | Supabase API keys, then Cloudflare Worker | Used by server RPCs, trip-share lookup, account export, and owner operations. Rotating it also invalidates trip-share links when `TRIP_SHARE_SECRET` is unset. |
 | `STRIPE_SECRET_KEY` | Stripe Dashboard, then Cloudflare Worker | Must match `STRIPE_MODE`. Live and test keys never cross environments. |
 | `STRIPE_WEBHOOK_SECRET` | Stripe webhook endpoint, then Cloudflare Worker | Keep all required events enabled: authorization, capture success/failure, cancellation, refund, and tip events. |
-| `GOOGLE_MAPS_API_KEY` | Google Cloud Console, then Cloudflare Worker | Restrict the key to the needed Places, Routes, and Maps APIs and set billing limits. |
-| `GEOAPIFY_API_KEY` | Geoapify dashboard, then Cloudflare Worker | Used for reverse geocoding, fallback lookup, and map tiles. |
+| `GOOGLE_MAPS_API_KEY` | Google Cloud Console, then Cloudflare Worker | Only map provider key. Restrict it to Places API (New), Routes API, Maps Static API, and Geocoding API; set billing limits. |
+| `GEOAPIFY_API_KEY` (retired) | Cloudflare Worker and local `.dev.vars` | Remove it. The Worker no longer reads this secret; search, reverse geocoding, routing, and maps use Google Maps Platform. |
 | `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT`, `VAPID_PUBLIC_KEY` | Generate a new web-push pair, update `VAPID_PRIVATE_KEY` as a secret and `VAPID_PUBLIC_KEY` as a public var, then deploy | Old browser push subscriptions stop working. Users must enable notifications again. Android FCM is separate. |
 | `FCM_SERVICE_ACCOUNT_JSON` | Firebase or Google Cloud service account, then Cloudflare Worker | Replace the whole JSON value. |
 | `ALERT_WEBHOOK_URL` | Alerts tool, then Cloudflare Worker | Optional. Use a dedicated channel. Confirm a test post works, then rotate by adding a new URL and revoking the old one. |
@@ -135,7 +139,7 @@ Support alerts also need `SUPPORT_ALERT_TO` and support gates. Email receipt tes
 
   The rehearsal uses PGlite with minimal Auth, Storage, migration-ledger, and cron fixtures. It does not prove hosted permissions, extensions, or dashboard settings.
 - **Stripe fee migration (applied December 28, 2026):** `supabase/migrations/20261228000100_booking_stripe_fee.sql` adds `bookings.stripe_fee_cents`, the service-only `record_booking_stripe_fee` RPC, and the updated `get_driver_earnings` RPC. It was applied to production as hosted migration `booking_stripe_fee` (version `20261228013357`). A read-only check confirmed `stripe_fee_cents` exists, `authenticated` and `anon` cannot select it, only `service_role` can execute `record_booking_stripe_fee`, and `get_driver_earnings` contains the take-home fields. Rollback: roll back the Worker before revoking the RPC or dropping the column. Keep the column while the new Worker is live.
-- **Quick messages activation (pending):** quick messages need both the new table/RPCs and the Worker switch. In order: (1) take or confirm a Supabase backup and review `supabase/migrations/20261227000100_booking_quick_messages.sql`; (2) confirm the hosted migration ledger and check that `private.booking_quick_messages` does not exist with a conflicting definition; (3) apply the migration as the database owner and verify the table is in schema `private` with RLS enabled and no grants to `public`, `anon`, `authenticated`, or `service_role` on the table, while only `authenticated` can execute the two RPCs; (4) deploy the Worker with `RIDE_MESSAGES_ENABLED` still off and confirm `/api/config` returns `rideMessagesEnabled: false`; (5) set `RIDE_MESSAGES_ENABLED` to `"true"` in a reviewed deploy or dashboard change. Rollback: set the switch off first; messages remain stored but hidden. Do not delete the migration/table data as a rollback step unless the owner approves. To test after activation, use a test passenger and driver account on an assigned ride, not live customers. With the switch off, `GET /api/bookings/{id}/messages` returns `503 ride_messages_not_enabled` before auth; with it on, anonymous calls return `401`.
+- **Quick messages applied December 28, 2026:** `supabase/migrations/20261227000100_booking_quick_messages.sql` was applied as hosted migration `booking_quick_messages` (version `20261228033500`) after confirming `private.booking_quick_messages` did not exist. Verification confirmed RLS is enabled, `public`, `anon`, `authenticated`, and `service_role` have no table grants, and only `authenticated` can execute `send_booking_quick_message` and `get_booking_quick_messages` (both `security definer` with `search_path = ''`). The Worker switch is `"true"` in top-level vars. Rollback: set the switch off first; messages remain stored but hidden. Do not delete the table data as a rollback step unless the owner approves. With the switch off, `GET /api/bookings/{id}/messages` returns `503 ride_messages_not_enabled` before auth; with it on, anonymous calls return `401`. To test after activation, use a test passenger and driver account on an assigned ride, not live customers.
 - Restoring a private production snapshot is a separate local command: `node scripts/rehearse.mjs --restore`. It reads a private sibling `recovery/` folder outside this repository. Never copy that folder or its data into the repository, chat, or build output.
 - The migration directory is source, not proof of the hosted ledger. Compare before applying anything. Do not replay old migrations from dated notes.
 
@@ -154,7 +158,7 @@ Support alerts also need `SUPPORT_ALERT_TO` and support gates. Email receipt tes
 - **Ops alert webhook:** set `ALERT_WEBHOOK_URL` as a Worker secret. The Worker posts JSON `{ "text": "..." }` for unhandled server errors, scheduled job failures, and client error events. Confirm the webhook receiver accepts POST over HTTPS. A webhook outage does not stop rides.
 - **Logs:** Worker logs are in the Cloudflare dashboard (Workers Logs). Funnel and error events from `POST /api/client-events` appear as structured `steadlane_client_event` lines. They carry no addresses, names, or tokens. Standard Cloudflare logs can include IP addresses. Set a retention period you can explain in the privacy notice.
 - **Support alerts:** when support is enabled, escalations go through Resend to `SUPPORT_ALERT_TO`. Support tickets and the support assistant are currently off, so the web app shows the `support@steadlane.now` email fallback and Android hides the Support tab.
-- **Provider budgets:** set budget alerts in Google Cloud for `GOOGLE_MAPS_API_KEY` and in Geoapify for `GEOAPIFY_API_KEY`. The Worker's `ADDRESS_DAILY_LIMIT` (default `5000`; `0` disables) is a soft best-effort daily counter, not an atomic quota. Address responses may also be cached best-effort for 12 hours. There is no CAPTCHA/Turnstile challenge in code; use Cloudflare WAF rules or dashboard alerts if abuse appears.
+- **Provider budgets:** set budget alerts in Google Cloud for the APIs enabled on `GOOGLE_MAPS_API_KEY`. The Worker's `ADDRESS_DAILY_LIMIT` (default `5000`; `0` disables) is a soft best-effort daily counter, not an atomic quota. Address responses may also be cached best-effort for 12 hours. There is no CAPTCHA/Turnstile challenge in code; use Cloudflare WAF rules or dashboard alerts if abuse appears.
 - **Deploy alerts:** enable Cloudflare notifications for failed builds and high Worker error rates. The repository does not send deploy failure notices itself.
 
 ## 10. Privacy and account requests
@@ -169,7 +173,7 @@ Support alerts also need `SUPPORT_ALERT_TO` and support gates. Email receipt tes
 
 Not included in this branch:
 
-- Quick messages use presets only; there is no free-text chat, read receipt, or message push notification. The feature stays hidden until the pending migration is applied and `RIDE_MESSAGES_ENABLED` is turned on.
+- Quick messages use presets only; there is no free-text chat, read receipt, or message push notification.
 - Spanish covers web and Android UI copy, static pages, and legal pages. Server-provided error/status text, API data values, and exported CSV headers remain in English. The language choice is not synced across devices or accounts.
 - Play Store distribution and Crashlytics crash reporting.
 - Splitting and bundling the large browser app file (`src/app.js`); there is still no build step.
@@ -178,4 +182,4 @@ Not included in this branch:
 - A CAPTCHA/Turnstile challenge for address search; only a soft budget and cache exist.
 - Flight-aware airport pickup lookup; the planner has quick pickup times but does not read flight status.
 
-Also still open from earlier notes: application of the pending quick-message migration, tip-settlement enablement review, support operations, weekly booking rollout, and on-device Android testing for the newest screens (including the language selector, quick-message panel, offer pay metrics, notifications, and completed-ride take-home pay).
+Also still open from earlier notes: tip-settlement enablement review, support operations, weekly booking rollout, and on-device Android testing for the newest screens (including the language selector, quick-message panel, map-first ride view, saved places, offer pay metrics, notifications, and completed-ride take-home pay).

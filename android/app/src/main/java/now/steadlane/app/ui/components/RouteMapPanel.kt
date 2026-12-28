@@ -1,9 +1,14 @@
 package now.steadlane.app.ui.components
 
 import android.graphics.BitmapFactory
+import android.graphics.Paint
+import android.graphics.Typeface
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -18,6 +23,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
@@ -27,18 +33,19 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import now.steadlane.app.AppGraph
 import now.steadlane.app.data.MapLocation
@@ -57,18 +64,18 @@ import kotlin.math.PI
 import kotlin.math.roundToInt
 
 private const val TILE_SIZE_DP = 256.0
-private const val MAX_TILES = 16
+private const val MAX_STATIC_MAP_SIZE = 640
 private const val MAX_MERCATOR_LATITUDE = 85.05112878
 
 private data class ProjectedPoint(val x: Double, val y: Double)
-private data class MapTile(val zoom: Int, val x: Int, val y: Int, val leftDp: Double, val topDp: Double)
-private data class TilePlan(
+private data class StaticMapPlan(
     val zoom: Int,
     val widthDp: Double,
     val heightDp: Double,
     val leftWorld: Double,
     val topWorld: Double,
-    val tiles: List<MapTile>,
+    val worldScaleX: Double,
+    val worldScaleY: Double,
     val route: List<ProjectedPoint>,
     val stops: List<ProjectedPoint>,
 )
@@ -82,118 +89,78 @@ internal fun RouteMapPanel(
     mapDescription: String,
     modifier: Modifier = Modifier,
     heightDp: Int = 236,
+    fillHeight: Boolean = false,
+    showControls: Boolean = false,
     overlay: (@Composable BoxScope.() -> Unit)? = null,
 ) {
     val language = LocalAppLanguage.current
     var size by remember { mutableStateOf(IntSize.Zero) }
+    var zoomDelta by remember(geometry, stops) { mutableStateOf(0) }
+    var centerOnDriver by remember(geometry, stops) { mutableStateOf(false) }
     val displayDensity = LocalDensity.current
     val colorScheme = MaterialTheme.colorScheme
     val widthDp = with(displayDensity) { size.width.toDp().value.toDouble() }
     val heightDpValue = with(displayDensity) { size.height.toDp().value.toDouble() }
-    val plan = remember(geometry, stops, driverLocation?.latitude, driverLocation?.longitude, widthDp, heightDpValue) {
-        if (widthDp > 0 && heightDpValue > 0) makePlan(geometry, stops, driverLocation, widthDp, heightDpValue) else null
+    val plan = remember(geometry, stops, driverLocation?.latitude, driverLocation?.longitude, widthDp, heightDpValue, zoomDelta, centerOnDriver) {
+        if (widthDp > 0 && heightDpValue > 0) makePlan(geometry, stops, driverLocation, widthDp, heightDpValue, zoomDelta, centerOnDriver) else null
     }
-    var tiles by remember { mutableStateOf<Map<Triple<Int, Int, Int>, androidx.compose.ui.graphics.ImageBitmap>>(emptyMap()) }
-    var mapFailed by remember(plan) { mutableStateOf(false) }
-    var loadedCount by remember(plan) { mutableStateOf(0) }
-    var mapLoading by remember(plan) { mutableStateOf(false) }
-
     val viewport = plan?.let {
-        val scale = (1 shl it.zoom) * TILE_SIZE_DP
-        val lng = (it.leftWorld + it.widthDp / 2) / scale * 360 - 180
-        val lat = Math.toDegrees(kotlin.math.atan(kotlin.math.sinh(Math.PI * (1 - 2 * (it.topWorld + it.heightDp / 2) / scale))))
-        "lat=$lat&lng=$lng&zoom=${it.zoom}&width=${it.widthDp.roundToInt()}&height=${it.heightDp.roundToInt()}"
+        val lng = (it.leftWorld + it.widthDp / 2) / it.worldScaleX * 360 - 180
+        val lat = Math.toDegrees(kotlin.math.atan(kotlin.math.sinh(Math.PI * (1 - 2 * (it.topWorld + it.heightDp / 2) / it.worldScaleY))))
+        val request = staticRequestSize(it.widthDp, it.heightDp)
+        "lat=$lat&lng=$lng&zoom=${it.zoom}&width=${request.first}&height=${request.second}"
     }
     var backgroundMap by remember(viewport) { mutableStateOf<androidx.compose.ui.graphics.ImageBitmap?>(null) }
-    var legacy by remember(viewport) { mutableStateOf(false) }
+    var mapFailed by remember(viewport) { mutableStateOf(false) }
+    var mapLoading by remember(viewport) { mutableStateOf(plan != null) }
     LaunchedEffect(viewport) {
-        val currentPlan = plan ?: return@LaunchedEffect
-        if (viewport == null) return@LaunchedEffect
+        val requested = viewport ?: return@LaunchedEffect
         mapLoading = true
+        mapFailed = false
         try {
-            val bytes = graph.api.loadMapImage(viewport)
-            if (bytes != null) {
-                backgroundMap = withContext(Dispatchers.Default) {
-                    requireNotNull(BitmapFactory.decodeByteArray(bytes, 0, bytes.size)).asImageBitmap()
-                }
+            val bytes = graph.api.loadMapImage(requested)
+            if (bytes == null) {
+                mapFailed = true
                 return@LaunchedEffect
             }
-            legacy = true
+            backgroundMap = withContext(Dispatchers.Default) {
+                requireNotNull(BitmapFactory.decodeByteArray(bytes, 0, bytes.size)).asImageBitmap()
+            }
         } catch (cancelled: kotlinx.coroutines.CancellationException) {
             throw cancelled
         } catch (_: Exception) {
             mapFailed = true
-            return@LaunchedEffect
         } finally {
-            mapLoading = false
-        }
-        val missing = currentPlan.tiles.filter { !tiles.containsKey(Triple(it.zoom, it.x, it.y)) }
-        if (missing.isEmpty()) {
-            loadedCount = currentPlan.tiles.size
-            mapFailed = false
-            mapLoading = false
-            return@LaunchedEffect
-        }
-        mapFailed = false
-        mapLoading = tiles.isEmpty()
-        val updated = tiles.toMutableMap()
-        coroutineScope {
-            val results = missing.map { tile ->
-                async(Dispatchers.IO) {
-                    runCatching {
-                        val bytes = graph.api.loadMapTile(tile.zoom, tile.x, tile.y)
-                        BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
-                            ?: throw IllegalStateException("Invalid map tile")
-                    }.map { image -> tile to image }
-                }
-            }.awaitAll()
-            results.forEach { result ->
-                result.getOrNull()?.let { (tile, image) ->
-                    updated[Triple(tile.zoom, tile.x, tile.y)] = image
-                }
-            }
-            // Keep the cache bounded while retaining tiles across smooth live updates.
-            tiles = if (updated.size > 64) updated.entries.toList().takeLast(48).associate { it.toPair() } else updated
-            loadedCount = currentPlan.tiles.count { tiles.containsKey(Triple(it.zoom, it.x, it.y)) }
-            mapFailed = loadedCount == 0 || results.any { it.isFailure }
             mapLoading = false
         }
     }
 
+    val containerModifier = if (fillHeight) {
+        modifier.fillMaxSize()
+    } else {
+        modifier.widthIn(max = 640.dp).fillMaxWidth().height(heightDp.dp)
+    }
     Box(
-        modifier = modifier
-            .widthIn(max = 640.dp)
-            .fillMaxWidth()
-            .height(heightDp.dp)
-            .semantics {
-                contentDescription = "$mapDescription " + translate(language, "Pickup is marked with a circle; the destination is marked with a square.", "La recogida está marcada con un círculo; el destino está marcado con un cuadrado.")
-            },
+        modifier = containerModifier.semantics {
+            contentDescription = "$mapDescription " + translate(
+                language,
+                "Pickup is marked A in a circle, the destination B in a square, stops are numbered, and the driver is shown as a car.",
+                "La recogida está marcada con A en un círculo, el destino con B en un cuadrado, las paradas están numeradas y el conductor se muestra como un auto.",
+            )
+        },
     ) {
         Canvas(
             modifier = Modifier
-                .fillMaxWidth()
-                .height(heightDp.dp)
+                .fillMaxSize()
                 .onSizeChanged { size = it },
         ) {
             drawRect(colorScheme.surfaceVariant)
             val currentPlan = plan ?: return@Canvas
             backgroundMap?.let { drawImage(image = it, dstSize = IntSize(this.size.width.roundToInt(), this.size.height.roundToInt())) }
-            if (legacy) currentPlan.tiles.forEach { tile ->
-                val image = tiles[Triple(tile.zoom, tile.x, tile.y)] ?: return@forEach
-                val left = (tile.leftDp * displayDensity.density).roundToInt()
-                val top = (tile.topDp * displayDensity.density).roundToInt()
-                val tilePx = (TILE_SIZE_DP * displayDensity.density).roundToInt()
-                drawImage(
-                    image = image,
-                    dstOffset = IntOffset(left, top),
-                    dstSize = IntSize(tilePx, tilePx),
-                )
-            }
 
-            val worldPixels = (1 shl currentPlan.zoom) * TILE_SIZE_DP
             fun toScreen(point: ProjectedPoint): Offset = Offset(
-                x = ((point.x * worldPixels - currentPlan.leftWorld) * displayDensity.density).toFloat(),
-                y = ((point.y * worldPixels - currentPlan.topWorld) * displayDensity.density).toFloat(),
+                x = ((point.x * currentPlan.worldScaleX - currentPlan.leftWorld) * displayDensity.density).toFloat(),
+                y = ((point.y * currentPlan.worldScaleY - currentPlan.topWorld) * displayDensity.density).toFloat(),
             )
 
             val routePath = Path()
@@ -212,30 +179,49 @@ internal fun RouteMapPanel(
                 style = Stroke(width = 5.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round),
             )
 
+            val labelPaint = Paint().apply {
+                textAlign = Paint.Align.CENTER
+                isAntiAlias = true
+                typeface = Typeface.DEFAULT_BOLD
+            }
+            fun drawMarkerLabel(text: String, center: Offset, color: Int, sizePx: Float) {
+                labelPaint.color = color
+                labelPaint.textSize = sizePx
+                val baseline = center.y - (labelPaint.ascent() + labelPaint.descent()) / 2f
+                drawContext.canvas.nativeCanvas.drawText(text, center.x, baseline, labelPaint)
+            }
+
             val first = toScreen(currentPlan.route.first())
             val last = toScreen(currentPlan.route.last())
-            drawCircle(Color.White, 9.dp.toPx(), first)
-            drawCircle(colorScheme.primary, 6.dp.toPx(), first)
-            val destinationSize = 18.dp.toPx()
+            val onPrimary = colorScheme.onPrimary.toArgb()
+            val primary = colorScheme.primary.toArgb()
+            // Pickup: A in a circle.
+            drawCircle(Color.White, 12.dp.toPx(), first)
+            drawCircle(colorScheme.primary, 9.5.dp.toPx(), first)
+            drawMarkerLabel("A", first, onPrimary, 10.dp.toPx())
+            // Destination: B in a rounded square.
+            val destinationSize = 24.dp.toPx()
             val destinationInset = destinationSize / 2f
             drawRoundRect(
                 color = Color.White,
                 topLeft = Offset(last.x - destinationInset, last.y - destinationInset),
                 size = androidx.compose.ui.geometry.Size(destinationSize, destinationSize),
-                cornerRadius = androidx.compose.ui.geometry.CornerRadius(4.dp.toPx()),
+                cornerRadius = androidx.compose.ui.geometry.CornerRadius(6.dp.toPx()),
             )
-            val destinationInnerSize = 12.dp.toPx()
+            val destinationInnerSize = 19.dp.toPx()
             val destinationInnerInset = destinationInnerSize / 2f
             drawRoundRect(
                 color = colorScheme.primary,
                 topLeft = Offset(last.x - destinationInnerInset, last.y - destinationInnerInset),
                 size = androidx.compose.ui.geometry.Size(destinationInnerSize, destinationInnerSize),
-                cornerRadius = androidx.compose.ui.geometry.CornerRadius(2.dp.toPx()),
+                cornerRadius = androidx.compose.ui.geometry.CornerRadius(4.dp.toPx()),
             )
+            drawMarkerLabel("B", last, onPrimary, 10.dp.toPx())
             currentPlan.stops.forEachIndexed { index, point ->
                 val position = toScreen(point)
-                drawCircle(Color.White, 8.dp.toPx(), position)
-                drawCircle(colorScheme.primary, 6.dp.toPx(), position)
+                drawCircle(Color.White, 9.5.dp.toPx(), position)
+                drawCircle(colorScheme.primary, 9.5.dp.toPx(), position, style = Stroke(width = 2.dp.toPx()))
+                drawMarkerLabel("${index + 1}", position, primary, 9.dp.toPx())
             }
 
             driverLocation?.let { location ->
@@ -245,8 +231,24 @@ internal fun RouteMapPanel(
                     while (adjustedX - center > 0.5) adjustedX -= 1.0
                     while (adjustedX - center < -0.5) adjustedX += 1.0
                     val screen = toScreen(ProjectedPoint(adjustedX, position.y))
-                    drawCircle(Color.White, 11.dp.toPx(), screen)
-                    drawCircle(colorScheme.tertiary, 7.dp.toPx(), screen)
+                    drawCircle(Color.White, 15.dp.toPx(), screen)
+                    drawCircle(colorScheme.primary, 15.dp.toPx(), screen, style = Stroke(width = 2.dp.toPx()))
+                    val carWidth = 9.dp.toPx()
+                    val carHeight = 16.dp.toPx()
+                    drawRoundRect(
+                        color = colorScheme.tertiary,
+                        topLeft = Offset(screen.x - carWidth / 2f, screen.y - carHeight / 2f),
+                        size = androidx.compose.ui.geometry.Size(carWidth, carHeight),
+                        cornerRadius = androidx.compose.ui.geometry.CornerRadius(3.dp.toPx()),
+                    )
+                    val glassWidth = 5.5.dp.toPx()
+                    val glassHeight = 4.dp.toPx()
+                    drawRoundRect(
+                        color = Color.White,
+                        topLeft = Offset(screen.x - glassWidth / 2f, screen.y - glassHeight / 2f - 1.dp.toPx()),
+                        size = androidx.compose.ui.geometry.Size(glassWidth, glassHeight),
+                        cornerRadius = androidx.compose.ui.geometry.CornerRadius(1.5.dp.toPx()),
+                    )
                 }
             }
         }
@@ -262,8 +264,7 @@ internal fun RouteMapPanel(
                 text = when {
                     plan == null -> translate(language, "Route unavailable", "Ruta no disponible")
                     mapLoading -> translate(language, "Loading route map…", "Cargando mapa de ruta…")
-                    loadedCount == 0 && mapFailed -> translate(language, "Map unavailable · route shown", "Mapa no disponible · ruta mostrada")
-                    mapFailed -> translate(language, "Some map tiles unavailable", "Algunos mosaicos del mapa no están disponibles")
+                    mapFailed -> translate(language, "Map unavailable · route shown", "Mapa no disponible · ruta mostrada")
                     else -> translate(language, "Driving route", "Ruta en auto")
                 },
                 modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp),
@@ -271,20 +272,93 @@ internal fun RouteMapPanel(
             )
         }
 
+        if (showControls && plan != null) {
+            Column(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(10.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+                horizontalAlignment = Alignment.End,
+            ) {
+                MapControlButton(
+                    label = "+",
+                    description = translate(language, "Zoom in", "Acercar"),
+                    enabled = zoomDelta < 5,
+                    onClick = { zoomDelta = (zoomDelta + 1).coerceAtMost(5) },
+                )
+                MapControlButton(
+                    label = "−",
+                    description = translate(language, "Zoom out", "Alejar"),
+                    enabled = zoomDelta > -4,
+                    onClick = { zoomDelta = (zoomDelta - 1).coerceAtLeast(-4) },
+                )
+                MapControlButton(
+                    label = translate(language, "Fit", "Ajustar"),
+                    description = translate(language, "Fit route", "Ajustar ruta"),
+                    enabled = zoomDelta != 0 || centerOnDriver,
+                    onClick = {
+                        zoomDelta = 0
+                        centerOnDriver = false
+                    },
+                )
+                if (driverLocation != null) {
+                    MapControlButton(
+                        label = translate(language, "Center", "Centrar"),
+                        description = translate(language, "Center on driver", "Centrar en el conductor"),
+                        enabled = true,
+                        onClick = {
+                            centerOnDriver = true
+                            if (zoomDelta < 1) zoomDelta = 1
+                        },
+                    )
+                }
+            }
+        }
+
         overlay?.invoke(this)
 
-        if (legacy) Surface(
+        if (backgroundMap != null) Surface(
             modifier = Modifier.align(androidx.compose.ui.Alignment.BottomEnd).padding(8.dp),
             color = colorScheme.surface.copy(alpha = 0.9f),
             shape = RoundedCornerShape(8.dp),
             shadowElevation = 0.dp,
         ) {
             Text(
-                "Geoapify · OpenMapTiles · OpenStreetMap contributors",
+                translate(language, "Map data © Google", "Datos del mapa © Google"),
                 modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp),
                 style = MaterialTheme.typography.labelMedium,
                 color = colorScheme.onSurface,
             )
+        }
+    }
+}
+
+@Composable
+private fun MapControlButton(
+    label: String,
+    description: String,
+    enabled: Boolean,
+    onClick: () -> Unit,
+) {
+    Surface(
+        onClick = onClick,
+        enabled = enabled,
+        modifier = Modifier
+            .height(48.dp)
+            .widthIn(min = 48.dp)
+            .semantics {
+                contentDescription = description
+                role = Role.Button
+            },
+        shape = RoundedCornerShape(10.dp),
+        color = MaterialTheme.colorScheme.surface,
+        contentColor = MaterialTheme.colorScheme.primary,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        tonalElevation = 0.dp,
+        shadowElevation = 0.dp,
+    ) {
+        Box(modifier = Modifier.padding(horizontal = 10.dp), contentAlignment = Alignment.Center) {
+            Text(label, style = MaterialTheme.typography.labelLarge, modifier = Modifier.clearAndSetSemantics {})
         }
     }
 }
@@ -400,7 +474,9 @@ private fun makePlan(
     driverLocation: MapLocation?,
     widthDp: Double,
     heightDp: Double,
-): TilePlan? {
+    zoomDelta: Int,
+    centerOnDriver: Boolean,
+): StaticMapPlan? {
     if (geometry.points.size !in 2..10_000) return null
     val projectedRoute = geometry.points.map { project(it.longitude, it.latitude) ?: return null }.toMutableList()
     for (index in 1 until projectedRoute.size) {
@@ -437,42 +513,32 @@ private fun makePlan(
     val padding = min(36.0, min(widthDp, heightDp) * 0.12).coerceAtLeast(18.0)
     val availableWidth = (widthDp - padding * 2).coerceAtLeast(64.0)
     val availableHeight = (heightDp - padding * 2).coerceAtLeast(64.0)
-    val fitScale = min(availableWidth / (spanX * TILE_SIZE_DP), availableHeight / (spanY * TILE_SIZE_DP))
-    var zoom = floor(ln(max(1.0, fitScale)) / ln(2.0)).toInt().coerceIn(2, 20)
+    val request = staticRequestSize(widthDp, heightDp)
+    val renderScaleX = widthDp / request.first
+    val renderScaleY = heightDp / request.second
+    val fitScale = min(
+        availableWidth / (spanX * TILE_SIZE_DP * renderScaleX),
+        availableHeight / (spanY * TILE_SIZE_DP * renderScaleY),
+    )
+    val zoom = (floor(ln(max(1.0, fitScale)) / ln(2.0)).toInt() + zoomDelta).coerceIn(2, 20)
+    val fitCenterX = (minX + maxX) / 2
+    val fitCenterY = (minY + maxY) / 2
+    val centerNormX = if (centerOnDriver && projectedDriver != null) projectedDriver.x else fitCenterX
+    val centerNormY = if (centerOnDriver && projectedDriver != null) projectedDriver.y else fitCenterY
+    val worldScaleX = (1 shl zoom) * TILE_SIZE_DP * renderScaleX
+    val worldScaleY = (1 shl zoom) * TILE_SIZE_DP * renderScaleY
+    val leftWorld = centerNormX * worldScaleX - widthDp / 2
+    val topWorld = centerNormY * worldScaleY - heightDp / 2
+    return StaticMapPlan(zoom, widthDp, heightDp, leftWorld, topWorld, worldScaleX, worldScaleY, projectedRoute, projectedStops)
+}
 
-    fun tileCoordinates(level: Int): List<Triple<Int, Int, Pair<Double, Double>>> {
-        val scale = (1 shl level) * TILE_SIZE_DP
-        val centerX = ((minX + maxX) / 2) * scale
-        val centerY = ((minY + maxY) / 2) * scale
-        val leftWorld = centerX - widthDp / 2
-        val topWorld = centerY - heightDp / 2
-        val firstX = floor(leftWorld / TILE_SIZE_DP).toInt()
-        val lastX = floor((centerX + widthDp / 2) / TILE_SIZE_DP).toInt()
-        val firstY = floor(topWorld / TILE_SIZE_DP).toInt().coerceAtLeast(0)
-        val lastY = floor((centerY + heightDp / 2) / TILE_SIZE_DP).toInt().coerceAtMost((1 shl level) - 1)
-        val rows = (firstY..lastY).toList()
-        val columns = (firstX..lastX).toList()
-        return rows.flatMap { tileY -> columns.map { tileX ->
-            Triple(tileX, tileY, Pair(tileX * TILE_SIZE_DP - leftWorld, tileY * TILE_SIZE_DP - topWorld))
-        } }
-    }
-
-    var coords = tileCoordinates(zoom)
-    while (coords.size > MAX_TILES && zoom > 2) {
-        zoom -= 1
-        coords = tileCoordinates(zoom)
-    }
-    val scale = (1 shl zoom) * TILE_SIZE_DP
-    val centerX = ((minX + maxX) / 2) * scale
-    val centerY = ((minY + maxY) / 2) * scale
-    val leftWorld = centerX - widthDp / 2
-    val topWorld = centerY - heightDp / 2
-    val tileCount = 1 shl zoom
-    val tiles = coords.take(MAX_TILES).map { (tileX, tileY, offset) ->
-        val wrappedX = ((tileX % tileCount) + tileCount) % tileCount
-        MapTile(zoom, wrappedX, tileY, offset.first, offset.second)
-    }
-    return TilePlan(zoom, widthDp, heightDp, leftWorld, topWorld, tiles, projectedRoute, projectedStops)
+private fun staticRequestSize(widthDp: Double, heightDp: Double): Pair<Int, Int> {
+    val longest = max(widthDp, heightDp).coerceAtLeast(1.0)
+    val scale = min(1.0, MAX_STATIC_MAP_SIZE / longest)
+    return Pair(
+        (widthDp * scale).roundToInt().coerceIn(1, MAX_STATIC_MAP_SIZE),
+        (heightDp * scale).roundToInt().coerceIn(1, MAX_STATIC_MAP_SIZE),
+    )
 }
 
 private fun project(longitude: Double, latitude: Double): ProjectedPoint? {

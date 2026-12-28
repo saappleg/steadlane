@@ -6,6 +6,8 @@ import now.steadlane.app.data.DriverEarnings
 import now.steadlane.app.data.EarningsRow
 import now.steadlane.app.data.EarningsSummary
 import now.steadlane.app.data.PlaceSuggestion
+import now.steadlane.app.data.RouteGeometry
+import now.steadlane.app.data.RoutePoint
 import now.steadlane.app.data.TransferredTipEarnings
 import now.steadlane.app.data.TransferredTipRow
 import now.steadlane.app.data.TransferredTipSummary
@@ -68,6 +70,40 @@ class PassengerToolsTest {
         assertEquals(MAX_SAVED_PLACES, addOrReplaceSavedPlace(places, "place 1", place.copy(placeId = "gp_new"))!!.size)
         assertEquals(emptyList<SavedPlace>(), decodeSavedPlaces("not json"))
         assertEquals(emptyList<SavedPlace>(), decodeSavedPlaces("[]"))
+    }
+
+    @Test
+    fun rideEndpointUsesRouteEndsAndRejectsInvalidGeometry() {
+        val geometry = RouteGeometry(
+            listOf(
+                RoutePoint(longitude = -84.5, latitude = 39.1),
+                RoutePoint(longitude = -84.6, latitude = 39.05),
+            ),
+        )
+        assertEquals(RideEndpoint(39.1, -84.5), rideEndpoint(geometry, forPickup = true))
+        assertEquals(RideEndpoint(39.05, -84.6), rideEndpoint(geometry, forPickup = false))
+        assertNull(rideEndpoint(null, forPickup = true))
+        assertNull(rideEndpoint(RouteGeometry(emptyList()), forPickup = true))
+        assertNull(rideEndpoint(RouteGeometry(listOf(RoutePoint(-84.5, 39.1))), forPickup = false))
+        assertNull(rideEndpoint(RouteGeometry(listOf(RoutePoint(-84.5, Double.NaN), RoutePoint(-84.6, 39.05))), forPickup = true))
+        assertNull(rideEndpoint(RouteGeometry(listOf(RoutePoint(-84.5, 39.1), RoutePoint(-84.6, 91.0))), forPickup = false))
+        assertNull(rideEndpoint(RouteGeometry(listOf(RoutePoint(181.0, 39.1), RoutePoint(-84.6, 39.05))), forPickup = true))
+    }
+
+    @Test
+    fun savedPlaceFailureMatchesPlannerRules() {
+        val place = PlaceSuggestion("gp_home", "123 Main St, Cincinnati, OH", 39.1, -84.5)
+        val existing = listOf(SavedPlace("Home", place))
+        assertEquals(SavedPlaceFailure.InvalidLabel, savedPlaceFailure(existing, "   ", place))
+        assertEquals(SavedPlaceFailure.InvalidLabel, savedPlaceFailure(existing, "x".repeat(MAX_SAVED_PLACE_LABEL_LENGTH + 1), place))
+        assertEquals(SavedPlaceFailure.InvalidPlace, savedPlaceFailure(existing, "Home", place.copy(latitude = Double.NaN)))
+        assertNull(savedPlaceFailure(existing, "home", place.copy(placeId = "gp_other")))
+        var full = emptyList<SavedPlace>()
+        (1..MAX_SAVED_PLACES).forEach { index ->
+            full = addOrReplaceSavedPlace(full, "Place $index", place.copy(placeId = "gp_$index"))!!
+        }
+        assertEquals(SavedPlaceFailure.LimitReached, savedPlaceFailure(full, "Place 7", place.copy(placeId = "gp_7")))
+        assertNull(savedPlaceFailure(full, "place 1", place.copy(placeId = "gp_new")))
     }
 
     @Test

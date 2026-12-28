@@ -285,7 +285,8 @@ internal fun PassengerPlanScreen(
     var loading by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
-    val appLocale = appLocaleFor(LocalAppLanguage.current)
+    val language = LocalAppLanguage.current
+    val appLocale = appLocaleFor(language)
     val lifecycleOwner = LocalLifecycleOwner.current
     var activeRide by remember { mutableStateOf<Booking?>(null) }
     val savedPlacesStore = remember(context) { SavedPlacesStore(context) }
@@ -492,6 +493,34 @@ internal fun PassengerPlanScreen(
                 ),
             )
             SolidPanel {
+                if (savedPlaces.isNotEmpty()) {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            trNow("Saved destinations", "Destinos guardados"),
+                            style = MaterialTheme.typography.titleLarge,
+                            modifier = Modifier.semantics { heading() },
+                        )
+                        Text(
+                            trNow("Tap a saved place to fill your destination.", "Toca un lugar guardado para llenar tu destino."),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            savedPlaces.forEach { saved ->
+                                OutlinedButton(
+                                    onClick = { useSavedPlace(saved, forPickup = false) },
+                                    modifier = Modifier.height(48.dp).semantics {
+                                        contentDescription = trNow("Use ${saved.label} as destination", "Usar ${saved.label} como destino")
+                                    },
+                                ) { Text(saved.label) }
+                            }
+                        }
+                    }
+                    Divider(color = MaterialTheme.colorScheme.outlineVariant)
+                }
                 Text(
                     trNow("Choose your stops", "Elige tus paradas"),
                     style = MaterialTheme.typography.titleLarge,
@@ -687,24 +716,19 @@ internal fun PassengerPlanScreen(
                         if (place == null) {
                             savedPlaceError = trNow("Choose a pickup or destination from search results first.", "Primero elige una recogida o un destino de los resultados de búsqueda.")
                         } else {
-                            val updated = addOrReplaceSavedPlace(savedPlaces, savedPlaceLabel, place)
-                            if (updated == null) {
-                                savedPlaceError = when {
-                                    normalizeSavedPlaceLabel(savedPlaceLabel) == null -> trNow(
-                                        "Enter a label from 1 to $MAX_SAVED_PLACE_LABEL_LENGTH characters.",
-                                        "Escribe una etiqueta de 1 a $MAX_SAVED_PLACE_LABEL_LENGTH caracteres.",
-                                    )
-                                    savedPlaces.size >= MAX_SAVED_PLACES && savedPlaces.none { it.label.equals(savedPlaceLabel.trim(), ignoreCase = true) } -> trNow(
-                                        "You can save up to $MAX_SAVED_PLACES places. Remove one first.",
-                                        "Puedes guardar hasta $MAX_SAVED_PLACES lugares. Elimina uno primero.",
-                                    )
-                                    else -> trNow("This place could not be saved.", "No se pudo guardar este lugar.")
-                                }
+                            val failure = savedPlaceFailure(savedPlaces, savedPlaceLabel, place)
+                            if (failure != null) {
+                                savedPlaceError = savedPlaceFailureMessage(language, failure)
                             } else {
-                                savedPlaces = updated
-                                savedPlacesStore.save(updated)
-                                savedPlaceTarget = null
-                                savedPlaceError = null
+                                val updated = addOrReplaceSavedPlace(savedPlaces, savedPlaceLabel, place)
+                                if (updated == null) {
+                                    savedPlaceError = savedPlaceFailureMessage(language, SavedPlaceFailure.InvalidPlace)
+                                } else {
+                                    savedPlaces = updated
+                                    savedPlacesStore.save(updated)
+                                    savedPlaceTarget = null
+                                    savedPlaceError = null
+                                }
                             }
                         }
                     },

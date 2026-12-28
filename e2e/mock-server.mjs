@@ -332,11 +332,29 @@ async function handleApi(req, res, url) {
   if (pathname === "/api/address" && method === "GET") {
     return json(res, 200, { suggestions: addressSuggestions(url.searchParams.get("q")) });
   }
+  if (pathname === "/api/address/reverse" && method === "GET") {
+    const latitude = Number(url.searchParams.get("lat"));
+    const longitude = Number(url.searchParams.get("lon"));
+    if (!Number.isFinite(latitude) || !Number.isFinite(longitude)) {
+      return json(res, 400, { error: { code: "invalid_location", message: "A valid location is required." } });
+    }
+    const nearAirport = Math.abs(latitude - 39.0489) < 0.03;
+    return json(res, 200, {
+      place: {
+        placeId: nearAirport ? "gp_e2e_cvg" : "gp_e2e_union",
+        label: nearAirport
+          ? "Cincinnati/Northern Kentucky International Airport (CVG), 2939 Terminal Dr, Hebron, KY 41048, USA"
+          : "Cincinnati Union Terminal, 1301 Western Ave, Cincinnati, OH 45203, USA",
+        latitude,
+        longitude,
+      },
+    });
+  }
   if (pathname === "/api/route-quote" && method === "POST") {
     if (!(await readJsonBody(req))) return json(res, 400, { error: { code: "invalid_json", message: "Invalid request." } });
     return json(res, 200, routeQuotePayload());
   }
-  if (pathname.startsWith("/api/map/") && method === "GET") {
+  if (pathname === "/api/map/static" && method === "GET") {
     res.writeHead(200, {
       "content-type": "image/png",
       "cache-control": "no-store",
@@ -357,10 +375,10 @@ async function handleApi(req, res, url) {
         status: "driver_en_route",
         pickupAt: activeBooking().pickup_at,
         driverName: "Sam Driver",
-        location: null,
-        distanceMeters: null,
-        etaSeconds: null,
-        etaUpdatedAt: null,
+        location: { latitude: 39.06, longitude: -84.6, recordedAt: isoFromNow(-0.2) },
+        distanceMeters: 2400,
+        etaSeconds: 420,
+        etaUpdatedAt: isoFromNow(-0.2),
         activity: [],
       },
     });

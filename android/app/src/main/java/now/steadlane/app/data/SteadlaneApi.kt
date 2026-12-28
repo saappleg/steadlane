@@ -544,6 +544,27 @@ class SteadlaneApi internal constructor(
             }
     }
 
+    suspend fun lookupCoordinates(latitude: Double, longitude: Double): PlaceSuggestion {
+        require(latitude.isFinite() && longitude.isFinite() && latitude in -90.0..90.0 && longitude in -180.0..180.0) {
+            "A valid location is required."
+        }
+        val path = "/api/address/reverse?lat=${latitude.toString().encodeURLParameter()}&lon=${longitude.toString().encodeURLParameter()}"
+        val place = requiredObject(request(path, authRequired = false), "place")
+        val placeId = place.stringOrNull("placeId")?.trim()
+            ?.takeIf { it.isNotEmpty() && it.length <= 240 }
+            ?: throw IllegalStateException("Steadlane returned an invalid place.")
+        val label = place.stringOrNull("label")?.trim()
+            ?.takeIf { it.isNotEmpty() && it.length <= 320 && it.none { ch -> ch.isISOControl() } }
+            ?: throw IllegalStateException("Steadlane returned an invalid place.")
+        val resolvedLatitude = place.doubleOrNull("latitude")
+            ?.takeIf { it.isFinite() && it in -90.0..90.0 }
+            ?: throw IllegalStateException("Steadlane returned an invalid place.")
+        val resolvedLongitude = place.doubleOrNull("longitude")
+            ?.takeIf { it.isFinite() && it in -180.0..180.0 }
+            ?: throw IllegalStateException("Steadlane returned an invalid place.")
+        return PlaceSuggestion(placeId, label, resolvedLatitude, resolvedLongitude)
+    }
+
     suspend fun createRouteQuote(
         pickup: PlaceSuggestion,
         destination: PlaceSuggestion,
@@ -1289,15 +1310,6 @@ class SteadlaneApi internal constructor(
         if (response.status.value == 204) return null
         check(response.status.isSuccess())
         return response.body<ByteArray>()
-    }
-
-    suspend fun loadMapTile(zoom: Int, x: Int, y: Int): ByteArray {
-        require(zoom in 0..20)
-        val tileCount = 1 shl zoom
-        require(x in 0 until tileCount && y in 0 until tileCount)
-        val response = rawRequest("/api/map/$zoom/$x/$y.png", Method.GET, authRequired = false)
-        if (!response.status.isSuccess()) throw IllegalStateException("Map tiles are unavailable.")
-        return response.body()
     }
 
     private suspend fun request(
