@@ -1,7 +1,7 @@
 import { travelTime, elapsedLabel } from "./travel-time.js?v=32";
 import { createAuthClient } from "./auth.js?v=32";
 import { getLocale, quickMessageText as localizedQuickMessageText, t } from "./i18n.js";
-import { createBookingApi } from "./booking-api.js?v=26";
+import { createBookingApi } from "./booking-api.js?v=27";
 import { createRouteMap } from "./map.js?v=32";
 
 const $ = (selector) => document.querySelector(selector);
@@ -6752,17 +6752,34 @@ function driverPayPerMileLabel(cents, currency) {
   return `${formatCurrency(cents / 100, currency)}/mi`;
 }
 
+function driverOfferTotalCopy(offer) {
+  const money = (cents) => formatCurrency(cents / 100, offer.currency);
+  const feeNote = t(
+    `After ${money(offer.feesCents)} fees: ${money(offer.bookingFeeCents)} booking fee + ${money(offer.stripeFeeCents)} est. Stripe fee.`,
+    `Después de ${money(offer.feesCents)} en cargos: ${money(offer.bookingFeeCents)} de cargo de reserva + ${money(offer.stripeFeeCents)} de comisión est. de Stripe.`,
+  );
+  const pickupFeeNote = offer.pickupFeeCents > 0 && !offer.pickupFeeApproved
+    ? t(
+      ` Includes the ${money(offer.pickupFeeCents)} pickup fee if the passenger approves it.`,
+      ` Incluye el cargo de recogida de ${money(offer.pickupFeeCents)} si el pasajero lo aprueba.`,
+    )
+    : "";
+  return {
+    total: money(offer.total.payCents),
+    totalNote: `${feeNote}${pickupFeeNote}`,
+  };
+}
+
 function driverOfferPayCopy(offer) {
+  const { total, totalNote } = driverOfferTotalCopy(offer);
   const hourly = offer.total.payPerHourCents == null
     ? t("Unavailable", "No disponible")
     : driverPayHourlyLabel(offer.total.payPerHourCents, offer.currency);
-  const hours = Math.max(1, Math.round(offer.total.durationMinutes));
-  const hourlyNote = offer.pickupFeeCents > 0 && !offer.pickupFeeApproved
-    ? t(
-      `Gross pay for about ${hours} min (drive to pickup plus trip). Includes the ${formatCurrency(offer.pickupFeeCents / 100, offer.currency)} pickup fee if the passenger approves it.`,
-      `Pago bruto por unos ${hours} min (ida a la recogida más viaje). Incluye el cargo de recogida de ${formatCurrency(offer.pickupFeeCents / 100, offer.currency)} si el pasajero lo aprueba.`,
-    )
-    : t(`Gross pay for about ${hours} min (drive to pickup plus trip).`, `Pago bruto por unos ${hours} min (ida a la recogida más viaje).`);
+  const minutes = Math.max(1, Math.round(offer.total.durationMinutes));
+  const hourlyNote = t(
+    `${minutes} min: pickup drive + trip. Before tips.`,
+    `${minutes} min: ida a la recogida + viaje. Antes de propinas.`,
+  );
   const perMile = (cents) => cents == null ? t("Unavailable", "No disponible") : driverPayPerMileLabel(cents, offer.currency);
   const mile = offer.total.payPerMileCents == null
     ? t("Unavailable", "No disponible")
@@ -6772,11 +6789,11 @@ function driverOfferPayCopy(offer) {
     );
   const mileNote = offer.pickupFeeCents > 0 && !offer.pickupFeeApproved
     ? t(
-      `Includes the ${formatCurrency(offer.pickupFeeCents / 100, offer.currency)} pickup fee if the passenger approves it.`,
-      `Incluye el cargo de recogida de ${formatCurrency(offer.pickupFeeCents / 100, offer.currency)} si el pasajero lo aprueba.`,
+      `Trip and total are after fees. Includes the ${formatCurrency(offer.pickupFeeCents / 100, offer.currency)} pickup fee if the passenger approves it.`,
+      `Viaje y total después de cargos. Incluye el cargo de recogida de ${formatCurrency(offer.pickupFeeCents / 100, offer.currency)} si el pasajero lo aprueba.`,
     )
-    : t("Gross pay before tips.", "Pago bruto antes de propinas.");
-  return { hourly, hourlyNote, mile, mileNote };
+    : t("Trip and total are after fees. Before tips.", "Viaje y total después de cargos. Antes de propinas.");
+  return { total, totalNote, hourly, hourlyNote, mile, mileNote };
 }
 
 function renderDriverBookings(bookings) {
@@ -6844,6 +6861,20 @@ function renderDriverBookings(bookings) {
         driverRouteEstimateRequests.has(booking.id) ? t("Finding road distance and ETA…", "Buscando la distancia y el tiempo por carretera…") :
           estimate?.route ? t("Origin sent once through Steadlane to the routing provider. It is not stored as ride tracking.", "Origen enviado una vez a través de Steadlane al proveedor de rutas. No se guarda como seguimiento del viaje.") : "");
     const offerPay = estimate?.offer || null;
+    const totalPay = offerPay || booking.offerBase || null;
+    const offerTotal = fragment.querySelector("[data-driver-offer-total]");
+    const offerTotalNote = fragment.querySelector("[data-driver-offer-total-note]");
+    if (totalPay) {
+      const totalCopy = driverOfferTotalCopy(totalPay);
+      offerTotal.textContent = totalCopy.total;
+      offerTotalNote.textContent = totalCopy.totalNote;
+      offerTotalNote.hidden = false;
+    } else {
+      offerTotal.textContent = canEstimateRoute && driverRouteEstimatesEnabled
+        ? t("Estimate the road route to see take-home pay.", "Estima la ruta por carretera para ver el pago neto.")
+        : t("Not available for this ride.", "No disponible para este viaje.");
+      offerTotalNote.hidden = true;
+    }
     const offerHourly = fragment.querySelector("[data-driver-offer-hourly]");
     const offerHourlyNote = fragment.querySelector("[data-driver-offer-hourly-note]");
     const offerMile = fragment.querySelector("[data-driver-offer-mile]");
@@ -6857,9 +6888,9 @@ function renderDriverBookings(bookings) {
       offerMileNote.textContent = copy.mileNote;
       offerMileNote.hidden = false;
     } else if (canEstimateRoute && driverRouteEstimatesEnabled) {
-      offerHourly.textContent = t("Estimate the road route to see pay per hour.", "Estima la ruta por carretera para ver el pago por hora.");
+      offerHourly.textContent = t("Estimate the road route to see take-home pay per hour.", "Estima la ruta por carretera para ver el pago neto por hora.");
       offerHourlyNote.hidden = true;
-      offerMile.textContent = t("Estimate the road route to see pay per mile for the pickup leg and the trip.", "Estima la ruta por carretera para ver el pago por milla de la ida a la recogida y del viaje.");
+      offerMile.textContent = t("Estimate the road route to see take-home pay per mile for the pickup leg and the trip.", "Estima la ruta por carretera para ver el pago neto por milla de la ida a la recogida y del viaje.");
       offerMileNote.hidden = true;
     } else {
       offerHourly.textContent = t("Not available for this ride.", "No disponible para este viaje.");
@@ -7147,20 +7178,37 @@ function showDriverOfferDialog(bookings) {
     const tripCopy = Number.isFinite(tripMiles) && Number.isFinite(tripMinutes)
       ? t(`${tripMiles.toFixed(1)} mi · ${Math.round(tripMinutes)} min trip`, `${tripMiles.toFixed(1)} mi · ${Math.round(tripMinutes)} min de viaje`)
       : t("Trip distance unavailable", "Distancia del viaje no disponible");
-    meta.textContent = ` · ${formatCurrency(booking.fareTotal, booking.currency)} gross fare · ${tripCopy}`;
+    meta.textContent = ` · ${formatCurrency(booking.fareTotal, booking.currency)} ${t("passenger fare", "tarifa del pasajero")} · ${tripCopy}`;
     item.append(meta);
-    const offerPay = driverRouteEstimates.get(booking.id)?.offer;
+    const estimatePay = driverRouteEstimates.get(booking.id)?.offer;
+    const offerPay = estimatePay || booking.offerBase || null;
     if (offerPay) {
+      const totalCopy = driverOfferTotalCopy(offerPay);
       const pay = document.createElement("span");
       pay.className = "driver-offer-list__pay";
-      const copy = driverOfferPayCopy(offerPay);
-      const perMile = (cents) => cents == null ? t("Unavailable", "No disponible") : driverPayPerMileLabel(cents, offerPay.currency);
-      pay.textContent = `${copy.hourly} · ${perMile(offerPay.total.payPerMileCents)} ${t("total", "total")} · ${perMile(offerPay.pickup.payPerMileCents)} ${t("to pickup", "a la recogida")} · ${perMile(offerPay.trip.payPerMileCents)} ${t("trip", "viaje")}`;
+      const line = document.createElement("span");
+      line.textContent = `${t("Est. take-home", "Pago neto est.")} ${totalCopy.total}`;
+      if (estimatePay) {
+        const copy = driverOfferPayCopy(estimatePay);
+        const perMile = (cents) => cents == null ? t("Unavailable", "No disponible") : driverPayPerMileLabel(cents, offerPay.currency);
+        line.textContent += ` · ${copy.hourly} · ${perMile(estimatePay.total.payPerMileCents)} ${t("total", "total")} · ${perMile(estimatePay.pickup.payPerMileCents)} ${t("to pickup", "a la recogida")} · ${perMile(estimatePay.trip.payPerMileCents)} ${t("trip", "viaje")}`;
+      }
+      pay.append(line);
       item.append(pay);
+      const note = document.createElement("span");
+      note.className = "driver-offer-list__meta";
+      note.textContent = ` · ${totalCopy.totalNote}`;
+      item.append(note);
+      if (!estimatePay) {
+        const hint = document.createElement("span");
+        hint.className = "driver-offer-list__meta";
+        hint.textContent = ` · ${t("Estimate the road route in the request to see take-home pay per hour and per mile.", "Estima la ruta por carretera en la solicitud para ver el pago neto por hora y por milla.")}`;
+        item.append(hint);
+      }
     } else {
       const hint = document.createElement("span");
       hint.className = "driver-offer-list__meta";
-      hint.textContent = ` · ${t("Estimate the road route in the request to see pay per hour and per mile.", "Estima la ruta por carretera en la solicitud para ver el pago por hora y por milla.")}`;
+      hint.textContent = ` · ${t("Estimate the road route in the request to see take-home pay.", "Estima la ruta por carretera en la solicitud para ver el pago neto.")}`;
       item.append(hint);
     }
     list.append(item);
@@ -7211,14 +7259,19 @@ async function loadDriverQueue({ quiet = false } = {}) {
         showDriverOfferDialog(newOffers);
         if (areRideAlertsEnabled()) {
           const first = newOffers[0];
-          const fare = formatCurrency(first.fareTotal, first.currency);
+          const basePay = first.offerBase || null;
+          const totalCopy = basePay ? driverOfferTotalCopy(basePay) : null;
           const trip = `${Number(first.distanceMiles).toFixed(1)} mi · ${Math.round(Number(first.durationMinutes))} min`;
           const title = newOffers.length === 1
-            ? t(`New ride request · ${fare}`, `Nueva solicitud de viaje · ${fare}`)
+            ? totalCopy
+              ? t(`New ride request · ${totalCopy.total}`, `Nueva solicitud de viaje · ${totalCopy.total}`)
+              : t("New ride request", "Nueva solicitud de viaje")
             : t(`${newOffers.length} new ride requests`, `${newOffers.length} solicitudes de viaje nuevas`);
           const body = newOffers.length === 1
-            ? t(`Gross fare ${fare} · ${trip} trip · Pickup at ${first.pickupLabel || "the pickup point"}. Open Steadlane to review and respond.`, `Tarifa bruta ${fare} · viaje de ${trip} · Recogida en ${first.pickupLabel || "el punto de recogida"}. Abre Steadlane para revisar y responder.`)
-            : t(`Gross fare ${fare} · ${trip} trip · Open Steadlane to review and respond.`, `Tarifa bruta ${fare} · viaje de ${trip} · Abre Steadlane para revisar y responder.`);
+            ? totalCopy
+              ? t(`Est. take-home ${totalCopy.total}. ${totalCopy.totalNote} ${trip} trip · Pickup at ${first.pickupLabel || "the pickup point"}. Open Steadlane to review and respond.`, `Pago neto est. ${totalCopy.total}. ${totalCopy.totalNote} Viaje de ${trip} · Recogida en ${first.pickupLabel || "el punto de recogida"}. Abre Steadlane para revisar y responder.`)
+              : t(`Passenger fare ${formatCurrency(first.fareTotal, first.currency)} · ${trip} trip · Pickup at ${first.pickupLabel || "the pickup point"}. Open Steadlane to review and respond.`, `Tarifa del pasajero ${formatCurrency(first.fareTotal, first.currency)} · viaje de ${trip} · Recogida en ${first.pickupLabel || "el punto de recogida"}. Abre Steadlane para revisar y responder.`)
+            : t(`${newOffers.length} new ride requests. Open Steadlane to review and respond.`, `${newOffers.length} solicitudes de viaje nuevas. Abre Steadlane para revisar y responder.`);
           sendRideNotification(title, body, `steadlane-offer-${first.id}`, "/#driver-panel");
         }
       }

@@ -178,9 +178,10 @@ test("rejects missing or malformed trip details", () => {
   }
 });
 
-test("driver offer pay shows hourly and per-mile rates for the pickup leg and the trip", () => {
+test("driver offer pay deducts the booking fee and estimated Stripe fee before hourly and per-mile rates", () => {
   const pay = calculateDriverOfferPay({
     fareTotalCents: 1600,
+    bookingFeeCents: 100,
     pickupFeeCents: 100,
     pickupFeeApproved: false,
     pickupDistanceMiles: 4,
@@ -191,11 +192,14 @@ test("driver offer pay shows hourly and per-mile rates for the pickup leg and th
 
   assert.deepEqual(pay, {
     fareCents: 1600,
+    bookingFeeCents: 100,
+    stripeFeeCents: 76,
+    feesCents: 176,
     pickupFeeCents: 100,
     pickupFeeApproved: false,
     pickup: { distanceMiles: 4, durationMinutes: 10, payCents: 100, payPerMileCents: 25, payPerHourCents: 600 },
-    trip: { distanceMiles: 10, durationMinutes: 20, payCents: 1600, payPerMileCents: 160, payPerHourCents: 4800 },
-    total: { distanceMiles: 14, durationMinutes: 30, payCents: 1700, payPerMileCents: 121, payPerHourCents: 3400 },
+    trip: { distanceMiles: 10, durationMinutes: 20, payCents: 1424, payPerMileCents: 142, payPerHourCents: 4272 },
+    total: { distanceMiles: 14, durationMinutes: 30, payCents: 1524, payPerMileCents: 109, payPerHourCents: 3048 },
   });
 });
 
@@ -214,7 +218,25 @@ test("driver offer pay returns no rate when a leg has no distance or time", () =
   assert.equal(pay.pickup.payPerHourCents, null);
   assert.equal(pay.total.payPerMileCents, null);
   assert.equal(pay.total.payPerHourCents, null);
-  assert.equal(pay.total.payCents, 500);
+  assert.equal(pay.stripeFeeCents, 45);
+  assert.equal(pay.feesCents, 45);
+  assert.equal(pay.total.payCents, 455);
+});
+
+test("driver offer pay does not charge a Stripe fee on a zero fare", () => {
+  const pay = calculateDriverOfferPay({
+    fareTotalCents: 0,
+    bookingFeeCents: 0,
+    pickupFeeCents: 0,
+    pickupFeeApproved: false,
+    pickupDistanceMiles: 0,
+    pickupDurationMinutes: 0,
+    tripDistanceMiles: 0,
+    tripDurationMinutes: 0,
+  });
+
+  assert.equal(pay.stripeFeeCents, 0);
+  assert.equal(pay.total.payCents, 0);
 });
 
 test("driver offer pay rejects invalid cents, approval flags and distances", () => {
@@ -229,6 +251,7 @@ test("driver offer pay rejects invalid cents, approval flags and distances", () 
   };
   assert.throws(() => calculateDriverOfferPay(null), /Driver offer details must be provided as an object/);
   assert.throws(() => calculateDriverOfferPay({ ...valid, fareTotalCents: 16.5 }), /safe, nonnegative number of cents/);
+  assert.throws(() => calculateDriverOfferPay({ ...valid, bookingFeeCents: -1 }), /safe, nonnegative number of cents/);
   assert.throws(() => calculateDriverOfferPay({ ...valid, pickupFeeCents: -1 }), /safe, nonnegative number of cents/);
   assert.throws(() => calculateDriverOfferPay({ ...valid, pickupFeeApproved: "yes" }), /must be true or false/);
   assert.throws(() => calculateDriverOfferPay({ ...valid, tripDurationMinutes: NaN }), /finite, nonnegative number/);

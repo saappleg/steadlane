@@ -433,10 +433,11 @@ async function handleApi(req, res, url) {
     return json(res, 200, {
       route: { distanceMeters: 4_800, durationSeconds: 421, geometry: ROUTE_GEOMETRY },
       offer: {
-        currency: "USD", fareCents: 1990, pickupFeeCents: 75, pickupFeeApproved: false,
+        currency: "USD", fareCents: 1990, bookingFeeCents: 100, stripeFeeCents: 88, feesCents: 188,
+        pickupFeeCents: 75, pickupFeeApproved: false,
         pickup: { distanceMiles: 2.98, durationMinutes: 7, payCents: 75, payPerMileCents: 25, payPerHourCents: 643 },
-        trip: { distanceMiles: 13.9, durationMinutes: 20, payCents: 1990, payPerMileCents: 143, payPerHourCents: 5970 },
-        total: { distanceMiles: 16.88, durationMinutes: 27, payCents: 2065, payPerMileCents: 122, payPerHourCents: 4589 },
+        trip: { distanceMiles: 13.9, durationMinutes: 20, payCents: 1802, payPerMileCents: 130, payPerHourCents: 5406 },
+        total: { distanceMiles: 16.88, durationMinutes: 27, payCents: 1877, payPerMileCents: 111, payPerHourCents: 4171 },
       },
     });
   }

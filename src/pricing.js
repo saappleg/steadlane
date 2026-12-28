@@ -191,6 +191,13 @@ export function calculateFare(trip, rates = DEFAULT_RATES) {
 
 const MAX_DRIVER_PAY_CENTS = 100_000_000;
 
+// Standard US online card rate used to estimate the Stripe processing fee on
+// the upfront card charge. Actual fees can differ by card type and region.
+export const DRIVER_OFFER_FEE_POLICY = Object.freeze({
+  stripePercent: 2.9,
+  stripeFixedCents: 30,
+});
+
 function driverPayCents(value, label) {
   if (!Number.isSafeInteger(value) || value < 0 || value > MAX_DRIVER_PAY_CENTS) {
     throw new Error(`Driver offer ${label} must be a safe, nonnegative number of cents`);
@@ -226,16 +233,29 @@ function driverPayForLeg(payCents, distanceMiles, durationMinutes) {
   };
 }
 
+function driverStripeFeeCents(fareCents) {
+  if (fareCents === 0) return 0;
+  const fee = Math.round((fareCents * DRIVER_OFFER_FEE_POLICY.stripePercent) / 100) +
+    DRIVER_OFFER_FEE_POLICY.stripeFixedCents;
+  if (!Number.isSafeInteger(fee) || fee < 0) {
+    throw new Error("Driver offer Stripe fee exceeds the supported calculation range");
+  }
+  return Math.min(fareCents, fee);
+}
+
 /**
- * Estimate gross driver pay and pay rates for an offered ride. The upfront
- * fare pays the passenger trip. The pickup distance fee is added only when
- * the passenger approves it, so it stays separate until that approval.
+ * Estimate driver take-home pay and pay rates for an offered ride. The upfront
+ * passenger fare covers the trip. The saved booking fee and the estimated
+ * Stripe processing fee on that card charge are deducted from the trip pay.
+ * The pickup distance fee is not part of the upfront card charge today, so it
+ * is added in full only when the passenger approves it.
  */
 export function calculateDriverOfferPay(input) {
   if (!isRecord(input)) {
     throw new Error("Driver offer details must be provided as an object");
   }
   const fareCents = driverPayCents(input.fareTotalCents, "fare");
+  const bookingFeeCents = driverPayCents(input.bookingFeeCents ?? 0, "booking fee");
   const pickupFeeCents = driverPayCents(input.pickupFeeCents ?? 0, "pickup fee");
   if (typeof input.pickupFeeApproved !== "boolean") {
     throw new Error("Driver offer pickup fee approval must be true or false");
@@ -244,7 +264,13 @@ export function calculateDriverOfferPay(input) {
   const pickupDurationMinutes = driverPayMetric(input.pickupDurationMinutes, "pickup duration");
   const tripDistanceMiles = driverPayMetric(input.tripDistanceMiles, "trip distance");
   const tripDurationMinutes = driverPayMetric(input.tripDurationMinutes, "trip duration");
-  const totalPayCents = fareCents + pickupFeeCents;
+  const stripeFeeCents = driverStripeFeeCents(fareCents);
+  const feesCents = bookingFeeCents + stripeFeeCents;
+  if (!Number.isSafeInteger(feesCents) || feesCents > MAX_DRIVER_PAY_CENTS) {
+    throw new Error("Driver offer fees exceed the supported calculation range");
+  }
+  const tripPayCents = Math.max(0, fareCents - feesCents);
+  const totalPayCents = tripPayCents + pickupFeeCents;
   if (!Number.isSafeInteger(totalPayCents) || totalPayCents > MAX_DRIVER_PAY_CENTS) {
     throw new Error("Driver offer pay exceeds the supported calculation range");
   }
@@ -252,10 +278,13 @@ export function calculateDriverOfferPay(input) {
   const totalDurationMinutes = Math.round((pickupDurationMinutes + tripDurationMinutes) * 1000) / 1000;
   return {
     fareCents,
+    bookingFeeCents,
+    stripeFeeCents,
+    feesCents,
     pickupFeeCents,
     pickupFeeApproved: input.pickupFeeApproved,
     pickup: driverPayForLeg(pickupFeeCents, pickupDistanceMiles, pickupDurationMinutes),
-    trip: driverPayForLeg(fareCents, tripDistanceMiles, tripDurationMinutes),
+    trip: driverPayForLeg(tripPayCents, tripDistanceMiles, tripDurationMinutes),
     total: driverPayForLeg(totalPayCents, totalDistanceMiles, totalDurationMinutes),
   };
 }

@@ -339,6 +339,13 @@ test.describe("signed-in passenger and owner", () => {
         payment_method: "card",
         payment_status: "authorized",
         fare_total_cents: 1990,
+        offerBase: {
+          currency: "USD", fareCents: 1990, bookingFeeCents: 100, stripeFeeCents: 88, feesCents: 188,
+          pickupFeeCents: 0, pickupFeeApproved: false,
+          pickup: { distanceMiles: 0, durationMinutes: 0, payCents: 0, payPerMileCents: null, payPerHourCents: null },
+          trip: { distanceMiles: 13.9, durationMinutes: 20, payCents: 1802, payPerMileCents: 130, payPerHourCents: 5406 },
+          total: { distanceMiles: 13.9, durationMinutes: 20, payCents: 1802, payPerMileCents: 130, payPerHourCents: 5406 },
+        },
         distance_miles: 13.9,
         duration_minutes: 20,
         pickup_distance_miles: null,
@@ -354,6 +361,9 @@ test.describe("signed-in passenger and owner", () => {
     await page.locator("#nav-driver").click();
     const request = page.locator("#driver-list [data-driver-request]").filter({ hasText: "Driver Offer Pickup" });
     await expect(request).toHaveCount(1);
+    await expect(request.locator("[data-driver-offer-total]")).toHaveText("$18.02");
+    await expect(request.locator("[data-driver-offer-total-note]")).toHaveText("After $1.88 fees: $1.00 booking fee + $0.88 est. Stripe fee.");
+    await expect(request.locator("[data-driver-offer-hourly]")).toContainText("Estimate the road route to see take-home pay per hour.");
     await page.locator("#driver-distance-button").click();
     const estimateButton = request.locator("[data-driver-route-estimate]");
     await expect(estimateButton).toBeEnabled();
@@ -362,10 +372,12 @@ test.describe("signed-in passenger and owner", () => {
       estimateButton.click(),
     ]);
     expect(estimateResponse.status()).toBe(200);
-    await expect(request.locator("[data-driver-offer-hourly]")).toContainText("$45.89/hr");
-    await expect(request.locator("[data-driver-offer-hourly-note]")).toContainText("Includes the $0.75 pickup fee if the passenger approves it.");
-    await expect(request.locator("[data-driver-offer-mile]")).toContainText("$1.22/mi total · $0.25/mi to pickup · $1.43/mi trip");
-    await expect(request.locator("[data-driver-offer-mile-note]")).toContainText("Includes the $0.75 pickup fee if the passenger approves it.");
+    await expect(request.locator("[data-driver-offer-total]")).toHaveText("$18.77");
+    await expect(request.locator("[data-driver-offer-total-note]")).toHaveText("After $1.88 fees: $1.00 booking fee + $0.88 est. Stripe fee. Includes the $0.75 pickup fee if the passenger approves it.");
+    await expect(request.locator("[data-driver-offer-hourly]")).toHaveText("$41.71/hr");
+    await expect(request.locator("[data-driver-offer-hourly-note]")).toHaveText("27 min: pickup drive + trip. Before tips.");
+    await expect(request.locator("[data-driver-offer-mile]")).toHaveText("$1.11/mi total · $0.25/mi to pickup · $1.30/mi trip");
+    await expect(request.locator("[data-driver-offer-mile-note]")).toHaveText("Trip and total are after fees. Includes the $0.75 pickup fee if the passenger approves it.");
     await expect(request.locator("[data-driver-pickup-eta]")).toContainText("7 min by road");
     await expectNoHorizontalOverflow(page);
     expect(errors.filter((message) => !/Failed to load resource.*404/.test(message))).toEqual([]);

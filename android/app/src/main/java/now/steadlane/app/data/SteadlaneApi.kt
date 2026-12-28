@@ -1393,6 +1393,7 @@ class SteadlaneApi internal constructor(
             extraFailed = item.boolean("extra_time_failed"),
             extraRefund = item.intOrNull("extra_time_refunded_cents") ?: 0,
             serverClockOffset = item.longOrNull("serverTimeMs")?.minus(System.currentTimeMillis()) ?: 0L,
+            offerBase = item.objOrNull("offerBase")?.let(::driverOfferPayOrNull),
         )
     }
 
@@ -1763,16 +1764,30 @@ private fun driverOfferPayOrNull(item: JsonObject): DriverOfferPay? {
         }
         return DriverOfferLeg(distanceMiles, durationMinutes, payCents, perMile, perHour)
     }
-    val fareCents = (item["fareCents"] as? JsonPrimitive)?.longOrNull
-        ?.takeIf { it in 0L..100_000_000L } ?: return null
-    val pickupFeeCents = (item["pickupFeeCents"] as? JsonPrimitive)?.longOrNull
-        ?.takeIf { it in 0L..100_000_000L } ?: return null
+    fun cents(key: String): Long? = (item[key] as? JsonPrimitive)?.longOrNull
+        ?.takeIf { it in 0L..100_000_000L }
+    val fareCents = cents("fareCents") ?: return null
+    val bookingFeeCents = cents("bookingFeeCents") ?: return null
+    val stripeFeeCents = cents("stripeFeeCents") ?: return null
+    val feesCents = cents("feesCents") ?: return null
+    val pickupFeeCents = cents("pickupFeeCents") ?: return null
     val pickupFeeApproved = (item["pickupFeeApproved"] as? JsonPrimitive)?.booleanOrNull
         ?: return null
     val pickup = leg("pickup", 5_000.0) ?: return null
     val trip = leg("trip", 5_000.0) ?: return null
     val total = leg("total", 10_000.0) ?: return null
-    return DriverOfferPay(currency, fareCents, pickupFeeCents, pickupFeeApproved, pickup, trip, total)
+    return DriverOfferPay(
+        currency = currency,
+        fareCents = fareCents,
+        bookingFeeCents = bookingFeeCents,
+        stripeFeeCents = stripeFeeCents,
+        feesCents = feesCents,
+        pickupFeeCents = pickupFeeCents,
+        pickupFeeApproved = pickupFeeApproved,
+        pickup = pickup,
+        trip = trip,
+        total = total,
+    )
 }
 
 private fun driverVehicle(item: JsonObject): DriverVehicle {

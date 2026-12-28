@@ -299,6 +299,7 @@ function normalizeBooking(row) {
     distanceMiles: Number(row.distance_miles ?? row.distanceMiles),
     durationMinutes: Number(row.duration_minutes ?? row.durationMinutes),
     fareTotal,
+    offerBase: normalizeDriverOffer(row.offerBase),
     stopCount: Number(row.stop_count ?? row.stopCount ?? row.stops?.length ?? 0),
     stopCharge: fareStopCents === null || fareStopCents === undefined
       ? null
@@ -867,12 +868,17 @@ function normalizeDriverOffer(payload) {
   const trip = normalizeLeg(payload.trip, 5_000);
   const total = normalizeLeg(payload.total, 10_000);
   if (
-    !currency || !isCents(payload.fareCents) || !isCents(payload.pickupFeeCents) ||
-    typeof payload.pickupFeeApproved !== "boolean" || !pickup || !trip || !total
+    !currency || !isCents(payload.fareCents) || !isCents(payload.bookingFeeCents) ||
+    !isCents(payload.stripeFeeCents) || !isCents(payload.feesCents) ||
+    !isCents(payload.pickupFeeCents) || typeof payload.pickupFeeApproved !== "boolean" ||
+    !pickup || !trip || !total
   ) return null;
   return {
     currency,
     fareCents: payload.fareCents,
+    bookingFeeCents: payload.bookingFeeCents,
+    stripeFeeCents: payload.stripeFeeCents,
+    feesCents: payload.feesCents,
     pickupFeeCents: payload.pickupFeeCents,
     pickupFeeApproved: payload.pickupFeeApproved,
     pickup,

@@ -1867,12 +1867,14 @@ async function createDriverRouteEstimate(request, env, user) {
   const pickupFeeCents = pickupFeeApproved && Number.isSafeInteger(storedPickupFeeCents) && storedPickupFeeCents > 0
     ? Math.min(100_000, storedPickupFeeCents)
     : computedPickupFeeCents;
+  const bookingFeeCents = await currentBookingFeeCents(env);
   let offer;
   try {
     offer = {
       currency,
       ...calculateDriverOfferPay({
         fareTotalCents: fareCents,
+        bookingFeeCents,
         pickupFeeCents,
         pickupFeeApproved,
         pickupDistanceMiles: routeDistanceMiles,
@@ -4060,6 +4062,7 @@ async function createBooking(request, env, user) {
     // The Stripe webhook sends the ride_requested push at that point.
     await sendBookingPush(env, result.booking.id, "ride_requested", {
       fareCents: result.booking.fare_total_cents,
+      bookingFeeCents: result.booking.fare_booking_fee_cents,
       currency: result.booking.currency,
       distanceMiles: result.booking.distance_miles,
       durationMinutes: result.booking.duration_minutes,
@@ -4070,8 +4073,40 @@ async function createBooking(request, env, user) {
   return { booking };
 }
 
+function driverOfferBaseForBooking(row, bookingFeeCents) {
+  const fareCents = Number(row?.fare_total_cents);
+  const tripDistanceMiles = Number(row?.distance_miles);
+  const tripDurationMinutes = Number(row?.duration_minutes);
+  const currency = typeof row?.currency === "string" && /^[A-Za-z]{3}$/.test(row.currency)
+    ? row.currency.toUpperCase()
+    : null;
+  if (
+    !currency || !Number.isSafeInteger(fareCents) || fareCents < 0 || fareCents > 100_000_000 ||
+    !Number.isSafeInteger(bookingFeeCents) || bookingFeeCents < 0 ||
+    !Number.isFinite(tripDistanceMiles) || tripDistanceMiles < 0 || tripDistanceMiles > 5_000 ||
+    !Number.isFinite(tripDurationMinutes) || tripDurationMinutes < 0 || tripDurationMinutes > 100_000
+  ) return null;
+  try {
+    return {
+      currency,
+      ...calculateDriverOfferPay({
+        fareTotalCents: fareCents,
+        bookingFeeCents,
+        pickupFeeCents: 0,
+        pickupFeeApproved: false,
+        pickupDistanceMiles: 0,
+        pickupDurationMinutes: 0,
+        tripDistanceMiles,
+        tripDurationMinutes,
+      }),
+    };
+  } catch {
+    return null;
+  }
+}
+
 async function listBookings(request, env, user) {
-  await getProfile(user, env);
+  const profile = await getProfile(user, env);
   await processPendingCardReleases(env);
   const requestedLimit = Number(new URL(request.url).searchParams.get("limit") || "50");
   const limit = Number.isInteger(requestedLimit) ? Math.max(1, Math.min(100, requestedLimit)) : 50;
@@ -4083,8 +4118,12 @@ async function listBookings(request, env, user) {
   const rows = await supabaseRequest(env, `/rest/v1/bookings?${query}`, { accessToken: user.token });
   if (!Array.isArray(rows)) fail(502, "booking_invalid_response", "The booking service returned an invalid response.");
   const bookings = await attachDispatchMetadata(env, user, await attachContacts(env, user, await attachRideRatingStatus(env, user, rows)));
+  const bookingFeeCents = profile.role === "driver" ? await currentBookingFeeCents(env) : 0;
+  const withOfferBase = profile.role === "driver"
+    ? bookings.map((row) => ({ ...row, offerBase: driverOfferBaseForBooking(row, bookingFeeCents) }))
+    : bookings;
   const serverTimeMs = Date.now();
-  return { bookings: bookings.map(row => row.extra_time_v1 ? { ...row, serverTimeMs } : row) };
+  return { bookings: withOfferBase.map(row => row.extra_time_v1 ? { ...row, serverTimeMs } : row) };
 }
 
 async function respondToBooking(request, env, user) {
@@ -4295,6 +4334,17 @@ async function sendWebPushToUser(env, userId, payload) {
   }
 }
 
+async function currentBookingFeeCents(env) {
+  try {
+    const schedule = await getPricingSchedule(env);
+    const fee = Number(schedule?.rates?.bookingFee);
+    if (Number.isFinite(fee) && fee >= 0) return Math.round(fee * 100);
+  } catch {
+    // Use the documented sample fee if the live schedule is unavailable.
+  }
+  return Math.round(DEFAULT_RATES.bookingFee * 100);
+}
+
 async function sendBookingPush(env, bookingId, kind, extra = {}) {
   if (!bookingId || (!webPushConfigured(env) && !fcmConfigured(env))) return;
   try {
@@ -4313,9 +4363,31 @@ async function sendBookingPush(env, bookingId, kind, extra = {}) {
     if (kind === "ride_requested") {
       recipientId = info.driverId;
       const fareCents = Number(extra.fareCents);
-      const fareLabel = Number.isSafeInteger(fareCents) && fareCents >= 0
-        ? formatReceiptMoney(fareCents, extra.currency)
-        : "";
+      const currency = typeof extra.currency === "string" && /^[A-Za-z]{3}$/.test(extra.currency)
+        ? extra.currency.toUpperCase()
+        : "USD";
+      const bookingFeeCents = Number.isSafeInteger(extra.bookingFeeCents) && extra.bookingFeeCents >= 0
+        ? extra.bookingFeeCents
+        : await currentBookingFeeCents(env);
+      let pay = null;
+      if (Number.isSafeInteger(fareCents) && fareCents >= 0 && fareCents <= 100_000_000) {
+        try {
+          pay = calculateDriverOfferPay({
+            fareTotalCents: fareCents,
+            bookingFeeCents,
+            pickupFeeCents: 0,
+            pickupFeeApproved: false,
+            pickupDistanceMiles: 0,
+            pickupDurationMinutes: 0,
+            tripDistanceMiles: 0,
+            tripDurationMinutes: 0,
+          });
+        } catch {
+          pay = null;
+        }
+      }
+      const takeHomeLabel = pay ? formatReceiptMoney(pay.total.payCents, currency) : "";
+      const feeLabel = pay ? formatReceiptMoney(pay.feesCents, currency) : "";
       const tripParts = [];
       if (typeof extra.distanceMiles === "number" && Number.isFinite(extra.distanceMiles) && extra.distanceMiles >= 0) {
         tripParts.push(`${extra.distanceMiles.toFixed(1)} mi`);
@@ -4323,9 +4395,12 @@ async function sendBookingPush(env, bookingId, kind, extra = {}) {
       if (typeof extra.durationMinutes === "number" && Number.isFinite(extra.durationMinutes) && extra.durationMinutes >= 0) {
         tripParts.push(`${Math.round(extra.durationMinutes)} min`);
       }
-      const summary = [fareLabel ? `Est. gross fare ${fareLabel}` : "", tripParts.join(" · ")].filter(Boolean).join(" · ");
+      const summary = [
+        takeHomeLabel ? `Est. take-home ${takeHomeLabel}${feeLabel ? ` after ${feeLabel} fees` : ""}` : "",
+        tripParts.length ? `${tripParts.join(" · ")} trip` : "",
+      ].filter(Boolean).join(". ");
       payload = {
-        title: fareLabel ? `New ride request · ${fareLabel}` : "New ride request",
+        title: takeHomeLabel ? `New ride request · ${takeHomeLabel}` : "New ride request",
         body: `${summary ? `${summary}. ` : ""}Pickup at ${pickup}. Open Steadlane to see trip details and respond.`,
         tag: `steadlane-request-${bookingId}`,
         url: "/#driver-panel",

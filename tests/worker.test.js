@@ -2603,7 +2603,10 @@ test("driver ride history marks its own customer requests without exposing profi
       assert.equal(url.searchParams.get("select").split(",").includes("passenger_id"), false);
       return jsonResponse([
         { id: ownBookingId, status: "pending" },
-        { id: queueBookingId, status: "pending" },
+        {
+          id: queueBookingId, status: "pending", fare_total_cents: 1600,
+          currency: "USD", distance_miles: 10, duration_minutes: 20,
+        },
       ]);
     }
     if (url.origin === SUPABASE_URL && url.pathname === "/rest/v1/rpc/get_booking_dispatch_metadata") {
@@ -2636,6 +2639,18 @@ test("driver ride history marks its own customer requests without exposing profi
     { id: queueBookingId, isOwnRequest: false },
   ]);
   assert.equal(payload.bookings.some((booking) => Object.hasOwn(booking, "passenger_id")), false);
+  const offerBase = payload.bookings[1].offerBase;
+  assert.equal(offerBase.currency, "USD");
+  assert.equal(offerBase.fareCents, 1600);
+  assert.equal(offerBase.bookingFeeCents, 100);
+  assert.equal(offerBase.stripeFeeCents, 76);
+  assert.equal(offerBase.feesCents, 176);
+  assert.equal(offerBase.pickupFeeCents, 0);
+  assert.equal(offerBase.pickupFeeApproved, false);
+  assert.equal(offerBase.trip.payCents, 1424);
+  assert.equal(offerBase.total.payCents, 1424);
+  assert.equal(offerBase.total.payPerMileCents, 142);
+  assert.equal(offerBase.total.payPerHourCents, 4272);
 });
 
 test("ride history works before the payment migration and does not query payment attempts", async (t) => {
@@ -3274,6 +3289,12 @@ test("a confirmed card hold sends the new-ride push to the driver", async (t) =>
       assert.deepEqual(JSON.parse(init.body), { p_booking_id: bookingId });
       return jsonResponse({ bookingId, passengerId: USER_ID, driverId: "33333333-3333-4333-8333-333333333333", status: "pending", pickupLabel: "Union Terminal" });
     }
+    if (url.origin === SUPABASE_URL && url.pathname === "/rest/v1/rpc/get_pricing_schedule") {
+      return jsonResponse({
+        currency: "USD", provisional: true, pricingVersion: "sample-v2",
+        rates: { baseFare: 3, perMile: 1.2, perMinute: 0.12, minimumFare: 5, bookingFee: 1, stopFeePerStop: 2, stopWaitPerMinute: 0.3 },
+      });
+    }
     if (url.origin === SUPABASE_URL && url.pathname === "/rest/v1/rpc/list_push_subscriptions_for_user") {
       assert.equal(headers.get("apikey"), SUPABASE_SECRET_KEY);
       assert.deepEqual(JSON.parse(init.body), { p_user_id: "33333333-3333-4333-8333-333333333333" });
@@ -3321,8 +3342,8 @@ test("a confirmed card hold sends the new-ride push to the driver", async (t) =>
   assert.deepEqual(await response.json(), { received: true, duplicate: false });
   assert.equal(pushCalls.length, 1);
   assert.equal(pushCalls[0].token, "fcm-device-token-1234567890");
-  assert.equal(pushCalls[0].notification.title, "New ride request · $28.00");
-  assert.match(pushCalls[0].notification.body, /^Est\. gross fare \$28\.00\. Pickup at Union Terminal\. Open Steadlane to see trip details and respond\.$/);
+  assert.equal(pushCalls[0].notification.title, "New ride request · $25.89");
+  assert.match(pushCalls[0].notification.body, /^Est\. take-home \$25\.89 after \$2\.11 fees\. Pickup at Union Terminal\. Open Steadlane to see trip details and respond\.$/);
   assert.equal(pushCalls[0].data.bookingId, bookingId);
   assert.equal(pushCalls[0].android.notification.channel_id, "steadlane_ride_updates");
 });
@@ -4486,16 +4507,19 @@ test("driver pickup road estimates use the submitted point only for Geoapify and
   });
   assert.equal(payload.offer.currency, "USD");
   assert.equal(payload.offer.fareCents, 1600);
+  assert.equal(payload.offer.bookingFeeCents, 100);
+  assert.equal(payload.offer.stripeFeeCents, 76);
+  assert.equal(payload.offer.feesCents, 176);
   assert.equal(payload.offer.pickupFeeCents, 75);
   assert.equal(payload.offer.pickupFeeApproved, false);
   assert.equal(payload.offer.pickup.payPerMileCents, 25);
-  assert.equal(payload.offer.trip.payPerMileCents, 160);
-  assert.equal(payload.offer.trip.payPerHourCents, 4800);
-  assert.equal(payload.offer.total.payCents, 1675);
+  assert.equal(payload.offer.trip.payPerMileCents, 142);
+  assert.equal(payload.offer.trip.payPerHourCents, 4272);
+  assert.equal(payload.offer.total.payCents, 1499);
   assert.equal(payload.offer.total.distanceMiles, 12.983);
   assert.equal(payload.offer.total.durationMinutes, 27.017);
-  assert.equal(payload.offer.total.payPerMileCents, 129);
-  assert.equal(payload.offer.total.payPerHourCents, 3720);
+  assert.equal(payload.offer.total.payPerMileCents, 115);
+  assert.equal(payload.offer.total.payPerHourCents, 3329);
   const supabaseCalls = calls.filter(({ url }) => url.origin === SUPABASE_URL);
   assert.deepEqual(supabaseCalls.map(({ url }) => url.pathname), [
     "/auth/v1/user", "/rest/v1/profiles", "/rest/v1/rpc/get_driver_route_estimate_target", "/rest/v1/bookings",

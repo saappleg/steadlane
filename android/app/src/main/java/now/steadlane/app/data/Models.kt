@@ -115,6 +115,7 @@ data class Booking(
     val extraFailed: Boolean = false,
     val extraRefund: Int = 0,
     val serverClockOffset: Long = 0L,
+    val offerBase: DriverOfferPay? = null,
 )
 
 data class AndroidReleaseInfo(
@@ -184,6 +185,9 @@ data class DriverOfferLeg(
 data class DriverOfferPay(
     val currency: String,
     val fareCents: Long,
+    val bookingFeeCents: Long,
+    val stripeFeeCents: Long,
+    val feesCents: Long,
     val pickupFeeCents: Long,
     val pickupFeeApproved: Boolean,
     val pickup: DriverOfferLeg,

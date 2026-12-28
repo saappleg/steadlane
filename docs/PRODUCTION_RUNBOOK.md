@@ -172,7 +172,7 @@ Not included in this branch:
 - Spanish covers web and Android UI copy, static pages, and legal pages. Server-provided error/status text, API data values, and exported CSV headers remain in English. The language choice is not synced across devices or accounts.
 - Play Store distribution and Crashlytics crash reporting.
 - Splitting and bundling the large browser app file (`src/app.js`); there is still no build step.
-- Background FCM offer pushes carry the gross fare and pickup label, not trip distance or pay per hour. Those figures appear on the driver card after the app refreshes the queue and requests a route estimate with location permission. The web queue computes them after the driver requests a one-time location.
+- Background FCM offer pushes carry the estimated take-home amount after fees and the pickup label, not trip distance, pay per hour, or per-mile rates. The full breakdown appears on the driver card after the app refreshes the queue and requests a route estimate with location permission. The web queue computes the road-based rates after the driver requests a one-time location. Driver offers deduct the live-schedule booking fee and an estimated Stripe fee (2.9% + $0.30 on the upfront card charge); the pickup distance fee is added in full only if the passenger approves it. Actual Stripe fees can differ by card type.
 - Automatic Stripe refunds; these stay manual in the Stripe Dashboard.
 - A CAPTCHA/Turnstile challenge for address search; only a soft budget and cache exist.
 - Flight-aware airport pickup lookup; the planner has quick pickup times but does not read flight status.

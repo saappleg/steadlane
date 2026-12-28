@@ -678,10 +678,11 @@ test("booking API normalizes native test payments, private ratings, driver route
           geometry: { type: "LineString", coordinates: [[-84.5, 39.1], [-84.4, 39.2]] },
         },
         offer: {
-          currency: "USD", fareCents: 1600, pickupFeeCents: 75, pickupFeeApproved: false,
+          currency: "USD", fareCents: 1600, bookingFeeCents: 100, stripeFeeCents: 76, feesCents: 176,
+          pickupFeeCents: 75, pickupFeeApproved: false,
           pickup: { distanceMiles: 2.98, durationMinutes: 7, payCents: 75, payPerMileCents: 25, payPerHourCents: 643 },
-          trip: { distanceMiles: 10, durationMinutes: 20, payCents: 1600, payPerMileCents: 160, payPerHourCents: 4800 },
-          total: { distanceMiles: 12.98, durationMinutes: 27, payCents: 1675, payPerMileCents: 129, payPerHourCents: 3722 },
+          trip: { distanceMiles: 10, durationMinutes: 20, payCents: 1424, payPerMileCents: 142, payPerHourCents: 4272 },
+          total: { distanceMiles: 12.98, durationMinutes: 27, payCents: 1499, payPerMileCents: 115, payPerHourCents: 3331 },
         },
       });
     }
@@ -755,9 +756,12 @@ test("booking API normalizes native test payments, private ratings, driver route
   assert.equal(tipPayment.payment.tipId, EVENT_ID);
   assert.deepEqual(rating, { rating: { stars: 4, createdAt: "2026-12-09T18:00:00.000Z" } });
   assert.deepEqual(route.route.geometry.coordinates, [[-84.5, 39.1], [-84.4, 39.2]]);
-  assert.equal(route.offer.total.payPerHourCents, 3722);
+  assert.equal(route.offer.total.payPerHourCents, 3331);
+  assert.equal(route.offer.trip.payPerMileCents, 142);
   assert.equal(route.offer.pickup.payPerMileCents, 25);
-  assert.equal(route.offer.trip.payPerMileCents, 160);
+  assert.equal(route.offer.bookingFeeCents, 100);
+  assert.equal(route.offer.stripeFeeCents, 76);
+  assert.equal(route.offer.feesCents, 176);
   assert.equal(feedback.feedback[0].comment, "Thanks!");
   assert.deepEqual(feedback.nextCursor, { createdAt: feedbackCreatedAt, bookingId: DRIVER_ID });
   assert.equal(olderFeedback.feedback[0].bookingId, EVENT_ID);

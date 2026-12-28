@@ -487,26 +487,25 @@ internal fun DriverQueueScreen(
                 ) {
                     ApplyDialogBackdropBlur(backdropBlurEnabled)
                     val offerPay = pickupRoute?.offer
+                    val totalPay = offerPay ?: offer.offerBase
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         RideMetricWell(
-                            label = if (offerPay != null) tr("Est. total pay", "Pago total est.") else tr("Gross fare", "Tarifa bruta"),
-                            value = (offerPay?.total?.payCents ?: offer.fareTotalCents)?.let {
-                                formatMoneyCents(it, offerPay?.currency ?: offer.currency)
+                            label = tr("Est. take-home", "Pago neto est."),
+                            value = totalPay?.total?.payCents?.let {
+                                formatMoneyCents(it, totalPay.currency)
+                            } ?: offer.fareTotalCents?.let {
+                                formatMoneyCents(it, offer.currency)
                             } ?: tr("Unavailable", "No disponible"),
-                            supportingText = offerPay?.let { pay ->
-                                if (pay.pickupFeeCents > 0 && !pay.pickupFeeApproved) {
-                                    tr(
-                                        "Includes ${formatMoneyCents(pay.pickupFeeCents, pay.currency)} pickup fee if approved",
-                                        "Incluye ${formatMoneyCents(pay.pickupFeeCents, pay.currency)} de cargo de recogida si se aprueba",
-                                    )
-                                } else {
-                                    tr("Gross pay before tips", "Pago bruto antes de propinas")
-                                }
+                            supportingText = totalPay?.let { pay ->
+                                tr(
+                                    "After ${formatMoneyCents(pay.feesCents, pay.currency)} fees · before tips",
+                                    "Después de ${formatMoneyCents(pay.feesCents, pay.currency)} en cargos · antes de propinas",
+                                )
                             },
                             modifier = Modifier.weight(1f),
                         )
                         RideMetricWell(
-                            label = tr("Est. pay per hour", "Pago est. por hora"),
+                            label = tr("Est. take-home per hour", "Pago neto est. por hora"),
                             value = offerPay?.total?.payPerHourCents?.let { driverPayHourly(it, offerPay.currency) }
                                 ?: tr("Unavailable", "No disponible"),
                             supportingText = offerPay?.let {
@@ -516,6 +515,24 @@ internal fun DriverQueueScreen(
                                 )
                             },
                             modifier = Modifier.weight(1f),
+                        )
+                    }
+                    totalPay?.let { pay ->
+                        val pickupNote = if (pay.pickupFeeCents > 0 && !pay.pickupFeeApproved) {
+                            tr(
+                                " Includes the ${formatMoneyCents(pay.pickupFeeCents, pay.currency)} pickup fee if the passenger approves it.",
+                                " Incluye el cargo de recogida de ${formatMoneyCents(pay.pickupFeeCents, pay.currency)} si el pasajero lo aprueba.",
+                            )
+                        } else {
+                            ""
+                        }
+                        Text(
+                            tr(
+                                "After ${formatMoneyCents(pay.feesCents, pay.currency)} fees: ${formatMoneyCents(pay.bookingFeeCents, pay.currency)} booking fee + ${formatMoneyCents(pay.stripeFeeCents, pay.currency)} est. Stripe fee.$pickupNote",
+                                "Después de ${formatMoneyCents(pay.feesCents, pay.currency)} en cargos: ${formatMoneyCents(pay.bookingFeeCents, pay.currency)} de cargo de reserva + ${formatMoneyCents(pay.stripeFeeCents, pay.currency)} de comisión est. de Stripe.$pickupNote",
+                            ),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -552,8 +569,8 @@ internal fun DriverQueueScreen(
                                 ?: tr("Unavailable", "No disponible"),
                             supportingText = offerPay?.let {
                                 tr(
-                                    "Gross fare over ${"%.1f".format(Locale.US, it.trip.distanceMiles)} mi",
-                                    "Tarifa bruta por ${"%.1f".format(Locale.US, it.trip.distanceMiles)} mi",
+                                    "Take-home over ${"%.1f".format(Locale.US, it.trip.distanceMiles)} mi",
+                                    "Pago neto por ${"%.1f".format(Locale.US, it.trip.distanceMiles)} mi",
                                 )
                             },
                             modifier = Modifier.weight(1f),
@@ -938,10 +955,24 @@ private fun DriverQueueRow(
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
 
+        val basePay = routeEstimate?.offer ?: booking.offerBase
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             RideMetricWell(
-                label = tr("Gross fare", "Tarifa bruta"),
-                value = booking.fareTotalCents?.let { formatMoneyCents(it, booking.currency) } ?: tr("Unavailable", "No disponible"),
+                label = if (basePay != null) tr("Est. take-home", "Pago neto est.") else tr("Gross fare", "Tarifa bruta"),
+                value = basePay?.let { formatMoneyCents(it.total.payCents, it.currency) }
+                    ?: booking.fareTotalCents?.let { formatMoneyCents(it, booking.currency) }
+                    ?: tr("Unavailable", "No disponible"),
+                supportingText = basePay?.let { pay ->
+                    val feeText = tr(
+                        "After ${formatMoneyCents(pay.feesCents, pay.currency)} fees",
+                        "Después de ${formatMoneyCents(pay.feesCents, pay.currency)} en cargos",
+                    )
+                    if (pay.pickupFeeCents > 0 && !pay.pickupFeeApproved) {
+                        "$feeText · " + tr("includes pickup fee if approved", "incluye cargo de recogida si se aprueba")
+                    } else {
+                        "$feeText · " + tr("Before tips", "Antes de propinas")
+                    }
+                },
                 modifier = Modifier.weight(1f),
             )
             RideMetricWell(
@@ -1008,17 +1039,17 @@ private fun DriverQueueRow(
         if (offerPay != null) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 RideMetricWell(
-                    label = tr("Est. pay per hour", "Pago est. por hora"),
+                    label = tr("Est. take-home per hour", "Pago neto est. por hora"),
                     value = offerPay.total.payPerHourCents?.let { driverPayHourly(it, offerPay.currency) }
                         ?: tr("Unavailable", "No disponible"),
                     supportingText = tr(
-                        "Total ${formatMoneyCents(offerPay.total.payCents, offerPay.currency)}",
-                        "Total ${formatMoneyCents(offerPay.total.payCents, offerPay.currency)}",
+                        "Take-home ${formatMoneyCents(offerPay.total.payCents, offerPay.currency)}",
+                        "Pago neto ${formatMoneyCents(offerPay.total.payCents, offerPay.currency)}",
                     ),
                     modifier = Modifier.weight(1f),
                 )
                 RideMetricWell(
-                    label = tr("Est. pay per mile", "Pago est. por milla"),
+                    label = tr("Est. take-home per mile", "Pago neto est. por milla"),
                     value = offerPay.total.payPerMileCents?.let { driverPayPerMile(it, offerPay.currency) }
                         ?: tr("Unavailable", "No disponible"),
                     supportingText = tr(
@@ -1028,16 +1059,20 @@ private fun DriverQueueRow(
                     modifier = Modifier.weight(1f),
                 )
             }
-            if (offerPay.pickupFeeCents > 0 && !offerPay.pickupFeeApproved) {
-                Text(
-                    tr(
-                        "Total includes the ${formatMoneyCents(offerPay.pickupFeeCents, offerPay.currency)} pickup fee if the passenger approves it. Gross pay before tips.",
-                        "El total incluye el cargo de recogida de ${formatMoneyCents(offerPay.pickupFeeCents, offerPay.currency)} si el pasajero lo aprueba. Pago bruto antes de propinas.",
-                    ),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
+            Text(
+                tr(
+                    "After fees: ${formatMoneyCents(offerPay.bookingFeeCents, offerPay.currency)} booking fee + ${formatMoneyCents(offerPay.stripeFeeCents, offerPay.currency)} est. Stripe fee. Before tips." +
+                        if (offerPay.pickupFeeCents > 0 && !offerPay.pickupFeeApproved) {
+                            " Total includes the ${formatMoneyCents(offerPay.pickupFeeCents, offerPay.currency)} pickup fee if the passenger approves it."
+                        } else "",
+                    "Después de cargos: ${formatMoneyCents(offerPay.bookingFeeCents, offerPay.currency)} de cargo de reserva + ${formatMoneyCents(offerPay.stripeFeeCents, offerPay.currency)} de comisión est. de Stripe. Antes de propinas." +
+                        if (offerPay.pickupFeeCents > 0 && !offerPay.pickupFeeApproved) {
+                            " El total incluye el cargo de recogida de ${formatMoneyCents(offerPay.pickupFeeCents, offerPay.currency)} si el pasajero lo aprueba."
+                        } else "",
+                ),
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
 
         Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
@@ -1237,10 +1272,11 @@ private object DriverOfferNotifications {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
         val offerPay = pickupRoute?.offer
+        val basePay = offerPay ?: booking.offerBase
         val approach = pickupRoute?.let { loc("Pickup ${formatDistance(it.distanceMeters)} · ${formatEta(it.durationSeconds)}", "Recogida ${formatDistance(it.distanceMeters)} · ${formatEta(it.durationSeconds)}") }
         val trip = booking.distanceMiles?.let { loc("Trip %.1f mi".format(Locale.US, it), "Viaje %.1f mi".format(Locale.US, it)) }
         val fare = booking.fareTotalCents?.let { formatMoneyCents(it, booking.currency) }
-        val payHeadline = offerPay?.total?.payCents?.let { formatMoneyCents(it, offerPay.currency) } ?: fare
+        val payHeadline = basePay?.total?.payCents?.let { formatMoneyCents(it, basePay.currency) }
         val hourly = offerPay?.total?.payPerHourCents?.let { driverPayHourly(it, offerPay.currency) }
         val perMile = offerPay?.total?.payPerMileCents?.let { driverPayPerMile(it, offerPay.currency) }
         val pickupRate = offerPay?.let { pay ->
@@ -1259,9 +1295,17 @@ private object DriverOfferNotifications {
                 "Incluye ${formatMoneyCents(pay.pickupFeeCents, pay.currency)} de cargo de recogida si se aprueba.",
             )
         }
+        val feeNote = basePay?.let { pay ->
+            loc(
+                "After ${formatMoneyCents(pay.feesCents, pay.currency)} fees: ${formatMoneyCents(pay.bookingFeeCents, pay.currency)} booking fee + ${formatMoneyCents(pay.stripeFeeCents, pay.currency)} est. Stripe fee",
+                "Después de ${formatMoneyCents(pay.feesCents, pay.currency)} en cargos: ${formatMoneyCents(pay.bookingFeeCents, pay.currency)} de cargo de reserva + ${formatMoneyCents(pay.stripeFeeCents, pay.currency)} de comisión est. de Stripe",
+            )
+        }
+        val fareNote = if (payHeadline == null) fare?.let { loc("Passenger fare $it", "Tarifa del pasajero $it") } else null
         val detail = listOfNotNull(hourly, perMile, approach, trip, formatRideTime(booking.pickupAt)).joinToString(" · ")
         val detailLong = listOfNotNull(
-            payHeadline?.let { loc("Est. pay $it", "Pago est. $it") },
+            payHeadline?.let { loc("Est. take-home $it", "Pago neto est. $it") },
+            feeNote ?: fareNote,
             hourly,
             perMile?.let { loc("$it total", "$it total") },
             pickupRate,
