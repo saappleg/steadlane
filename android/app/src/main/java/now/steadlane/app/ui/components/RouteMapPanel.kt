@@ -20,8 +20,11 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -146,6 +149,7 @@ internal fun RouteMapPanel(
     showControls: Boolean = false,
     compactControls: Boolean = false,
     routeStyle: MapRouteStyle = MapRouteStyle.TRIP,
+    centerRequestToken: Int = 0,
     overlay: (@Composable BoxScope.() -> Unit)? = null,
 ) {
     val language = LocalAppLanguage.current
@@ -186,6 +190,7 @@ internal fun RouteMapPanel(
         compactControls = compactControls,
         routeStyle = routeStyle,
         driverAccuracyMeters = driverAccuracyMeters,
+        centerRequestToken = centerRequestToken,
         readyLabel = translate(language, "Driving route", "Ruta en auto"),
         loadingLabel = translate(language, "Loading route map…", "Cargando mapa de ruta…"),
         failedLabel = translate(language, "Map unavailable · route shown", "Mapa no disponible · ruta mostrada"),
@@ -203,6 +208,7 @@ internal fun ServiceAreaMapPanel(
     mapDescription: String,
     showControls: Boolean = true,
     compactControls: Boolean = true,
+    centerRequestToken: Int = 0,
     overlay: (@Composable BoxScope.() -> Unit)? = null,
 ) {
     val language = LocalAppLanguage.current
@@ -226,6 +232,7 @@ internal fun ServiceAreaMapPanel(
         compactControls = compactControls,
         routeStyle = MapRouteStyle.TRIP,
         driverAccuracyMeters = driverAccuracyMeters,
+        centerRequestToken = centerRequestToken,
         readyLabel = null,
         loadingLabel = translate(language, "Loading map…", "Cargando mapa…"),
         failedLabel = translate(language, "Map unavailable", "Mapa no disponible"),
@@ -251,6 +258,7 @@ private fun MapViewportBox(
     compactControls: Boolean,
     routeStyle: MapRouteStyle,
     driverAccuracyMeters: Float?,
+    centerRequestToken: Int,
     readyLabel: String?,
     loadingLabel: String,
     failedLabel: String,
@@ -296,6 +304,16 @@ private fun MapViewportBox(
             )
             manualCamera != null -> clampMapCamera(manualCamera!!)
             else -> clampMapCamera(baseCamera)
+        }
+    }
+    var handledCenterRequest by remember { mutableStateOf(0) }
+    LaunchedEffect(centerRequestToken, driverPoint) {
+        if (centerRequestToken > handledCenterRequest && driverPoint != null) {
+            handledCenterRequest = centerRequestToken
+            val zoom = max(targetCamera.zoom, followZoom).coerceAtMost(MAX_MAP_ZOOM)
+            manualCamera = clampMapCamera(MapCamera(zoom, driverPoint.x, driverPoint.y))
+            followDriver = true
+            preview = MapGestureTransform()
         }
     }
     val plan = remember(scene, targetCamera, widthDp, heightDpValue) {
@@ -738,6 +756,59 @@ private fun MapViewportBox(
                     style = MaterialTheme.typography.labelMedium,
                     color = colorScheme.onSurface,
                 )
+            }
+        }
+    }
+}
+
+@Composable
+internal fun MapLocateButton(
+    busy: Boolean,
+    active: Boolean,
+    description: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colorScheme = MaterialTheme.colorScheme
+    Surface(
+        onClick = onClick,
+        enabled = !busy,
+        modifier = modifier
+            .size(48.dp)
+            .semantics {
+                contentDescription = description
+                role = Role.Button
+            },
+        shape = CircleShape,
+        color = colorScheme.surface,
+        contentColor = if (active) colorScheme.primary else colorScheme.onSurface,
+        border = BorderStroke(1.dp, colorScheme.outlineVariant),
+        tonalElevation = 0.dp,
+        shadowElevation = 2.dp,
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            if (busy) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(20.dp),
+                    strokeWidth = 2.dp,
+                    color = colorScheme.primary,
+                )
+            } else {
+                val tint = if (active) colorScheme.primary else colorScheme.onSurface
+                Canvas(modifier = Modifier.size(24.dp).clearAndSetSemantics {}) {
+                    val centerPoint = center
+                    val shortestSide = size.minDimension
+                    val ringRadius = shortestSide * 0.25f
+                    val stroke = 2.dp.toPx()
+                    drawCircle(tint, radius = ringRadius, center = centerPoint, style = Stroke(stroke))
+                    drawCircle(tint, radius = ringRadius * 0.32f, center = centerPoint)
+                    val tickInner = ringRadius + shortestSide * 0.07f
+                    val tickOuter = shortestSide * 0.46f
+                    drawLine(tint, Offset(centerPoint.x, centerPoint.y - tickInner), Offset(centerPoint.x, centerPoint.y - tickOuter), strokeWidth = stroke, cap = StrokeCap.Round)
+                    drawLine(tint, Offset(centerPoint.x, centerPoint.y + tickInner), Offset(centerPoint.x, centerPoint.y + tickOuter), strokeWidth = stroke, cap = StrokeCap.Round)
+                    drawLine(tint, Offset(centerPoint.x - tickInner, centerPoint.y), Offset(centerPoint.x - tickOuter, centerPoint.y), strokeWidth = stroke, cap = StrokeCap.Round)
+                    drawLine(tint, Offset(centerPoint.x + tickInner, centerPoint.y), Offset(centerPoint.x + tickOuter, centerPoint.y), strokeWidth = stroke, cap = StrokeCap.Round)
+                }
             }
         }
     }
