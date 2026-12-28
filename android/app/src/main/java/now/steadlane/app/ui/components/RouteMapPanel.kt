@@ -33,6 +33,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -63,6 +64,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import now.steadlane.app.AppGraph
 import now.steadlane.app.data.MapLocation
@@ -92,6 +94,10 @@ private const val MAX_CENTER_LATITUDE = 84.0
 private const val MAP_FOLLOW_ZOOM = 16
 private const val IDLE_MAP_ZOOM = 11
 private const val IDLE_FOLLOW_ZOOM = 14
+private const val MAP_ZOOM_OUT_COMMIT_SCALE = 0.7f
+private const val MAP_FETCH_DEBOUNCE_MILLIS = 140L
+private const val MAP_IMAGE_CACHE_ENTRIES = 8
+private const val MAP_IMAGE_CACHE_MAX_BYTES = 24L * 1024L * 1024L
 private const val EARTH_CIRCUMFERENCE_METERS = 40_075_016.686
 private const val CINCINNATI_LATITUDE = 39.1031
 private const val CINCINNATI_LONGITUDE = -84.5120
@@ -113,6 +119,15 @@ internal data class MapGestureTransform(
         y = point.y * scale + translateY,
     )
 }
+
+internal fun mapPreviewTransform(transform: MapGestureTransform): MapGestureTransform {
+    if (!transform.scale.isFinite() || transform.scale < 1f) return MapGestureTransform()
+    if (!transform.translateX.isFinite() || !transform.translateY.isFinite()) return MapGestureTransform()
+    return transform
+}
+
+internal fun shouldCommitZoomOutStep(transform: MapGestureTransform): Boolean =
+    transform.scale.isFinite() && transform.scale > 0f && transform.scale <= MAP_ZOOM_OUT_COMMIT_SCALE
 
 private data class MapScene(
     val route: List<ProjectedPoint>,
@@ -227,7 +242,7 @@ internal fun ServiceAreaMapPanel(
         followZoom = IDLE_FOLLOW_ZOOM,
         followDriverByDefault = true,
         showFitControl = false,
-        showCenterControl = driver != null,
+        showCenterControl = false,
         showControls = showControls,
         compactControls = compactControls,
         routeStyle = MapRouteStyle.TRIP,
@@ -338,10 +353,19 @@ private fun MapViewportBox(
             mapLoading = false
             return@LaunchedEffect
         }
+        val cached = StaticMapImageCache.get(requested)
+        if (cached != null) {
+            backgroundMap = cached
+            backgroundKey = requested
+            mapFailed = false
+            mapLoading = false
+            return@LaunchedEffect
+        }
         mapLoading = true
         mapFailed = false
         var failed = false
         try {
+            delay(MAP_FETCH_DEBOUNCE_MILLIS)
             val bytes = graph.api.loadMapImage(requested)
             if (bytes == null) {
                 failed = true
@@ -352,6 +376,7 @@ private fun MapViewportBox(
                 if (decoded == null) {
                     failed = true
                 } else {
+                    StaticMapImageCache.put(requested, decoded)
                     backgroundMap = decoded
                     backgroundKey = requested
                 }
@@ -373,14 +398,13 @@ private fun MapViewportBox(
     }
 
     val interactive = showControls && plan != null
+    val latestTargetCamera by rememberUpdatedState(targetCamera)
     val gestureModifier = if (interactive) {
         Modifier.pointerInput(
-            targetCamera,
             widthDp,
             heightDpValue,
             route,
             stops,
-            driverPoint,
             density,
         ) {
             var lastTapUpTime = -1L
@@ -419,7 +443,17 @@ private fun MapViewportBox(
                         val centroid = event.calculateCentroid(useCurrent = false)
                         if (centroid.isSpecified && (zoomChange != 1f || panChange != Offset.Zero)) {
                             total = composeMapGestureTransform(total, centroid, panChange, zoomChange)
-                            preview = total
+                            if (shouldCommitZoomOutStep(total)) {
+                                val next = cameraAfterGesture(latestTargetCamera, widthDp, heightDpValue, total, density)
+                                if (next != latestTargetCamera) {
+                                    manualCamera = next
+                                    followDriver = false
+                                }
+                                total = MapGestureTransform()
+                                preview = MapGestureTransform()
+                            } else {
+                                preview = mapPreviewTransform(total)
+                            }
                             active = true
                         }
                         event.changes.forEach { change -> if (change.pressed) change.consume() }
@@ -427,10 +461,10 @@ private fun MapViewportBox(
                     ended = event.changes.none { it.pressed }
                 }
                 if (active) {
-                    val next = cameraAfterGesture(targetCamera, widthDp, heightDpValue, total, density)
-                    val moved = next.zoom != targetCamera.zoom ||
-                        abs(next.centerX - targetCamera.centerX) > 0.0000001 ||
-                        abs(next.centerY - targetCamera.centerY) > 0.0000001
+                    val next = cameraAfterGesture(latestTargetCamera, widthDp, heightDpValue, total, density)
+                    val moved = next.zoom != latestTargetCamera.zoom ||
+                        abs(next.centerX - latestTargetCamera.centerX) > 0.0000001 ||
+                        abs(next.centerY - latestTargetCamera.centerY) > 0.0000001
                     if (moved) {
                         manualCamera = next
                         followDriver = false
@@ -448,14 +482,14 @@ private fun MapViewportBox(
                             nearPrevious
                         ) {
                             val next = cameraZoomedAround(
-                                targetCamera,
+                                latestTargetCamera,
                                 zoomDelta = 1,
                                 anchorXDp = (down.position.x / density).toDouble(),
                                 anchorYDp = (down.position.y / density).toDouble(),
                                 widthDp = widthDp,
                                 heightDp = heightDpValue,
                             )
-                            if (next != targetCamera) {
+                            if (next != latestTargetCamera) {
                                 manualCamera = next
                                 followDriver = false
                             }
@@ -654,20 +688,6 @@ private fun MapViewportBox(
         }
 
         if (showControls && plan != null) {
-            fun zoomBy(delta: Int) {
-                val next = cameraZoomedAround(
-                    camera = targetCamera,
-                    zoomDelta = delta,
-                    anchorXDp = widthDp / 2,
-                    anchorYDp = heightDpValue / 2,
-                    widthDp = widthDp,
-                    heightDp = heightDpValue,
-                )
-                if (next != targetCamera) {
-                    manualCamera = next
-                    preview = MapGestureTransform()
-                }
-            }
             fun fitRoute() {
                 manualCamera = null
                 followDriver = false
@@ -679,22 +699,6 @@ private fun MapViewportBox(
                 manualCamera = clampMapCamera(MapCamera(zoom, driver.x, driver.y))
                 followDriver = true
                 preview = MapGestureTransform()
-            }
-            val zoomInButton: @Composable () -> Unit = {
-                MapControlButton(
-                    label = "+",
-                    description = translate(language, "Zoom in", "Acercar"),
-                    enabled = targetCamera.zoom < MAX_MAP_ZOOM,
-                    onClick = { zoomBy(1) },
-                )
-            }
-            val zoomOutButton: @Composable () -> Unit = {
-                MapControlButton(
-                    label = "−",
-                    description = translate(language, "Zoom out", "Alejar"),
-                    enabled = targetCamera.zoom > MIN_MAP_ZOOM,
-                    onClick = { zoomBy(-1) },
-                )
             }
             val fitButton: @Composable () -> Unit = {
                 if (showFitControl) {
@@ -716,27 +720,25 @@ private fun MapViewportBox(
                     )
                 }
             }
-            Column(
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(10.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-                horizontalAlignment = Alignment.End,
-            ) {
-                if (compactControls) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        zoomInButton()
-                        zoomOutButton()
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            val hasFit = showFitControl
+            val hasCenter = showCenterControl && driverPoint != null
+            if (hasFit || hasCenter) {
+                Column(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    horizontalAlignment = Alignment.End,
+                ) {
+                    if (compactControls) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            fitButton()
+                            centerButton()
+                        }
+                    } else {
                         fitButton()
                         centerButton()
                     }
-                } else {
-                    zoomInButton()
-                    zoomOutButton()
-                    fitButton()
-                    centerButton()
                 }
             }
         }
@@ -1127,6 +1129,27 @@ private fun staticRequestSize(widthDp: Double, heightDp: Double): Pair<Int, Int>
 
 private fun zoomWorldScale(zoom: Int, viewportDp: Double, requestSize: Int): Double =
     (1 shl zoom) * TILE_SIZE_DP * (viewportDp / requestSize)
+
+private object StaticMapImageCache {
+    private val entries = object : LinkedHashMap<String, ImageBitmap>(MAP_IMAGE_CACHE_ENTRIES + 1, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, ImageBitmap>?): Boolean {
+            if (size > MAP_IMAGE_CACHE_ENTRIES) return true
+            var totalBytes = 0L
+            for (image in values) {
+                totalBytes += image.width.toLong() * image.height.toLong() * 4L
+            }
+            return totalBytes > MAP_IMAGE_CACHE_MAX_BYTES
+        }
+    }
+
+    @Synchronized
+    fun get(key: String): ImageBitmap? = entries[key]
+
+    @Synchronized
+    fun put(key: String, image: ImageBitmap) {
+        entries[key] = image
+    }
+}
 
 private fun makeStaticMapPlan(
     scene: MapScene,

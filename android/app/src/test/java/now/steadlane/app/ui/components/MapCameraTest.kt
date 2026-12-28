@@ -2,6 +2,7 @@ package now.steadlane.app.ui.components
 
 import androidx.compose.ui.geometry.Offset
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -103,6 +104,30 @@ class MapCameraTest {
         assertEquals(base, cameraZoomedAround(base, zoomDelta = 0, anchorXDp = 10.0, anchorYDp = 10.0, widthDp = 360.0, heightDp = 240.0))
         assertEquals(20, cameraZoomedAround(base, zoomDelta = 50, anchorXDp = 100.0, anchorYDp = 100.0, widthDp = 360.0, heightDp = 240.0).zoom)
         assertEquals(2, cameraZoomedAround(base, zoomDelta = -50, anchorXDp = 100.0, anchorYDp = 100.0, widthDp = 360.0, heightDp = 240.0).zoom)
+    }
+
+    @Test
+    fun mapPreviewTransformHidesShrinkAndKeepsZoomIn() {
+        val zoomOut = MapGestureTransform(scale = 0.7f, translateX = 20f, translateY = 10f)
+        assertEquals(MapGestureTransform(), mapPreviewTransform(zoomOut))
+        val zoomIn = MapGestureTransform(scale = 1.6f, translateX = -12f, translateY = 8f)
+        assertEquals(zoomIn, mapPreviewTransform(zoomIn))
+        assertEquals(MapGestureTransform(), mapPreviewTransform(MapGestureTransform(scale = 0f)))
+        assertEquals(MapGestureTransform(), mapPreviewTransform(MapGestureTransform(scale = Float.NaN)))
+        assertEquals(
+            MapGestureTransform(),
+            mapPreviewTransform(MapGestureTransform(scale = 2f, translateX = Float.POSITIVE_INFINITY)),
+        )
+    }
+
+    @Test
+    fun shouldCommitZoomOutStepTriggersAtThreshold() {
+        assertTrue(shouldCommitZoomOutStep(MapGestureTransform(scale = 0.7f)))
+        assertTrue(shouldCommitZoomOutStep(MapGestureTransform(scale = 0.5f)))
+        assertFalse(shouldCommitZoomOutStep(MapGestureTransform(scale = 0.71f)))
+        assertFalse(shouldCommitZoomOutStep(MapGestureTransform(scale = 1f)))
+        assertFalse(shouldCommitZoomOutStep(MapGestureTransform(scale = 1.5f)))
+        assertFalse(shouldCommitZoomOutStep(MapGestureTransform(scale = Float.NaN)))
     }
 
     @Test
