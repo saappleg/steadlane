@@ -367,9 +367,9 @@ private enum class AppTab(val glyph: Glyph) {
             PLAN -> trNow("Plan", "Planificar")
             RIDES -> trNow("Rides", "Viajes")
             SUPPORT -> trNow("Support", "Soporte")
-            QUEUE -> trNow("Queue", "Cola")
+            QUEUE -> trNow("Home", "Inicio")
             AVAILABILITY -> trNow("Schedule", "Horario")
-            EARNINGS -> trNow("Fares", "Tarifas")
+            EARNINGS -> trNow("Earnings", "Ganancias")
             ACCOUNT -> trNow("Settings", "Ajustes")
         }
 }
@@ -428,7 +428,7 @@ private fun SignedInShell(
     }
     val supportEnabled = graph.config.supportTicketsEnabled || graph.config.supportAssistantEnabled
     val tabs = if (mode == PortalMode.DRIVER) {
-        listOf(AppTab.QUEUE, AppTab.AVAILABILITY, AppTab.EARNINGS, AppTab.ACCOUNT)
+        listOf(AppTab.QUEUE, AppTab.EARNINGS, AppTab.AVAILABILITY, AppTab.ACCOUNT)
     } else {
         // The Support tab is hidden while both support features are off, so
         // riders do not land on a tab with only closed notices.

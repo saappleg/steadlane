@@ -19,6 +19,7 @@ import android.os.Looper
 import android.text.format.DateFormat
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -34,6 +35,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -97,6 +99,7 @@ import now.steadlane.app.ui.components.LoadingMessage
 import now.steadlane.app.ui.components.RouteMapPanel
 import now.steadlane.app.ui.components.RoutePreview
 import now.steadlane.app.ui.components.RideMetricWell
+import now.steadlane.app.ui.components.responsiveMapHeightDp
 import now.steadlane.app.ui.components.AddressLookup
 import now.steadlane.app.ui.components.ScreenContent
 import now.steadlane.app.ui.components.ScreenHeading
@@ -291,6 +294,8 @@ internal fun DriverQueueScreen(
     }
 
     val activeQueueRows = bookings.orEmpty().filter { it.isOwnRequest == false && it.status !in setOf("completed", "cancelled") }
+    val activeRideRows = activeQueueRows.filter { it.status !in setOf("pending", "requested") }
+    val newOfferRows = activeQueueRows.filter { it.status in setOf("pending", "requested") }
     var handledFocusId by remember(profileId) { mutableStateOf<String?>(null) }
     // Opens the request a notification points to when it is still in the queue.
     LaunchedEffect(focusBookingId, bookings, completedInitialLoad) {
@@ -317,88 +322,25 @@ internal fun DriverQueueScreen(
     }
 
     ScreenContent(modifier = Modifier.verticalScroll(rememberScrollState())) {
-        ScreenHeading(tr("Driver", "Conductor"), tr("Your next ride", "Tu próximo viaje"), tr("Review offers, passenger route details, and upcoming reservations.", "Revisa ofertas, detalles de la ruta del pasajero y próximas reservas."))
-        if (graph.config.driverProfilesEnabled) {
-            TextButton(onClick = onOpenDriverProfile, modifier = Modifier.height(48.dp)) {
-                Text(tr("Edit driver profile", "Editar perfil de conductor"))
-            }
-        }
+        DriverHomeHeader(
+            requestsOpen = graph.config.bookingRequestsEnabled,
+            activeRideCount = bookings?.let { activeRideRows.size },
+            newOfferCount = bookings?.let { newOfferRows.size },
+            refreshing = refreshInProgress,
+            onRefresh = ::refresh,
+            onEditProfile = if (graph.config.driverProfilesEnabled) onOpenDriverProfile else null,
+        )
         if (!graph.config.bookingRequestsEnabled) {
             FeatureClosed(
                 title = tr("Ride requests are closed", "Las solicitudes de viaje están cerradas"),
                 detail = tr("Offers will appear here after the booking launch checks are complete.", "Las ofertas aparecerán aquí cuando terminen las comprobaciones de lanzamiento de reservas."),
             )
         }
-        DriverReservationPanel(graph, profileId, bookings.orEmpty(), location)
         if (graph.config.bookingRequestsEnabled) {
-        TextButton(onClick = ::refresh, enabled = !refreshInProgress, modifier = Modifier.height(48.dp)) {
-            Text(if (refreshInProgress) tr("Refreshing queue…", "Actualizando cola…") else tr("Refresh queue", "Actualizar cola"))
-        }
-        Text(
-            tr("Queue refreshes while this screen is open. Straight-line distance stays on this device. With precise location allowed and road estimates open, new offers use one fresh location to calculate the road distance and ETA; Steadlane does not save that point as ride tracking.", "La cola se actualiza mientras esta pantalla está abierta. La distancia en línea recta permanece en este dispositivo. Con la ubicación precisa permitida y las estimaciones por carretera activas, las nuevas ofertas usan una ubicación reciente para calcular la distancia por carretera y el tiempo estimado; Steadlane no guarda ese punto como seguimiento del viaje."),
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            OutlinedButton(
-                onClick = {
-                    if (location != null) {
-                        location = null
-                        locationError = null
-                    } else {
-                        val hasPermission = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED ||
-                            ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
-                        if (hasPermission) {
-                            scope.launch {
-                                locationBusy = true
-                                locationError = null
-                                location = requestQueueLocation(context)
-                                if (location == null) locationError = trNow("A fresh location fix was not available. Turn on device location and try again.", "No hubo una ubicación reciente disponible. Activa la ubicación del dispositivo e inténtalo de nuevo.")
-                                locationBusy = false
-                            }
-                        } else {
-                            locationPermissionLauncher.launch(arrayOf(
-                                Manifest.permission.ACCESS_COARSE_LOCATION,
-                                Manifest.permission.ACCESS_FINE_LOCATION,
-                            ))
-                        }
-                    }
-                },
-                enabled = !locationBusy,
-                modifier = Modifier.height(48.dp),
-            ) {
-                Text(when {
-                    locationBusy -> tr("Finding location…", "Buscando ubicación…")
-                    location != null -> tr("Hide pickup distances", "Ocultar distancias de recogida")
-                    else -> tr("Check pickup distances", "Revisar distancias de recogida")
-                })
-            }
-            if (location != null) TextButton(
-                onClick = {
-                    scope.launch {
-                        locationBusy = true
-                        locationError = null
-                        location = requestQueueLocation(context)
-                        if (location == null) locationError = trNow("A fresh location fix was not available. Turn on device location and try again.", "No hubo una ubicación reciente disponible. Activa la ubicación del dispositivo e inténtalo de nuevo.")
-                        locationBusy = false
-                    }
-                },
-                enabled = !locationBusy,
-                modifier = Modifier.height(48.dp),
-            ) { Text(tr("Refresh fix", "Actualizar ubicación")) }
-        }
-        location?.let { fix ->
-            Text(
-                tr("Device fix ±${fix.accuracy.toInt()} m · ${formatFixAge(fix.time)}. Distance to route start is straight-line, not road distance or ETA.", "Ubicación del dispositivo ±${fix.accuracy.toInt()} m · ${formatFixAge(fix.time)}. La distancia al inicio de la ruta es en línea recta, no distancia por carretera ni tiempo estimado."),
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-        locationError?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium) }
         refreshWarning?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium) }
         if (loading && bookings == null) LoadingMessage(tr("Loading ride requests…", "Cargando solicitudes de viaje…"))
         error?.let { ErrorMessage(it, title = tr("Ride requests unavailable", "Solicitudes de viaje no disponibles"), retry = ::refresh) }
-        val rows = activeQueueRows
+        val rows = activeRideRows + newOfferRows
         if (!loading && error == null && rows.isEmpty()) {
             EmptyMessage(tr("No active rides", "No hay viajes activos"), tr("New requests will appear here when they are available to you.", "Las nuevas solicitudes aparecerán aquí cuando estén disponibles para ti."))
         }
@@ -456,7 +398,76 @@ internal fun DriverQueueScreen(
                 onOpen = { onOpenRide(booking.id) },
             )
         }
+        SolidPanel {
+            Text(
+                tr("Pickup distance", "Distancia de recogida"),
+                style = MaterialTheme.typography.titleMedium,
+                modifier = Modifier.semantics { heading() },
+            )
+            OutlinedButton(
+                onClick = {
+                    if (location != null) {
+                        location = null
+                        locationError = null
+                    } else {
+                        val hasPermission = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED ||
+                            ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+                        if (hasPermission) {
+                            scope.launch {
+                                locationBusy = true
+                                locationError = null
+                                location = requestQueueLocation(context)
+                                if (location == null) locationError = trNow("A fresh location fix was not available. Turn on device location and try again.", "No hubo una ubicación reciente disponible. Activa la ubicación del dispositivo e inténtalo de nuevo.")
+                                locationBusy = false
+                            }
+                        } else {
+                            locationPermissionLauncher.launch(arrayOf(
+                                Manifest.permission.ACCESS_FINE_LOCATION,
+                                Manifest.permission.ACCESS_COARSE_LOCATION,
+                            ))
+                        }
+                    }
+                },
+                enabled = !locationBusy,
+                modifier = Modifier.fillMaxWidth().height(48.dp),
+            ) {
+                Text(when {
+                    locationBusy -> tr("Finding location…", "Buscando ubicación…")
+                    location != null -> tr("Hide pickup distances", "Ocultar distancias de recogida")
+                    else -> tr("Check pickup distances", "Revisar distancias de recogida")
+                })
+            }
+            if (location != null) {
+                TextButton(
+                    onClick = {
+                        scope.launch {
+                            locationBusy = true
+                            locationError = null
+                            location = requestQueueLocation(context)
+                            if (location == null) locationError = trNow("A fresh location fix was not available. Turn on device location and try again.", "No hubo una ubicación reciente disponible. Activa la ubicación del dispositivo e inténtalo de nuevo.")
+                            locationBusy = false
+                        }
+                    },
+                    enabled = !locationBusy,
+                    modifier = Modifier.height(48.dp),
+                ) { Text(tr("Refresh fix", "Actualizar ubicación")) }
+            }
+            location?.let { fix ->
+                Text(
+                    tr("Device fix ±${fix.accuracy.toInt()} m · ${formatFixAge(fix.time)}. Distance to route start is straight-line, not road distance or ETA.", "Ubicación del dispositivo ±${fix.accuracy.toInt()} m · ${formatFixAge(fix.time)}. La distancia al inicio de la ruta es en línea recta, no distancia por carretera ni tiempo estimado."),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Text(
+                tr("Queue refreshes while this screen is open. Straight-line distance stays on this device. With precise location allowed and road estimates open, new offers use one fresh location to calculate the road distance and ETA; Steadlane does not save that point as ride tracking.", "La cola se actualiza mientras esta pantalla está abierta. La distancia en línea recta permanece en este dispositivo. Con la ubicación precisa permitida y las estimaciones por carretera activas, las nuevas ofertas usan una ubicación reciente para calcular la distancia por carretera y el tiempo estimado; Steadlane no guarda ese punto como seguimiento del viaje."),
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            locationError?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium) }
         }
+        }
+        DriverReservationPanel(graph, profileId, bookings.orEmpty(), location)
     }
 
     offersToReview.firstOrNull()?.takeIf { graph.config.bookingRequestsEnabled }?.let { offer ->
@@ -488,35 +499,30 @@ internal fun DriverQueueScreen(
                     ApplyDialogBackdropBlur(backdropBlurEnabled)
                     val offerPay = pickupRoute?.offer
                     val totalPay = offerPay ?: offer.offerBase
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        RideMetricWell(
-                            label = tr("Est. take-home", "Pago neto est."),
-                            value = totalPay?.total?.payCents?.let {
-                                formatMoneyCents(it, totalPay.currency)
-                            } ?: offer.fareTotalCents?.let {
-                                formatMoneyCents(it, offer.currency)
-                            } ?: tr("Unavailable", "No disponible"),
-                            supportingText = totalPay?.let { pay ->
-                                tr(
-                                    "After ${formatMoneyCents(pay.feesCents, pay.currency)} fees · before tips",
-                                    "Después de ${formatMoneyCents(pay.feesCents, pay.currency)} en cargos · antes de propinas",
-                                )
-                            },
-                            modifier = Modifier.weight(1f),
-                        )
-                        RideMetricWell(
-                            label = tr("Est. take-home per hour", "Pago neto est. por hora"),
-                            value = offerPay?.total?.payPerHourCents?.let { driverPayHourly(it, offerPay.currency) }
-                                ?: tr("Unavailable", "No disponible"),
-                            supportingText = offerPay?.let {
-                                tr(
-                                    "${it.total.durationMinutes.toInt()} min: pickup drive + trip",
-                                    "${it.total.durationMinutes.toInt()} min: ida a recogida + viaje",
-                                )
-                            },
-                            modifier = Modifier.weight(1f),
-                        )
-                    }
+                    val payAmount = totalPay?.total?.payCents?.let {
+                        formatMoneyCents(it, totalPay.currency)
+                    } ?: offer.fareTotalCents?.let {
+                        formatMoneyCents(it, offer.currency)
+                    } ?: tr("Unavailable", "No disponible")
+                    DriverPayHero(
+                        label = tr("Est. take-home", "Pago neto est."),
+                        amount = payAmount,
+                        supportingText = totalPay?.let { pay ->
+                            tr(
+                                "After ${formatMoneyCents(pay.feesCents, pay.currency)} fees · before tips",
+                                "Después de ${formatMoneyCents(pay.feesCents, pay.currency)} en cargos · antes de propinas",
+                            )
+                        },
+                        sideLabel = tr("Est. take-home per hour", "Pago neto est. por hora"),
+                        sideValue = offerPay?.total?.payPerHourCents?.let { driverPayHourly(it, offerPay.currency) }
+                            ?: tr("Unavailable", "No disponible"),
+                        sideSupporting = offerPay?.let {
+                            tr(
+                                "${it.total.durationMinutes.toInt()} min: pickup drive + trip",
+                                "${it.total.durationMinutes.toInt()} min: ida a recogida + viaje",
+                            )
+                        },
+                    )
                     totalPay?.let { pay ->
                         val pickupNote = if (pay.pickupFeeCents > 0 && !pay.pickupFeeApproved) {
                             tr(
@@ -535,6 +541,11 @@ internal fun DriverQueueScreen(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
+                    DriverRouteStops(
+                        pickupLabel = offer.pickupLabel,
+                        destinationLabel = offer.destinationLabel,
+                        meta = formatRideTime(offer.pickupAt),
+                    )
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         RideMetricWell(
                             label = tr("Road to pickup", "Ruta a la recogida"),
@@ -618,7 +629,7 @@ internal fun DriverQueueScreen(
                             } else {
                                 tr("Passenger trip route from ${offer.pickupLabel} to ${offer.destinationLabel}", "Ruta del viaje del pasajero de ${offer.pickupLabel} a ${offer.destinationLabel}")
                             },
-                            heightDp = 140,
+                            heightDp = responsiveMapHeightDp(maxDp = 180, minDp = 132),
                         )
                     } else {
                         Text(
@@ -626,13 +637,6 @@ internal fun DriverQueueScreen(
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
-                    }
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text(tr("Pickup", "Recogida"), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Text(offer.pickupLabel, style = MaterialTheme.typography.bodyMedium)
-                        Text(tr("Drop-off", "Destino"), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Text(offer.destinationLabel, style = MaterialTheme.typography.bodyMedium)
-                        Text(formatRideTime(offer.pickupAt), style = MaterialTheme.typography.bodyMedium)
                     }
                     if (pickupRoute == null) {
                         Text(
@@ -925,6 +929,169 @@ private fun DriverReservationPanel(
 }
 
 @Composable
+private fun DriverHomeHeader(
+    requestsOpen: Boolean,
+    activeRideCount: Int?,
+    newOfferCount: Int?,
+    refreshing: Boolean,
+    onRefresh: () -> Unit,
+    onEditProfile: (() -> Unit)?,
+) {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        color = MaterialTheme.colorScheme.primaryContainer,
+        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+        shape = MaterialTheme.shapes.medium,
+    ) {
+        Column(
+            modifier = Modifier.padding(18.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                    tr("Driver", "Conductor"),
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+                Text(
+                    if (requestsOpen) tr("Requests open", "Solicitudes abiertas") else tr("Requests closed", "Solicitudes cerradas"),
+                    style = MaterialTheme.typography.headlineMedium,
+                    modifier = Modifier.semantics { heading() },
+                )
+                Text(
+                    tr("Review offers, passenger route details, and upcoming reservations.", "Revisa ofertas, detalles de la ruta del pasajero y próximas reservas."),
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+            }
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                RideMetricWell(
+                    label = tr("Active rides", "Viajes activos"),
+                    value = activeRideCount?.toString() ?: "—",
+                    modifier = Modifier.weight(1f),
+                )
+                RideMetricWell(
+                    label = tr("New offers", "Nuevas ofertas"),
+                    value = newOfferCount?.toString() ?: "—",
+                    modifier = Modifier.weight(1f),
+                )
+            }
+            if (requestsOpen || onEditProfile != null) {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (requestsOpen) {
+                        TextButton(
+                            onClick = onRefresh,
+                            enabled = !refreshing,
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Text(
+                                if (refreshing) tr("Refreshing queue…", "Actualizando cola…") else tr("Refresh queue", "Actualizar cola"),
+                                style = MaterialTheme.typography.labelLarge,
+                            )
+                        }
+                    }
+                    if (onEditProfile != null) {
+                        TextButton(
+                            onClick = onEditProfile,
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Text(
+                                tr("Edit driver profile", "Editar perfil de conductor"),
+                                style = MaterialTheme.typography.labelLarge,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DriverPayHero(
+    label: String,
+    amount: String,
+    supportingText: String?,
+    sideLabel: String,
+    sideValue: String,
+    sideSupporting: String?,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        color = MaterialTheme.colorScheme.primaryContainer,
+        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+        shape = MaterialTheme.shapes.medium,
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.Top,
+            ) {
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(label, style = MaterialTheme.typography.labelLarge)
+                    Text(
+                        amount,
+                        style = MaterialTheme.typography.displaySmall,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Column(
+                    modifier = Modifier.weight(0.9f),
+                    horizontalAlignment = Alignment.End,
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    Text(sideLabel, style = MaterialTheme.typography.labelMedium)
+                    Text(sideValue, style = MaterialTheme.typography.titleLarge)
+                }
+            }
+            sideSupporting?.let {
+                Text(
+                    it,
+                    style = MaterialTheme.typography.bodySmall,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            supportingText?.let {
+                Text(it, style = MaterialTheme.typography.bodySmall)
+            }
+        }
+    }
+}
+
+@Composable
+private fun DriverRouteStops(
+    pickupLabel: String,
+    destinationLabel: String,
+    meta: String?,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.Top) {
+            Text("A", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(tr("Pickup", "Recogida"), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(pickupLabel, style = MaterialTheme.typography.bodyLarge)
+            }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.Top) {
+            Text("B", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(tr("Drop-off", "Destino"), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(destinationLabel, style = MaterialTheme.typography.bodyLarge)
+            }
+        }
+        meta?.let {
+            Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+}
+
+@Composable
 private fun DriverQueueRow(
     graph: AppGraph,
     booking: Booking,
@@ -943,64 +1110,111 @@ private fun DriverQueueRow(
     val cardAcceptanceClosed = booking.paymentMethod == "card" && !graph.config.stripePaymentsEnabled
     var detailsExpanded by remember(booking.id) { mutableStateOf(false) }
     SolidPanel {
-        booking.routeGeometry?.let { geometry ->
-            RoutePreview(
-                geometry = geometry,
-                mapDescription = tr("Route preview from ${booking.pickupLabel.take(100)} to ${booking.destinationLabel.take(100)}", "Vista previa de la ruta de ${booking.pickupLabel.take(100)} a ${booking.destinationLabel.take(100)}"),
-                heightDp = 152,
-            )
-        } ?: Text(
-            tr("Route preview unavailable for this request.", "Vista previa de la ruta no disponible para esta solicitud."),
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-
         val basePay = routeEstimate?.offer ?: booking.offerBase
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            RideMetricWell(
-                label = if (basePay != null) tr("Est. take-home", "Pago neto est.") else tr("Gross fare", "Tarifa bruta"),
-                value = basePay?.let { formatMoneyCents(it.total.payCents, it.currency) }
-                    ?: booking.fareTotalCents?.let { formatMoneyCents(it, booking.currency) }
-                    ?: tr("Unavailable", "No disponible"),
-                supportingText = basePay?.let { pay ->
-                    val feeText = tr(
-                        "After ${formatMoneyCents(pay.feesCents, pay.currency)} fees",
-                        "Después de ${formatMoneyCents(pay.feesCents, pay.currency)} en cargos",
-                    )
-                    if (pay.pickupFeeCents > 0 && !pay.pickupFeeApproved) {
-                        "$feeText · " + tr("includes pickup fee if approved", "incluye cargo de recogida si se aprueba")
-                    } else {
-                        "$feeText · " + tr("Before tips", "Antes de propinas")
-                    }
-                },
-                modifier = Modifier.weight(1f),
+        val payAmount = basePay?.let { formatMoneyCents(it.total.payCents, it.currency) }
+            ?: booking.fareTotalCents?.let { formatMoneyCents(it, booking.currency) }
+            ?: tr("Unavailable", "No disponible")
+        val paySupporting = basePay?.let { pay ->
+            val feeText = tr(
+                "After ${formatMoneyCents(pay.feesCents, pay.currency)} fees",
+                "Después de ${formatMoneyCents(pay.feesCents, pay.currency)} en cargos",
             )
-            RideMetricWell(
-                label = tr("Road to pickup", "Ruta a la recogida"),
-                value = routeEstimate?.let { formatDistance(it.distanceMeters) }
-                    ?: if (routeEstimateLoading) tr("Calculating…", "Calculando…") else tr("Not estimated", "Sin estimar"),
-                supportingText = routeEstimate?.let { formatEta(it.durationSeconds) }
-                    ?: routeEstimateError?.takeIf(String::isNotBlank)
-                    ?: tr("Road miles and ETA", "Millas y tiempo estimado por carretera"),
-                modifier = Modifier.weight(1f),
-            )
+            if (pay.pickupFeeCents > 0 && !pay.pickupFeeApproved) {
+                "$feeText · " + tr("includes pickup fee if approved", "incluye cargo de recogida si se aprueba")
+            } else {
+                "$feeText · " + tr("Before tips", "Antes de propinas")
+            }
         }
-        if (directDistanceMeters != null) {
-            Text(tr("${formatDistance(directDistanceMeters.toDouble())} straight-line to pickup · calculated on this device", "${formatDistance(directDistanceMeters.toDouble())} en línea recta hasta la recogida · calculado en este dispositivo"), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        } else if (booking.routeGeometry == null) {
-            Text(tr("Pickup coordinates are unavailable, so distance cannot be estimated.", "Las coordenadas de recogida no están disponibles, así que no se puede estimar la distancia."), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        } else if (hasLocationFix) {
-            Text(tr("The location fix is too old. Refresh it to see distance.", "La ubicación es demasiado antigua. Actualízala para ver la distancia."), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        val passengerPayment = tr(
+            "${booking.passengerCount} passenger${if (booking.passengerCount == 1) "" else "s"} · ${paymentStatusLabel(booking.paymentStatus)}",
+            "${booking.passengerCount} ${if (booking.passengerCount == 1) "pasajero" else "pasajeros"} · ${paymentStatusLabel(booking.paymentStatus)}",
+        )
+        val showingPickupRoute = routeEstimate?.geometry != null
+        val previewGeometry = routeEstimate?.geometry ?: booking.routeGeometry
+        if (previewGeometry != null) {
+            RoutePreview(
+                geometry = previewGeometry,
+                mapDescription = if (showingPickupRoute) {
+                    tr("Road route from the driver's current location to the pickup", "Ruta por carretera desde la ubicación actual del conductor hasta la recogida")
+                } else {
+                    tr("Route preview from ${booking.pickupLabel.take(100)} to ${booking.destinationLabel.take(100)}", "Vista previa de la ruta de ${booking.pickupLabel.take(100)} a ${booking.destinationLabel.take(100)}")
+                },
+                heightDp = responsiveMapHeightDp(maxDp = 220, minDp = 164),
+            )
+            Text(
+                if (showingPickupRoute) tr("Road to pickup", "Ruta a la recogida") else tr("Passenger trip", "Viaje del pasajero"),
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         } else {
-            Text(tr("Check pickup distances for an on-device estimate.", "Revisa las distancias de recogida para obtener una estimación en el dispositivo."), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(
+                tr("Route preview unavailable for this request.", "Vista previa de la ruta no disponible para esta solicitud."),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
 
-        if (routeEstimate?.geometry != null) {
-            RoutePreview(
-                geometry = routeEstimate.geometry,
-                mapDescription = tr("Road route from the driver's current location to the pickup", "Ruta por carretera desde la ubicación actual del conductor hasta la recogida"),
-                heightDp = 132,
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                if (pending) tr("New ride offer", "Nueva oferta de viaje") else statusLabel(booking.status, booking.driverOnOtherRideAt),
+                style = MaterialTheme.typography.titleLarge,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.semantics { heading() },
             )
+            if (pending) {
+                Text(
+                    statusLabel(booking.status, booking.driverOnOtherRideAt),
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+        DriverPayHero(
+            label = if (basePay != null) tr("Est. take-home", "Pago neto est.") else tr("Gross fare", "Tarifa bruta"),
+            amount = payAmount,
+            supportingText = paySupporting,
+            sideLabel = if (pending) tr("Road to pickup", "Ruta a la recogida") else tr("Pickup time", "Hora de recogida"),
+            sideValue = if (pending) {
+                routeEstimate?.let { formatDistance(it.distanceMeters) }
+                    ?: if (routeEstimateLoading) tr("Calculating…", "Calculando…") else tr("Not estimated", "Sin estimar")
+            } else {
+                formatRideTime(booking.pickupAt)
+            },
+            sideSupporting = if (pending) {
+                routeEstimate?.let { formatEta(it.durationSeconds) }
+                    ?: routeEstimateError?.takeIf(String::isNotBlank)
+                    ?: tr("Road miles and ETA", "Millas y tiempo estimado por carretera")
+            } else {
+                passengerPayment
+            },
+        )
+        DriverRouteStops(
+            pickupLabel = booking.pickupLabel,
+            destinationLabel = booking.destinationLabel,
+            meta = if (pending) "${formatRideTime(booking.pickupAt)} · $passengerPayment" else null,
+        )
+        if (cardAcceptanceClosed) {
+            Text(
+                tr("Card capture is unavailable while the payment gate is closed.", "El cobro con tarjeta no está disponible mientras la puerta de pagos esté cerrada."),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.error,
+            )
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            if (pending) {
+                Button(
+                    onClick = { onAction("accept") },
+                    enabled = graph.config.bookingRequestsEnabled && !working && !cardAcceptanceClosed,
+                    modifier = Modifier.weight(1f).height(52.dp),
+                ) { Text(if (working) tr("Saving…", "Guardando…") else tr("Accept", "Aceptar")) }
+                OutlinedButton(
+                    onClick = { onAction("decline") },
+                    enabled = graph.config.bookingRequestsEnabled && !working,
+                    modifier = Modifier.weight(1f).height(52.dp),
+                ) { Text(tr("Decline", "Rechazar")) }
+            } else {
+                OutlinedButton(onClick = onOpen, modifier = Modifier.weight(1f).height(52.dp)) { Text(tr("Ride details", "Detalles del viaje")) }
+            }
         }
         OutlinedButton(
             onClick = onEstimateRoute,
@@ -1018,6 +1232,34 @@ private fun DriverQueueRow(
             Text(tr("Road estimates stay off until the server launch gate is enabled.", "Las estimaciones por carretera permanecen desactivadas hasta que se active la puerta de lanzamiento del servidor."), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         routeEstimateError?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error) }
+        TextButton(
+            onClick = { detailsExpanded = !detailsExpanded },
+            modifier = Modifier.height(48.dp),
+        ) { Text(if (detailsExpanded) tr("Hide request details", "Ocultar detalles de la solicitud") else tr("More request details", "Más detalles de la solicitud")) }
+        if (detailsExpanded) {
+        if (directDistanceMeters != null) {
+            Text(tr("${formatDistance(directDistanceMeters.toDouble())} straight-line to pickup · calculated on this device", "${formatDistance(directDistanceMeters.toDouble())} en línea recta hasta la recogida · calculado en este dispositivo"), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        } else if (booking.routeGeometry == null) {
+            Text(tr("Pickup coordinates are unavailable, so distance cannot be estimated.", "Las coordenadas de recogida no están disponibles, así que no se puede estimar la distancia."), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        } else if (hasLocationFix) {
+            Text(tr("The location fix is too old. Refresh it to see distance.", "La ubicación es demasiado antigua. Actualízala para ver la distancia."), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                } else {
+            Text(tr("Check pickup distances for an on-device estimate.", "Revisa las distancias de recogida para obtener una estimación en el dispositivo."), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        if (showingPickupRoute) {
+            booking.routeGeometry?.let { geometry ->
+                Text(
+                    tr("Passenger trip route", "Ruta del viaje del pasajero"),
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                RoutePreview(
+                    geometry = geometry,
+                    mapDescription = tr("Route preview from ${booking.pickupLabel.take(100)} to ${booking.destinationLabel.take(100)}", "Vista previa de la ruta de ${booking.pickupLabel.take(100)} a ${booking.destinationLabel.take(100)}"),
+                    heightDp = 132,
+                )
+            }
+        }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             RideMetricWell(
                 label = tr("Passenger trip", "Viaje del pasajero"),
@@ -1075,64 +1317,13 @@ private fun DriverQueueRow(
             )
         }
 
-        Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-            Text(tr("Pickup", "Recogida"), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Text(
-                booking.pickupLabel,
-                style = MaterialTheme.typography.bodyLarge,
-                maxLines = if (detailsExpanded) Int.MAX_VALUE else 2,
-                overflow = TextOverflow.Ellipsis,
-            )
+        booking.requestedDriverName?.let { Text(tr("Requested driver · $it", "Conductor solicitado · $it"), style = MaterialTheme.typography.bodyMedium) }
+        booking.driverName?.let { Text(tr("Driver · $it", "Conductor · $it"), style = MaterialTheme.typography.bodyMedium) }
+        when (booking.dispatchStatus) {
+            "waiting" -> Text(tr("Waiting for the requested driver.", "Esperando al conductor solicitado."), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            "fallback" -> Text(tr("This request is open to other available drivers.", "Esta solicitud está abierta a otros conductores disponibles."), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-            Text(tr("Drop-off", "Destino"), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Text(
-                booking.destinationLabel,
-                style = MaterialTheme.typography.bodyLarge,
-                maxLines = if (detailsExpanded) Int.MAX_VALUE else 2,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-            Text(tr("Request status", "Estado de la solicitud"), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Text(statusLabel(booking.status, booking.driverOnOtherRideAt), style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
-        }
-        TextButton(
-            onClick = { detailsExpanded = !detailsExpanded },
-            modifier = Modifier.height(48.dp),
-        ) { Text(if (detailsExpanded) tr("Hide request details", "Ocultar detalles de la solicitud") else tr("More request details", "Más detalles de la solicitud")) }
-        if (detailsExpanded) {
-            booking.requestedDriverName?.let { Text(tr("Requested driver · $it", "Conductor solicitado · $it"), style = MaterialTheme.typography.bodyMedium) }
-            booking.driverName?.let { Text(tr("Driver · $it", "Conductor · $it"), style = MaterialTheme.typography.bodyMedium) }
-            when (booking.dispatchStatus) {
-                "waiting" -> Text(tr("Waiting for the requested driver.", "Esperando al conductor solicitado."), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                "fallback" -> Text(tr("This request is open to other available drivers.", "Esta solicitud está abierta a otros conductores disponibles."), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-            booking.dispatchMessage?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant) }
-        }
-        if (cardAcceptanceClosed) {
-            Text(
-                tr("Card capture is unavailable while the payment gate is closed.", "El cobro con tarjeta no está disponible mientras la puerta de pagos esté cerrada."),
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.error,
-            )
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            if (pending) {
-                Button(
-                    onClick = { onAction("accept") },
-                    enabled = graph.config.bookingRequestsEnabled && !working && !cardAcceptanceClosed,
-                    modifier = Modifier.weight(1f).height(52.dp),
-                ) { Text(if (working) tr("Saving…", "Guardando…") else tr("Accept", "Aceptar")) }
-                OutlinedButton(
-                    onClick = { onAction("decline") },
-                    enabled = graph.config.bookingRequestsEnabled && !working,
-                    modifier = Modifier.weight(1f).height(52.dp),
-                ) { Text(tr("Decline", "Rechazar")) }
-            } else {
-                OutlinedButton(onClick = onOpen, modifier = Modifier.height(52.dp)) { Text(tr("Ride details", "Detalles del viaje")) }
-            }
+        booking.dispatchMessage?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant) }
         }
     }
 }
@@ -1392,54 +1583,57 @@ internal fun DriverAvailabilityScreen(graph: AppGraph) {
         if (loading && !loaded) LoadingMessage(tr("Loading saved days…", "Cargando días guardados…"))
         loadError?.let { ErrorMessage(it, ::load) }
         if (loaded && loadError == null) {
-            days.forEachIndexed { index, day ->
-                AvailabilityDay(
-                    day = day,
-                    onChange = { next -> days[index] = next; savedMessage = null; saveError = null },
-                )
-                if (index != days.lastIndex) Divider(color = MaterialTheme.colorScheme.outlineVariant)
-            }
-            saveError?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium) }
-            savedMessage?.let { Text(it, color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodyMedium) }
-            Button(
-                onClick = {
-                    saveError = null
-                    savedMessage = null
-                    val selected = days.filter(EditableWindow::enabled)
-                    val invalid = selected.firstOrNull { window ->
-                        runCatching { LocalTime.parse(window.startTime) >= LocalTime.parse(window.endTime) }.getOrDefault(true)
+            SolidPanel {
+                Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    days.forEachIndexed { index, day ->
+                        AvailabilityDay(
+                            day = day,
+                            onChange = { next -> days[index] = next; savedMessage = null; saveError = null },
+                        )
                     }
-                    if (invalid != null) {
-                        saveError = trNow("${invalid.name} must end later than it starts. Overnight windows are not supported.", "${spanishDayName(invalid.name)} debe terminar después de que empiece. No se admiten horarios nocturnos.")
-                    } else {
-                        saving = true
-                        scope.launch {
-                            try {
-                                val saved = graph.api.saveDriverAvailability(selected.map {
-                                    AvailabilityWindow(it.dayOfWeek, it.startTime, it.endTime)
-                                })
-                                val byDay = saved.associateBy(AvailabilityWindow::dayOfWeek)
-                                days.indices.forEach { index ->
-                                    val old = days[index]
-                                    val window = byDay[old.dayOfWeek]
-                                    days[index] = old.copy(
-                                        enabled = window != null,
-                                        startTime = window?.startTime?.take(5) ?: old.startTime,
-                                        endTime = window?.endTime?.take(5) ?: old.endTime,
-                                    )
+                }
+                saveError?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium) }
+                savedMessage?.let { Text(it, color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodyMedium) }
+                Button(
+                    onClick = {
+                        saveError = null
+                        savedMessage = null
+                        val selected = days.filter(EditableWindow::enabled)
+                        val invalid = selected.firstOrNull { window ->
+                            runCatching { LocalTime.parse(window.startTime) >= LocalTime.parse(window.endTime) }.getOrDefault(true)
+                        }
+                        if (invalid != null) {
+                            saveError = trNow("${invalid.name} must end later than it starts. Overnight windows are not supported.", "${spanishDayName(invalid.name)} debe terminar después de que empiece. No se admiten horarios nocturnos.")
+                        } else {
+                            saving = true
+                            scope.launch {
+                                try {
+                                    val saved = graph.api.saveDriverAvailability(selected.map {
+                                        AvailabilityWindow(it.dayOfWeek, it.startTime, it.endTime)
+                                    })
+                                    val byDay = saved.associateBy(AvailabilityWindow::dayOfWeek)
+                                    days.indices.forEach { index ->
+                                        val old = days[index]
+                                        val window = byDay[old.dayOfWeek]
+                                        days[index] = old.copy(
+                                            enabled = window != null,
+                                            startTime = window?.startTime?.take(5) ?: old.startTime,
+                                            endTime = window?.endTime?.take(5) ?: old.endTime,
+                                        )
+                                    }
+                                    savedMessage = trNow("Schedule saved.", "Horario guardado.")
+                                } catch (cause: Exception) {
+                                    saveError = cause.message ?: trNow("Your schedule could not be saved.", "No se pudo guardar tu horario.")
+                                } finally {
+                                    saving = false
                                 }
-                                savedMessage = trNow("Schedule saved.", "Horario guardado.")
-                            } catch (cause: Exception) {
-                                saveError = cause.message ?: trNow("Your schedule could not be saved.", "No se pudo guardar tu horario.")
-                            } finally {
-                                saving = false
                             }
                         }
-                    }
-                },
-                enabled = loaded && !saving,
-                modifier = Modifier.fillMaxWidth().height(52.dp),
-            ) { Text(if (saving) tr("Saving schedule…", "Guardando horario…") else tr("Save weekly schedule", "Guardar horario semanal")) }
+                    },
+                    enabled = loaded && !saving,
+                    modifier = Modifier.fillMaxWidth().height(52.dp),
+                ) { Text(if (saving) tr("Saving schedule…", "Guardando horario…") else tr("Save weekly schedule", "Guardar horario semanal")) }
+            }
         }
     }
 }
@@ -1449,22 +1643,36 @@ private fun AvailabilityDay(
     day: EditableWindow,
     onChange: (EditableWindow) -> Unit,
 ) {
-    Column(modifier = Modifier.fillMaxWidth().padding(vertical = 9.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Checkbox(
-                checked = day.enabled,
-                onCheckedChange = { onChange(day.copy(enabled = it)) },
-                modifier = Modifier.semantics { contentDescription = trNow("Include ${day.name}", "Incluir ${spanishDayName(day.name)}") },
-            )
-            Text(tr(day.name, spanishDayName(day.name)), style = MaterialTheme.typography.titleMedium)
-        }
-        if (day.enabled) {
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                TimeButton(tr("From", "Desde"), day.startTime, Modifier.weight(1f)) { selected ->
-                    onChange(day.copy(startTime = selected))
-                }
-                TimeButton(tr("To", "Hasta"), day.endTime, Modifier.weight(1f)) { selected ->
-                    onChange(day.copy(endTime = selected))
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        color = MaterialTheme.colorScheme.surfaceVariant,
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        shape = MaterialTheme.shapes.small,
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Checkbox(
+                    checked = day.enabled,
+                    onCheckedChange = { onChange(day.copy(enabled = it)) },
+                    modifier = Modifier.semantics { contentDescription = trNow("Include ${day.name}", "Incluir ${spanishDayName(day.name)}") },
+                )
+                Text(
+                    tr(day.name, spanishDayName(day.name)),
+                    style = MaterialTheme.typography.titleMedium,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+            if (day.enabled) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TimeButton(tr("From", "Desde"), day.startTime, Modifier.weight(1f)) { selected ->
+                        onChange(day.copy(startTime = selected))
+                    }
+                    TimeButton(tr("To", "Hasta"), day.endTime, Modifier.weight(1f)) { selected ->
+                        onChange(day.copy(endTime = selected))
+                    }
                 }
             }
         }
@@ -1486,8 +1694,13 @@ private fun TimeButton(label: String, value: String, modifier: Modifier = Modifi
             ).show()
         },
         modifier = modifier.height(48.dp),
+        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
     ) {
-        Text("$label · ${time.format(java.time.format.DateTimeFormatter.ofPattern(if (DateFormat.is24HourFormat(context)) "HH:mm" else "h:mm a"))}")
+        Text(
+            "$label · ${time.format(java.time.format.DateTimeFormatter.ofPattern(if (DateFormat.is24HourFormat(context)) "HH:mm" else "h:mm a"))}",
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 
@@ -1523,39 +1736,55 @@ internal fun DriverEarningsScreen(graph: AppGraph) {
 
     ScreenContent(modifier = Modifier.verticalScroll(rememberScrollState())) {
         ScreenHeading(tr("Driver", "Conductor"), tr("Take-home pay", "Pago neto"), tr("Completed ride pay after booking fees and Stripe fees.", "Pago de viajes completados después de cargos de reserva y comisiones de Stripe."))
-        TextButton(onClick = ::refresh, enabled = !loading, modifier = Modifier.height(48.dp)) { Text(tr("Refresh", "Actualizar")) }
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+            TextButton(onClick = ::refresh, enabled = !loading, modifier = Modifier.height(48.dp)) { Text(tr("Refresh", "Actualizar")) }
+        }
         if (loading && earnings == null) LoadingMessage(tr("Loading take-home pay…", "Cargando pago neto…"))
         error?.let { ErrorMessage(it, title = tr("Take-home pay unavailable", "Pago neto no disponible"), retry = ::refresh) }
         earnings?.let { result ->
-            SolidPanel {
-                Text(tr("Take-home pay", "Pago neto"), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
-                Text(
-                    formatMoneyCents(result.summary.takeHomePayCents, result.summary.currency),
-                    style = MaterialTheme.typography.displaySmall,
-                )
-                Text(
-                    tr(
-                        "Gross passenger fares: ${formatMoneyCents(result.summary.grossCompletedFareCents, result.summary.currency)}",
-                        "Tarifas brutas del pasajero: ${formatMoneyCents(result.summary.grossCompletedFareCents, result.summary.currency)}",
-                    ),
-                    style = MaterialTheme.typography.titleMedium,
-                )
-                Text(tr("${result.summary.completedRideCount} completed rides", "${result.summary.completedRideCount} ${if (result.summary.completedRideCount == 1) "viaje completado" else "viajes completados"}"), style = MaterialTheme.typography.titleMedium)
-                Text(
-                    result.summary.takeHomeDescription,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                if (result.summary.provisional) {
-                    Text(tr("Provisional beta records", "Registros provisionales de beta"), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.tertiary)
-                }
-                result.transferredTips?.let { tips ->
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                color = MaterialTheme.colorScheme.primaryContainer,
+                contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                shape = MaterialTheme.shapes.medium,
+            ) {
+                Column(modifier = Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(tr("Take-home pay", "Pago neto"), style = MaterialTheme.typography.labelLarge)
                     Text(
-                        tr("Confirmed tips transferred: ${formatMoneyCents(tips.summary.transferredTipCents, tips.summary.currency)}", "Propinas confirmadas transferidas: ${formatMoneyCents(tips.summary.transferredTipCents, tips.summary.currency)}"),
+                        formatMoneyCents(result.summary.takeHomePayCents, result.summary.currency),
+                        style = MaterialTheme.typography.displaySmall,
+                    )
+                    Text(
+                        tr("${result.summary.completedRideCount} completed rides", "${result.summary.completedRideCount} ${if (result.summary.completedRideCount == 1) "viaje completado" else "viajes completados"}"),
                         style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.primary,
+                    )
+                    if (result.summary.provisional) {
+                        Text(tr("Provisional beta records", "Registros provisionales de beta"), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.tertiary)
+                    }
+                }
+            }
+            SolidPanel {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        tr("Gross passenger fares", "Tarifas brutas del pasajero"),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text(
+                        formatMoneyCents(result.summary.grossCompletedFareCents, result.summary.currency),
+                        style = MaterialTheme.typography.titleMedium,
                     )
                 }
+                Text(
+                    result.summary.takeHomeDescription,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
                 OutlinedButton(
                     onClick = {
                         shareError = null
@@ -1569,15 +1798,29 @@ internal fun DriverEarningsScreen(graph: AppGraph) {
             }
             result.transferredTips?.let { tips ->
                 SolidPanel {
-                    Text(tr("Transferred tips", "Propinas transferidas"), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            tr("Transferred tips", "Propinas transferidas"),
+                            style = MaterialTheme.typography.titleMedium,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Text(
+                            formatMoneyCents(tips.summary.transferredTipCents, tips.summary.currency),
+                            style = MaterialTheme.typography.titleLarge,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
                     Text(
-                        formatMoneyCents(tips.summary.transferredTipCents, tips.summary.currency),
-                        style = MaterialTheme.typography.headlineMedium,
+                        tr("${tips.summary.tipCount} confirmed Stripe transfers", "${tips.summary.tipCount} ${if (tips.summary.tipCount == 1) "transferencia de Stripe confirmada" else "transferencias de Stripe confirmadas"}"),
+                        style = MaterialTheme.typography.bodyMedium,
                     )
-                    Text(tr("${tips.summary.tipCount} confirmed Stripe transfers", "${tips.summary.tipCount} ${if (tips.summary.tipCount == 1) "transferencia de Stripe confirmada" else "transferencias de Stripe confirmadas"}"), style = MaterialTheme.typography.titleMedium)
                     Text(
                         tr("Sent to your connected payout account. Bank payout timing is separate.", "Enviadas a tu cuenta de pagos conectada. El plazo del depósito bancario es independiente."),
-                        style = MaterialTheme.typography.bodyMedium,
+                        style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     if (tips.activity.isEmpty()) {
@@ -1588,7 +1831,7 @@ internal fun DriverEarningsScreen(graph: AppGraph) {
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween,
                             ) {
-                                Text(formatRideTime(tip.transferredAt), style = MaterialTheme.typography.bodyMedium)
+                                Text(formatRideTime(tip.transferredAt), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 Text(formatMoneyCents(tip.amountCents, tip.currency), style = MaterialTheme.typography.labelLarge)
                             }
                         }
@@ -1597,42 +1840,73 @@ internal fun DriverEarningsScreen(graph: AppGraph) {
             }
             if (result.activity.isEmpty()) {
                 EmptyMessage(tr("No completed rides yet", "Aún no hay viajes completados"), tr("Completed ride pay will appear here.", "El pago de viajes completados aparecerá aquí."))
-            }
-            result.activity.forEachIndexed { index, row ->
-                val feesCents = row.bookingFeeCents + row.stripeFeeCents
-                val pickupNote = if (row.pickupFeeCents > 0) {
-                    tr(
-                        " Includes the ${formatMoneyCents(row.pickupFeeCents, row.currency)} approved pickup fee.",
-                        " Incluye el cargo de recogida aprobado de ${formatMoneyCents(row.pickupFeeCents, row.currency)}.",
-                    )
-                } else {
-                    ""
-                }
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.fillMaxWidth()) {
-                    Text("${row.pickupLabel} → ${row.destinationLabel}", style = MaterialTheme.typography.titleMedium)
-                    Text(formatRideTime(row.completedAt), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text(if (row.stripeFeeEstimated) tr("Est. take-home", "Pago neto est.") else tr("Take-home", "Pago neto"), style = MaterialTheme.typography.bodyMedium)
-                        Text(formatMoneyCents(row.takeHomePayCents, row.currency), style = MaterialTheme.typography.labelLarge)
-                    }
-                    Text(
-                        if (row.stripeFeeEstimated) {
+            } else {
+                Text(
+                    tr("Completed rides", "Viajes completados"),
+                    style = MaterialTheme.typography.titleLarge,
+                    modifier = Modifier.semantics { heading() },
+                )
+                SolidPanel {
+                    result.activity.forEachIndexed { index, row ->
+                        val feesCents = row.bookingFeeCents + row.stripeFeeCents
+                        val pickupNote = if (row.pickupFeeCents > 0) {
                             tr(
-                                "Passenger fare ${formatMoneyCents(row.grossFareCents, row.currency)}. Est. after ${formatMoneyCents(feesCents, row.currency)} fees: ${formatMoneyCents(row.bookingFeeCents, row.currency)} booking fee + ${formatMoneyCents(row.stripeFeeCents, row.currency)} Stripe fee.$pickupNote Stripe fee is estimated until the card payment settles.",
-                                "Tarifa del pasajero ${formatMoneyCents(row.grossFareCents, row.currency)}. Est. después de ${formatMoneyCents(feesCents, row.currency)} en cargos: ${formatMoneyCents(row.bookingFeeCents, row.currency)} de cargo de reserva + ${formatMoneyCents(row.stripeFeeCents, row.currency)} de comisión de Stripe.$pickupNote La comisión de Stripe es una estimación hasta que se liquide el pago con tarjeta.",
+                                " Includes the ${formatMoneyCents(row.pickupFeeCents, row.currency)} approved pickup fee.",
+                                " Incluye el cargo de recogida aprobado de ${formatMoneyCents(row.pickupFeeCents, row.currency)}.",
                             )
                         } else {
-                            tr(
-                                "Passenger fare ${formatMoneyCents(row.grossFareCents, row.currency)}. After ${formatMoneyCents(feesCents, row.currency)} fees: ${formatMoneyCents(row.bookingFeeCents, row.currency)} booking fee + ${formatMoneyCents(row.stripeFeeCents, row.currency)} Stripe fee.$pickupNote",
-                                "Tarifa del pasajero ${formatMoneyCents(row.grossFareCents, row.currency)}. Después de ${formatMoneyCents(feesCents, row.currency)} en cargos: ${formatMoneyCents(row.bookingFeeCents, row.currency)} de cargo de reserva + ${formatMoneyCents(row.stripeFeeCents, row.currency)} de comisión de Stripe.$pickupNote",
+                            ""
+                        }
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.fillMaxWidth()) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                verticalAlignment = Alignment.Top,
+                            ) {
+                                Text(
+                                    "${row.pickupLabel} → ${row.destinationLabel}",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    modifier = Modifier.weight(1f),
+                                    maxLines = 3,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text(
+                                        if (row.stripeFeeEstimated) tr("Est. take-home", "Pago neto est.") else tr("Take-home", "Pago neto"),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                    Text(
+                                        formatMoneyCents(row.takeHomePayCents, row.currency),
+                                        style = MaterialTheme.typography.titleMedium,
+                                        color = MaterialTheme.colorScheme.primary,
+                                    )
+                                }
+                            }
+                            Text(
+                                "${formatRideTime(row.completedAt)} · ${paymentStatusLabel(row.paymentStatus)}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
-                        },
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Text(paymentStatusLabel(row.paymentStatus), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(
+                                if (row.stripeFeeEstimated) {
+                                    tr(
+                                        "Passenger fare ${formatMoneyCents(row.grossFareCents, row.currency)}. Est. after ${formatMoneyCents(feesCents, row.currency)} fees: ${formatMoneyCents(row.bookingFeeCents, row.currency)} booking fee + ${formatMoneyCents(row.stripeFeeCents, row.currency)} Stripe fee.$pickupNote Stripe fee is estimated until the card payment settles.",
+                                        "Tarifa del pasajero ${formatMoneyCents(row.grossFareCents, row.currency)}. Est. después de ${formatMoneyCents(feesCents, row.currency)} en cargos: ${formatMoneyCents(row.bookingFeeCents, row.currency)} de cargo de reserva + ${formatMoneyCents(row.stripeFeeCents, row.currency)} de comisión de Stripe.$pickupNote La comisión de Stripe es una estimación hasta que se liquide el pago con tarjeta.",
+                                    )
+                                } else {
+                                    tr(
+                                        "Passenger fare ${formatMoneyCents(row.grossFareCents, row.currency)}. After ${formatMoneyCents(feesCents, row.currency)} fees: ${formatMoneyCents(row.bookingFeeCents, row.currency)} booking fee + ${formatMoneyCents(row.stripeFeeCents, row.currency)} Stripe fee.$pickupNote",
+                                        "Tarifa del pasajero ${formatMoneyCents(row.grossFareCents, row.currency)}. Después de ${formatMoneyCents(feesCents, row.currency)} en cargos: ${formatMoneyCents(row.bookingFeeCents, row.currency)} de cargo de reserva + ${formatMoneyCents(row.stripeFeeCents, row.currency)} de comisión de Stripe.$pickupNote",
+                                    )
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        if (index != result.activity.lastIndex) Divider(color = MaterialTheme.colorScheme.outlineVariant)
+                    }
                 }
-                if (index != result.activity.lastIndex) Divider(color = MaterialTheme.colorScheme.outlineVariant)
             }
         }
     }
