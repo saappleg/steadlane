@@ -28,8 +28,9 @@ Operators should use [docs/PRODUCTION_RUNBOOK.md](docs/PRODUCTION_RUNBOOK.md) fo
 - **Two-finger moves stay smooth.** Small zoom noise during a move keeps the pan translation and no longer snaps the preview.
 - **Pan no longer jumps on finger lift.** The old map image stays in its true position (panned or zoomed) while the new map loads, then the new image replaces it in place. Zoom-out steps keep the old image covering the frame until the new map arrives, so no dark frame shows.
 - **Gesture camera is stable.** Each gesture uses its own camera value, so a camera update during the touch cannot undo a zoom step.
-- No database migration or new dependency. Android version is `0.1.0-beta.38` (`versionCode` 38). Web cache versions are unchanged at `src/styles.css?v=30`, `src/app.js?v=43`, `src/map.js?v=35`, and `steadlane-shell-v44`.
+- No database migration or new dependency. Android version is `0.1.0-beta.38` (`versionCode` 38). Web cache versions are unchanged at `src/styles.css?v=30`, `src/app.js?v=43`, `src/map.js?v=35`, and `steadlane-shell-v44`. This release went live on December 28, 2026.
 - Local validation: Android `:app:compileDebugKotlin :app:testDebugUnitTest` passed 72 unit tests; `git diff --check` was clean. Pinch feel, pan smoothness, and map loading were not checked on a device or emulator.
+- Live validation on December 28, 2026: `node scripts/smoke.mjs https://steadlane.now` passed 13 checks, 0 failed, and skipped only the optional write check. GitHub Actions passed Test and Browser smoke for `main`, and the signed Android release workflow succeeded for `v0.1.0-beta.38`. The release asset is `steadlane-android-release.apk` (24,632,767 bytes, SHA-256 `b3cd93ee85ad45e0f5ba8b4be4624a0052db9a90dca3e39b0551f199680b691a`), signed by the existing release key with a v2 signature. `aapt` reports package `now.steadlane.app`, versionCode `38`, versionName `0.1.0-beta.38`. `/api/app/android/latest` returns `v0.1.0-beta.38`, and `GET /download/android` returns a 302 to the GitHub release asset.
 
 ## Smoother driver map zoom · December 28, 2026
 
