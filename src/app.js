@@ -2,7 +2,7 @@ import { travelTime, elapsedLabel } from "./travel-time.js?v=32";
 import { createAuthClient } from "./auth.js?v=32";
 import { getLocale, quickMessageText as localizedQuickMessageText, t } from "./i18n.js";
 import { createBookingApi } from "./booking-api.js?v=28";
-import { createRouteMap } from "./map.js?v=34";
+import { createRouteMap } from "./map.js?v=35";
 
 const $ = (selector) => document.querySelector(selector);
 const $$ = (selector) => [...document.querySelectorAll(selector)];
@@ -252,6 +252,10 @@ let driverRouteRequestSequence = 0;
 const driverRouteEstimates = new Map();
 const driverRouteEstimateRequests = new Set();
 const driverOfferRouteMaps = new Map();
+const DRIVER_TAB_IDS = Object.freeze(["home", "earnings", "schedule", "settings"]);
+const DRIVER_IDLE_MAP_VIEW = Object.freeze({ latitude: 39.1031, longitude: -84.5120, zoom: 11 });
+let driverHomeMapController = null;
+let activeDriverTab = "home";
 const driverFeedbackItems = [];
 let isLoadingDriverFeedback = false;
 let driverFeedbackCursor = null;
@@ -807,17 +811,26 @@ function handleNavigationPopState() {
 }
 
 function closeHeaderMenu({ returnFocus = false } = {}) {
-  if (!navMoreButton || !navMoreMenu || navMoreMenu.hidden) return;
+  if (!navMoreButton || !navMoreMenu) return;
+  if (!headerMenuCompactMode()) {
+    navMoreButton.setAttribute("aria-expanded", "false");
+    return;
+  }
+  if (navMoreMenu.hidden) return;
   navMoreMenu.hidden = true;
   navMoreButton.setAttribute("aria-expanded", "false");
   if (returnFocus && !navMoreButton.hidden) navMoreButton.focus();
+}
+
+function headerMenuCompactMode() {
+  return headerMenuMedia.matches || (signedInRole === "driver" && activePortalMode === "driver");
 }
 
 function syncHeaderMenu() {
   if (!navMoreButton || !navMoreMenu) return;
   const secondaryItems = [customerModeButton, driverModeButton, signOutButton].filter(Boolean);
   const hasVisibleItems = secondaryItems.some((item) => !item.hidden);
-  const isCompact = headerMenuMedia.matches;
+  const isCompact = headerMenuCompactMode();
   const wasCompact = navMoreButton.dataset.compact === "true";
   navMoreButton.dataset.compact = String(isCompact);
   if (!isCompact) {
@@ -1332,6 +1345,7 @@ function clearPassengerSessionState() {
   driverDirectoryRequestSequence += 1;
   for (const map of driverOfferRouteMaps.values()) map.destroy();
   driverOfferRouteMaps.clear();
+  destroyDriverHomeMap();
   driverRouteEstimates.clear();
   driverRouteEstimateRequests.clear();
   driverFeedbackItems.length = 0;
@@ -1490,6 +1504,12 @@ function showDriverView() {
   driverNavButton.classList.add("is-active");
   driverNavButton.setAttribute("aria-pressed", "true");
   hidden("#portal-mode-status", true);
+  setDriverTab("home", { focus: false });
+  if (!driverRouteEstimatesEnabled) {
+    text("#driver-distance-status", t("Pickup route estimates are not available in this preview.", "Las estimaciones de ruta hasta la recogida no están disponibles en esta vista previa."));
+  } else if (!validDriverDistanceFix()) {
+    text("#driver-distance-status", t("Location is not requested yet.", "Aún no se solicitó la ubicación."));
+  }
   updateNetworkState();
   void loadDriverDirectoryProfile();
   void loadDriverQueue();
@@ -1520,6 +1540,7 @@ function showCustomerView() {
     driverOfferDialogReturnFocus = null;
     $("#driver-offer-dialog").close();
   }
+  destroyDriverHomeMap();
   activePortalMode = "customer";
   updatePortalModeControls();
   authView.hidden = true;
@@ -4263,7 +4284,7 @@ function syncRideAlertsControl() {
   const enabled = areRideAlertsEnabled();
   button.setAttribute("aria-pressed", String(enabled));
   if (Notification.permission === "denied") {
-    button.textContent = t("Ride alerts blocked", "Alertas de viaje bloqueadas");
+    button.textContent = t("Ride alerts blocked", "Alertas bloqueadas");
     button.disabled = true;
     statusEl.textContent = t("Allow notifications in your browser settings to get on-the-way and arrival alerts.", "Permite las notificaciones en la configuración del navegador para recibir alertas cuando el conductor vaya en camino y llegue.");
     statusEl.hidden = false;
@@ -4323,7 +4344,7 @@ function syncDriverAlertsControl() {
   if (Notification.permission === "denied") {
     button.disabled = true;
     button.setAttribute("aria-pressed", "false");
-    button.textContent = t("Ride alerts blocked", "Alertas de viaje bloqueadas");
+    button.textContent = t("Ride alerts blocked", "Alertas bloqueadas");
     statusEl.textContent = t("Allow notifications in your browser settings and reload the page to get new ride requests.", "Permite las notificaciones en la configuración del navegador y recarga la página para recibir solicitudes nuevas.");
     statusEl.hidden = false;
     return;
@@ -4332,8 +4353,8 @@ function syncDriverAlertsControl() {
   button.disabled = false;
   button.setAttribute("aria-pressed", String(enabled));
   button.textContent = enabled
-    ? t("New-ride alerts on", "Alertas de solicitudes activadas")
-    : t("Turn on new-ride alerts", "Activar alertas de solicitudes nuevas");
+    ? t("New-ride alerts on", "Alertas activadas")
+    : t("Turn on new-ride alerts", "Activar alertas");
   statusEl.hidden = true;
   statusEl.textContent = "";
 }
@@ -7093,6 +7114,189 @@ function driverOfferPayCopy(offer) {
   return { total, totalNote, hourly, hourlyNote, mile, mileNote };
 }
 
+function driverTabButtons() {
+  return $$("#driver-view [data-driver-tab-target]");
+}
+
+function driverTabPanels() {
+  return $$("#driver-view [data-driver-panel]");
+}
+
+function syncDriverTabLabels() {
+  const labels = {
+    home: t("Home", "Inicio"),
+    earnings: t("Earnings", "Ganancias"),
+    schedule: t("Schedule", "Horario"),
+    settings: t("Settings", "Ajustes"),
+  };
+  for (const button of driverTabButtons()) {
+    const label = button.querySelector("[data-driver-tab-label]");
+    const value = labels[button.dataset.driverTabTarget];
+    if (label && value) label.textContent = value;
+  }
+}
+
+function setDriverTab(name, { focus = false } = {}) {
+  const nextTab = DRIVER_TAB_IDS.includes(name) ? name : "home";
+  activeDriverTab = nextTab;
+  if (driverView) driverView.dataset.driverTab = nextTab;
+  for (const button of driverTabButtons()) {
+    const selected = button.dataset.driverTabTarget === nextTab;
+    button.setAttribute("aria-selected", String(selected));
+    button.tabIndex = selected ? 0 : -1;
+    if (selected && focus) button.focus();
+  }
+  for (const panel of driverTabPanels()) {
+    panel.hidden = panel.dataset.driverPanel !== nextTab;
+  }
+  if (nextTab === "home") syncDriverHomeMap(driverPrimaryBooking(currentDriverBookings));
+}
+
+function driverPrimaryBooking(bookings = currentDriverBookings) {
+  if (!Array.isArray(bookings) || !bookings.length) return null;
+  const active = [];
+  const offers = [];
+  for (const booking of bookings) {
+    if (activeRideStatuses.has(String(booking.status || "").toLowerCase())) active.push(booking);
+    else offers.push(booking);
+  }
+  return active[0] || offers[0] || null;
+}
+
+function driverBookingRouteGeometry(booking) {
+  if (!booking) return null;
+  const estimate = driverRouteEstimates.get(booking.id);
+  const geometry = estimate?.route?.geometry || booking.routeGeometry;
+  return geometry?.type === "LineString" && Array.isArray(geometry.coordinates) && geometry.coordinates.length >= 2
+    ? geometry
+    : null;
+}
+
+function validDriverDistanceFix() {
+  if (!driverDistanceFix) return null;
+  if (Date.now() - driverDistanceFix.capturedAt > 5 * 60_000) return null;
+  return driverDistanceFix;
+}
+
+function driverHomeMapLabels() {
+  return {
+    mapLabel: t("Ride route map. Pickup is a circle and destination is a square.", "Mapa de la ruta del viaje. La recogida es un círculo y el destino es un cuadrado."),
+    mapControls: t("Map controls", "Controles del mapa"),
+    readyStatus: "",
+    waitingStatus: "",
+    mapErrorStatus: t("Map unavailable. Route still shown.", "Mapa no disponible. La ruta aún se muestra."),
+    zoomIn: t("Zoom in", "Acercar"),
+    zoomOut: t("Zoom out", "Alejar"),
+    fitRoute: t("Fit route", "Ajustar ruta"),
+    fitShort: t("Fit", "Ajustar"),
+    centerOnDriver: t("Center on driver", "Centrar en el conductor"),
+    centerShort: t("Center", "Centrar"),
+    expandMap: t("Expand map", "Ampliar mapa"),
+    expandShort: t("Expand", "Ampliar"),
+    closeExpandedMap: t("Close expanded map", "Cerrar mapa ampliado"),
+    closeShort: t("Close", "Cerrar"),
+  };
+}
+
+function setDriverIdleMap() {
+  const image = $("#driver-home-map-idle");
+  if (!image) return;
+  let latitude = DRIVER_IDLE_MAP_VIEW.latitude;
+  let longitude = DRIVER_IDLE_MAP_VIEW.longitude;
+  let zoom = DRIVER_IDLE_MAP_VIEW.zoom;
+  const fix = validDriverDistanceFix();
+  if (fix && fix.latitude >= 35 && fix.latitude <= 43 && fix.longitude >= -90 && fix.longitude <= -79) {
+    latitude = fix.latitude;
+    longitude = fix.longitude;
+    zoom = 12;
+  }
+  const nextSrc = "/api/map/static?" + new URLSearchParams({
+    lat: latitude.toFixed(6), lng: longitude.toFixed(6), zoom: String(zoom), width: "640", height: "480",
+  });
+  const fallback = $("#driver-home-map-fallback");
+  if (image.dataset.src !== nextSrc) {
+    image.dataset.src = nextSrc;
+    image.dataset.failed = "";
+    image.hidden = false;
+    if (fallback) fallback.hidden = true;
+    image.src = nextSrc;
+    return;
+  }
+  if (image.dataset.failed === "true") {
+    image.hidden = true;
+    if (fallback) fallback.hidden = false;
+    return;
+  }
+  image.hidden = false;
+  if (fallback) fallback.hidden = true;
+}
+
+function syncDriverMapFrame() {
+  const map = $("#driver-home-map");
+  const sheet = $("#driver-view .driver-app__sheet");
+  if (!map || !sheet) return;
+  const dockedLeft = window.matchMedia("(min-width: 960px)").matches;
+  const sheetHeight = dockedLeft || sheet.hidden ? 0 : Math.ceil(sheet.getBoundingClientRect().height);
+  map.style.bottom = `${sheetHeight}px`;
+}
+
+function syncDriverHomeMap(primaryBooking = driverPrimaryBooking(currentDriverBookings)) {
+  if (!driverView || driverView.hidden || activeDriverTab !== "home") return;
+  syncDriverMapFrame();
+  const container = $("#driver-home-map");
+  const idle = $("#driver-home-map-idle");
+  const fallback = $("#driver-home-map-fallback");
+  if (!container || !idle) return;
+  const geometry = driverBookingRouteGeometry(primaryBooking);
+  if (!geometry) {
+    if (driverHomeMapController) driverHomeMapController.clearRoute();
+    container.hidden = true;
+    setDriverIdleMap();
+    return;
+  }
+  if (!driverHomeMapController) {
+    try {
+      driverHomeMapController = createRouteMap(container, {
+        controls: true,
+        fullscreen: true,
+        fill: true,
+        fitPadding: 60,
+        labels: driverHomeMapLabels(),
+      });
+    } catch {
+      driverHomeMapController = null;
+    }
+  }
+  if (!driverHomeMapController) {
+    container.hidden = true;
+    setDriverIdleMap();
+    return;
+  }
+  container.hidden = false;
+  idle.hidden = true;
+  if (fallback) fallback.hidden = true;
+  try {
+    driverHomeMapController.setRoute({ geometry });
+  } catch {
+    driverHomeMapController.clearRoute();
+    container.hidden = true;
+    setDriverIdleMap();
+  }
+}
+
+function destroyDriverHomeMap() {
+  if (driverHomeMapController) {
+    driverHomeMapController.destroy();
+    driverHomeMapController = null;
+  }
+  const container = $("#driver-home-map");
+  if (container) container.hidden = true;
+  const idle = $("#driver-home-map-idle");
+  if (idle) idle.hidden = true;
+  const fallback = $("#driver-home-map-fallback");
+  if (fallback) fallback.hidden = true;
+}
+
 function updateDriverQueueSummary(bookings = null) {
   const offers = $("#driver-summary-offers");
   const active = $("#driver-summary-active");
@@ -7108,15 +7312,20 @@ function updateDriverQueueSummary(bookings = null) {
 }
 
 function renderDriverBookings(bookings) {
-  currentDriverBookings = bookings;
-  updateDriverQueueSummary(bookings);
+  const orderedBookings = [...bookings].sort((first, second) => {
+    const firstActive = activeRideStatuses.has(String(first.status || "").toLowerCase());
+    const secondActive = activeRideStatuses.has(String(second.status || "").toLowerCase());
+    return Number(secondActive) - Number(firstActive);
+  });
+  currentDriverBookings = orderedBookings;
+  updateDriverQueueSummary(orderedBookings);
   for (const map of driverOfferRouteMaps.values()) map.destroy();
   driverOfferRouteMaps.clear();
   const list = $("#driver-list");
   const template = $("#driver-request-template");
   list.replaceChildren();
 
-  for (const booking of bookings) {
+  for (const booking of orderedBookings) {
     const fragment = template.content.cloneNode(true);
     const request = fragment.querySelector("[data-driver-request]");
     request.dataset.bookingId = booking.id;
@@ -7145,7 +7354,9 @@ function renderDriverBookings(bookings) {
         link.target = "_blank";
         link.rel = "noopener noreferrer";
         link.textContent = pickup ? t("Navigate to pickup in Google Maps", "Ir a la recogida en Google Maps") : t("Navigate trip in Google Maps", "Ir al viaje en Google Maps");
-        request.append(link);
+        const navigationSlot = fragment.querySelector("[data-request-navigation]");
+        if (navigationSlot) navigationSlot.append(link);
+        else request.append(link);
       }
     }
     const canEstimateRoute = ["pending", "driver_en_route"].includes(routeStatusValue);
@@ -7194,6 +7405,9 @@ function renderDriverBookings(bookings) {
     const offerHourlyNote = fragment.querySelector("[data-driver-offer-hourly-note]");
     const offerMile = fragment.querySelector("[data-driver-offer-mile]");
     const offerMileNote = fragment.querySelector("[data-driver-offer-mile-note]");
+    const rateRow = fragment.querySelector("[data-driver-rate-row]");
+    const rateHourly = fragment.querySelector("[data-driver-offer-rate-hourly]");
+    const rateMile = fragment.querySelector("[data-driver-offer-rate-mile]");
     if (offerPay) {
       const copy = driverOfferPayCopy(offerPay);
       offerHourly.textContent = copy.hourly;
@@ -7202,7 +7416,16 @@ function renderDriverBookings(bookings) {
       offerMile.textContent = copy.mile;
       offerMileNote.textContent = copy.mileNote;
       offerMileNote.hidden = false;
+      if (rateRow) {
+        rateRow.hidden = false;
+        rateHourly.textContent = copy.hourly;
+        const perMileCents = offerPay.total?.payPerMileCents;
+        rateMile.textContent = perMileCents == null
+          ? t("Unavailable", "No disponible")
+          : driverPayPerMileLabel(perMileCents, offerPay.currency);
+      }
     } else if (canEstimateRoute && driverRouteEstimatesEnabled) {
+      if (rateRow) rateRow.hidden = true;
       offerHourly.textContent = t("Estimate the road route to see take-home pay per hour.", "Estima la ruta por carretera para ver el pago neto por hora.");
       offerHourlyNote.hidden = true;
       offerMile.textContent = t("Estimate the road route to see take-home pay per mile for the pickup leg and the trip.", "Estima la ruta por carretera para ver el pago neto por milla de la ida a la recogida y del viaje.");
@@ -7212,10 +7435,10 @@ function renderDriverBookings(bookings) {
       offerHourlyNote.hidden = true;
       offerMile.textContent = t("Not available for this ride.", "No disponible para este viaje.");
       offerMileNote.hidden = true;
+      if (rateRow) rateRow.hidden = true;
     }
     const mapShell = fragment.querySelector("[data-driver-request-map-shell]");
-    const mapElement = fragment.querySelector("[data-driver-offer-route-map]");
-    mapShell.hidden = !estimate?.route;
+    if (mapShell) mapShell.hidden = true;
     displayTravelTime(fragment.querySelector("[data-travel-meter]"), booking, false);
     fragment.querySelector("[data-request-total]").textContent = formatCurrency(booking.fareTotal, booking.currency);
     fragment.querySelector("[data-request-payment]").textContent = driverPaymentCopy(booking);
@@ -7311,27 +7534,11 @@ function renderDriverBookings(bookings) {
     renderDriverRideSafety(booking.id, routeStatusValue);
     renderDriverQuickMessages(booking.id, routeStatusValue);
     if (activeRideStatuses.has(routeStatusValue)) void loadQuickMessages(booking.id);
-    if (estimate?.route) {
-      try {
-        const map = createRouteMap(mapElement);
-        driverOfferRouteMaps.set(booking.id, map);
-        void map.setRoute({ geometry: estimate.route.geometry }).catch(() => {
-          const current = driverRouteEstimates.get(booking.id);
-          if (current?.route === estimate.route) {
-            driverRouteEstimates.set(booking.id, { ...current, mapError: true });
-            estimateStatus.hidden = false;
-            estimateStatus.textContent = t("Road distance and ETA are ready, but the map could not load.", "La distancia y el tiempo por carretera están listos, pero el mapa no se pudo cargar.");
-          }
-        });
-      } catch {
-        estimateStatus.hidden = false;
-        estimateStatus.textContent = t("Road distance and ETA are ready, but the map could not load.", "La distancia y el tiempo por carretera están listos, pero el mapa no se pudo cargar.");
-      }
-    }
   }
 
-  list.hidden = bookings.length === 0;
-  hidden("#driver-empty", bookings.length > 0);
+  list.hidden = orderedBookings.length === 0;
+  hidden("#driver-empty", orderedBookings.length > 0);
+  syncDriverHomeMap(orderedBookings[0] || null);
 }
 
 function clearDriverDistanceFix(message = t("Location has not been requested.", "No se ha solicitado la ubicación.")) {
@@ -7346,8 +7553,11 @@ function clearDriverDistanceFix(message = t("Location has not been requested.", 
   text("#driver-distance-status", message);
   const locationButton = $("#driver-distance-button");
   locationButton.disabled = !driverRouteEstimatesEnabled || !navigator.onLine;
-  locationButton.textContent = t("Allow one-time location for route estimates", "Permitir ubicación una vez para estimaciones de ruta");
-  if (!driverView.hidden && currentDriverBookings.length) renderDriverBookings(currentDriverBookings);
+  locationButton.textContent = t("Use my location", "Usar mi ubicación");
+  if (!driverView.hidden) {
+    if (currentDriverBookings.length) renderDriverBookings(currentDriverBookings);
+    else syncDriverHomeMap(null);
+  }
 }
 
 function requestDriverDistanceFix() {
@@ -7363,7 +7573,7 @@ function requestDriverDistanceFix() {
   }
   clearDriverDistanceFix(t("Requesting one current location fix. It stays on this page until you ask for an estimate.", "Solicitando una lectura de ubicación actual. Permanece en esta página hasta que pidas un estimado."));
   button.disabled = true;
-  status.textContent = t("Requesting one location fix. No coordinates are sent until you request a pickup estimate.", "Solicitando una lectura de ubicación. No se envían coordenadas hasta que solicites un estimado de recogida.");
+  status.textContent = t("Requesting one location fix. No coordinates are sent yet.", "Solicitando una lectura de ubicación. Aún no se envían coordenadas.");
   try {
     navigator.geolocation.getCurrentPosition((position) => {
     button.disabled = false;
@@ -7384,12 +7594,13 @@ function requestDriverDistanceFix() {
     const capturedAt = Date.now();
     driverDistanceFix = { latitude, longitude, capturedAt };
     const time = new Intl.DateTimeFormat(appLocale(), { hour: "numeric", minute: "2-digit" }).format(new Date(capturedAt));
-    status.textContent = t("One-time fix captured at ", "Ubicación única capturada a las ") + time + t(". It stays in page memory for up to five minutes. Requesting an estimate sends the origin once through Steadlane to the routing provider; it is not stored as ride tracking.", ". Permanece en la memoria de la página hasta cinco minutos. Al solicitar un estimado, el origen se envía una vez a través de Steadlane al proveedor de rutas; no se guarda como seguimiento del viaje.");
-    button.textContent = t("Refresh one-time location", "Actualizar ubicación por única vez");
-    renderDriverBookings(currentDriverBookings);
+    status.textContent = t("Location captured at ", "Ubicación capturada a las ") + time + t(" · Valid for 5 minutes.", " · Válida por 5 minutos.");
+    button.textContent = t("Refresh location", "Actualizar ubicación");
+    if (currentDriverBookings.length) renderDriverBookings(currentDriverBookings);
+    else syncDriverHomeMap(null);
     driverDistanceExpiryTimer = window.setTimeout(() => {
       if (driverDistanceFix?.capturedAt === capturedAt) {
-        clearDriverDistanceFix(t("The one-time location fix expired. Allow location again for a new estimate.", "La lectura de ubicación por única vez venció. Permite la ubicación de nuevo para obtener otro estimado."));
+        clearDriverDistanceFix(t("Location expired. Refresh it for a new estimate.", "La ubicación venció. Actualízala para obtener un nuevo estimado."));
       }
     }, 5 * 60_000);
   }, (error) => {
@@ -7530,7 +7741,9 @@ function showDriverOfferDialog(bookings) {
     existingIds.add(booking.id);
   }
   if (dialog.open) return;
-  driverOfferDialogReturnFocus = $("#driver-queue-heading");
+  driverOfferDialogReturnFocus = activeDriverTab === "home"
+    ? $("#driver-queue-heading")
+    : $(`#driver-tab-${activeDriverTab}`);
   try {
     dialog.showModal();
     $("#driver-offer-review").focus();
@@ -9666,12 +9879,60 @@ for (const input of $$("#owner-rate-form input")) {
     hidden("#owner-rate-status", true);
   });
 }
+const driverTabList = driverTabButtons();
+syncDriverTabLabels();
+for (const button of driverTabList) {
+  button.addEventListener("click", () => setDriverTab(button.dataset.driverTabTarget));
+  button.addEventListener("keydown", (event) => {
+    if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
+    event.preventDefault();
+    const index = driverTabList.indexOf(button);
+    let nextIndex = index;
+    if (event.key === "ArrowLeft") nextIndex = (index - 1 + driverTabList.length) % driverTabList.length;
+    else if (event.key === "ArrowRight") nextIndex = (index + 1) % driverTabList.length;
+    else if (event.key === "Home") nextIndex = 0;
+    else nextIndex = driverTabList.length - 1;
+    setDriverTab(driverTabList[nextIndex].dataset.driverTabTarget, { focus: true });
+  });
+}
+
+const driverIdleMapImage = $("#driver-home-map-idle");
+driverIdleMapImage?.addEventListener("load", () => {
+  driverIdleMapImage.dataset.failed = "false";
+  const routeMap = $("#driver-home-map");
+  if (routeMap && !routeMap.hidden) return;
+  driverIdleMapImage.hidden = false;
+  const fallback = $("#driver-home-map-fallback");
+  if (fallback) fallback.hidden = true;
+});
+driverIdleMapImage?.addEventListener("error", () => {
+  if (!driverIdleMapImage.getAttribute("src")) return;
+  const routeMap = $("#driver-home-map");
+  if (routeMap && !routeMap.hidden) return;
+  driverIdleMapImage.dataset.failed = "true";
+  driverIdleMapImage.hidden = true;
+  const fallback = $("#driver-home-map-fallback");
+  if (fallback) fallback.hidden = false;
+});
+
+const driverSheetElement = $("#driver-view .driver-app__sheet");
+if (driverSheetElement && typeof ResizeObserver === "function") {
+  const driverSheetObserver = new ResizeObserver(() => {
+    if (driverView.hidden || activeDriverTab !== "home") return;
+    syncDriverMapFrame();
+  });
+  driverSheetObserver.observe(driverSheetElement);
+}
+window.addEventListener("resize", syncDriverMapFrame);
+
 $("#driver-offer-review").addEventListener("click", () => {
   const dialog = $("#driver-offer-dialog");
   if (dialog.open) dialog.close();
+  setDriverTab("home");
   const heading = $("#driver-queue-heading");
   heading.focus();
-  $("#driver-list").scrollIntoView({ block: "start", behavior: "smooth" });
+  const reduceMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches;
+  $("#driver-list").scrollIntoView({ block: "nearest", behavior: reduceMotion ? "auto" : "smooth" });
 });
 $("#driver-offer-close").addEventListener("click", () => {
   if ($("#driver-offer-dialog").open) $("#driver-offer-dialog").close();
@@ -9821,7 +10082,7 @@ if (navMoreButton && navMoreMenu) {
     closeHeaderMenu({ returnFocus: false });
   });
   document.addEventListener("keydown", (event) => {
-    if (event.key !== "Escape" || navMoreMenu.hidden || !headerMenuMedia.matches) return;
+    if (event.key !== "Escape" || navMoreMenu.hidden || !headerMenuCompactMode()) return;
     const focusInside = navMoreMenu.contains(document.activeElement) || document.activeElement === navMoreButton;
     event.preventDefault();
     closeHeaderMenu({ returnFocus: focusInside });

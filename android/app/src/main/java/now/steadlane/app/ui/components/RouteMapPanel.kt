@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -91,6 +92,7 @@ internal fun RouteMapPanel(
     heightDp: Int = 236,
     fillHeight: Boolean = false,
     showControls: Boolean = false,
+    compactControls: Boolean = false,
     overlay: (@Composable BoxScope.() -> Unit)? = null,
 ) {
     val language = LocalAppLanguage.current
@@ -280,37 +282,76 @@ internal fun RouteMapPanel(
                 verticalArrangement = Arrangement.spacedBy(6.dp),
                 horizontalAlignment = Alignment.End,
             ) {
-                MapControlButton(
-                    label = "+",
-                    description = translate(language, "Zoom in", "Acercar"),
-                    enabled = zoomDelta < 5,
-                    onClick = { zoomDelta = (zoomDelta + 1).coerceAtMost(5) },
-                )
-                MapControlButton(
-                    label = "−",
-                    description = translate(language, "Zoom out", "Alejar"),
-                    enabled = zoomDelta > -4,
-                    onClick = { zoomDelta = (zoomDelta - 1).coerceAtLeast(-4) },
-                )
-                MapControlButton(
-                    label = translate(language, "Fit", "Ajustar"),
-                    description = translate(language, "Fit route", "Ajustar ruta"),
-                    enabled = zoomDelta != 0 || centerOnDriver,
-                    onClick = {
-                        zoomDelta = 0
-                        centerOnDriver = false
-                    },
-                )
-                if (driverLocation != null) {
+                if (compactControls) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        MapControlButton(
+                            label = "+",
+                            description = translate(language, "Zoom in", "Acercar"),
+                            enabled = zoomDelta < 5,
+                            onClick = { zoomDelta = (zoomDelta + 1).coerceAtMost(5) },
+                        )
+                        MapControlButton(
+                            label = "−",
+                            description = translate(language, "Zoom out", "Alejar"),
+                            enabled = zoomDelta > -4,
+                            onClick = { zoomDelta = (zoomDelta - 1).coerceAtLeast(-4) },
+                        )
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        MapControlButton(
+                            label = translate(language, "Fit", "Ajustar"),
+                            description = translate(language, "Fit route", "Ajustar ruta"),
+                            enabled = zoomDelta != 0 || centerOnDriver,
+                            onClick = {
+                                zoomDelta = 0
+                                centerOnDriver = false
+                            },
+                        )
+                        if (driverLocation != null) {
+                            MapControlButton(
+                                label = translate(language, "Center", "Centrar"),
+                                description = translate(language, "Center on driver", "Centrar en el conductor"),
+                                enabled = true,
+                                onClick = {
+                                    centerOnDriver = true
+                                    if (zoomDelta < 1) zoomDelta = 1
+                                },
+                            )
+                        }
+                    }
+                } else {
                     MapControlButton(
-                        label = translate(language, "Center", "Centrar"),
-                        description = translate(language, "Center on driver", "Centrar en el conductor"),
-                        enabled = true,
+                        label = "+",
+                        description = translate(language, "Zoom in", "Acercar"),
+                        enabled = zoomDelta < 5,
+                        onClick = { zoomDelta = (zoomDelta + 1).coerceAtMost(5) },
+                    )
+                    MapControlButton(
+                        label = "−",
+                        description = translate(language, "Zoom out", "Alejar"),
+                        enabled = zoomDelta > -4,
+                        onClick = { zoomDelta = (zoomDelta - 1).coerceAtLeast(-4) },
+                    )
+                    MapControlButton(
+                        label = translate(language, "Fit", "Ajustar"),
+                        description = translate(language, "Fit route", "Ajustar ruta"),
+                        enabled = zoomDelta != 0 || centerOnDriver,
                         onClick = {
-                            centerOnDriver = true
-                            if (zoomDelta < 1) zoomDelta = 1
+                            zoomDelta = 0
+                            centerOnDriver = false
                         },
                     )
+                    if (driverLocation != null) {
+                        MapControlButton(
+                            label = translate(language, "Center", "Centrar"),
+                            description = translate(language, "Center on driver", "Centrar en el conductor"),
+                            enabled = true,
+                            onClick = {
+                                centerOnDriver = true
+                                if (zoomDelta < 1) zoomDelta = 1
+                            },
+                        )
+                    }
                 }
             }
         }

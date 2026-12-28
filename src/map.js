@@ -139,6 +139,10 @@ export function createRouteMap(element, options = {}) {
   const labels = { ...DEFAULT_LABELS, ...(settings.labels && typeof settings.labels === "object" ? settings.labels : {}) };
   const showControls = settings.controls === true || settings.fullscreen === true;
   const allowFullscreen = settings.fullscreen === true;
+  const fillContainer = settings.fill === true;
+  const fitPadding = Number.isFinite(Number(settings.fitPadding)) && Number(settings.fitPadding) > 0
+    ? Number(settings.fitPadding)
+    : null;
 
   const canvas = document.createElement("div");
   canvas.className = showControls ? "route-map__canvas route-map__canvas--interactive" : "route-map__canvas";
@@ -148,7 +152,7 @@ export function createRouteMap(element, options = {}) {
     position: "relative",
     width: "100%",
     height: "100%",
-    minHeight: "220px",
+    minHeight: fillContainer ? "0px" : "220px",
     overflow: "hidden",
     background: "#f2f3ef",
   });
@@ -251,6 +255,7 @@ export function createRouteMap(element, options = {}) {
   carRearWindow.setAttribute("fill", "#ffffff");
   driverCar.append(carBody, carWindshield, carRearWindow);
   driverLayer.append(driverBadge, driverCar);
+  driverLayer.style.display = "none";
 
   routeLayer.append(halo, path, pickupMarker, destinationMarker, stopLayer, driverLayer);
 
@@ -259,6 +264,7 @@ export function createRouteMap(element, options = {}) {
   status.setAttribute("role", "status");
   status.setAttribute("aria-live", "polite");
   status.textContent = labels.waitingStatus;
+  status.hidden = !labels.waitingStatus;
   Object.assign(status.style, {
     position: "absolute",
     top: "0.75rem",
@@ -332,7 +338,7 @@ export function createRouteMap(element, options = {}) {
     const request = requestSize(width, height);
     const renderScaleX = width / request.width;
     const renderScaleY = height / request.height;
-    const padding = Math.min(44, Math.max(24, Math.round(Math.min(width, height) * 0.12)));
+    const padding = fitPadding ?? Math.min(44, Math.max(24, Math.round(Math.min(width, height) * 0.12)));
     const projectedDriver = projectDriver();
     const boundsPoints = [...route.points, ...route.stops, ...(projectedDriver ? [projectedDriver] : [])];
     const minX = Math.min(...boundsPoints.map((point) => point.x));
@@ -535,13 +541,17 @@ export function createRouteMap(element, options = {}) {
         image.src = objectUrl;
         Object.assign(image.style, { width: "100%", height: "100%", display: "block" });
         image.addEventListener("error", () => {
-          if (!destroyed && viewport === requestKey) status.textContent = labels.mapErrorStatus;
+          if (!destroyed && viewport === requestKey) {
+            status.textContent = labels.mapErrorStatus;
+            status.hidden = false;
+          }
         }, { once: true });
         mapLayer.append(image);
       }).catch(() => {
         if (signal.aborted) return;
         viewport = "";
         status.textContent = labels.mapErrorStatus;
+        status.hidden = false;
       });
     }
 
@@ -581,6 +591,7 @@ export function createRouteMap(element, options = {}) {
     });
     driverLayer.removeAttribute("transform");
     const projectedDriver = projectDriver();
+    driverLayer.style.display = projectedDriver ? "" : "none";
     if (projectedDriver) {
       const screenDriver = {
         x: projectedDriver.x * worldScaleX - leftWorld,
@@ -589,6 +600,7 @@ export function createRouteMap(element, options = {}) {
       driverLayer.setAttribute("transform", `translate(${screenDriver.x.toFixed(2)} ${screenDriver.y.toFixed(2)})`);
     }
     status.textContent = labels.readyStatus;
+    status.hidden = !labels.readyStatus;
     syncControls();
   }
 
@@ -667,7 +679,11 @@ export function createRouteMap(element, options = {}) {
   window.addEventListener("resize", onWindowResize);
 
   if (typeof ResizeObserver === "function") {
-    resizeObserver = new ResizeObserver(() => render());
+    resizeObserver = new ResizeObserver(() => {
+      if (destroyed || !element.isConnected) return;
+      if (!expanded && (element.clientWidth === 0 || element.clientHeight === 0)) return;
+      render();
+    });
     resizeObserver.observe(element);
   } else {
     window.addEventListener("resize", render);
@@ -705,6 +721,7 @@ export function createRouteMap(element, options = {}) {
       if (route) render();
       else {
         driverLayer.removeAttribute("transform");
+        driverLayer.style.display = "none";
         syncControls();
       }
     },
@@ -721,7 +738,9 @@ export function createRouteMap(element, options = {}) {
       destinationMarker.removeAttribute("transform");
       stopLayer.replaceChildren();
       driverLayer.removeAttribute("transform");
+      driverLayer.style.display = "none";
       status.textContent = labels.waitingStatus;
+      status.hidden = !labels.waitingStatus;
       syncControls();
     },
 

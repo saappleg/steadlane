@@ -28,8 +28,8 @@
     <link rel="manifest" href="./manifest.webmanifest">
     <link rel="icon" type="image/svg+xml" href="./assets/steadlane-icon.svg">
     <link rel="apple-touch-icon" href="./assets/steadlane-icon.svg">
-    <link rel="stylesheet" href="./src/styles.css?v=29">
-    <script type="module" src="./src/app.js?v=42"></script>
+    <link rel="stylesheet" href="./src/styles.css?v=30">
+    <script type="module" src="./src/app.js?v=43"></script>
   </head>
   <body>
     <a class="skip-link" href="#main-content">Skip to main content</a>
@@ -1245,60 +1245,47 @@
           </section>
         </section>
 
-        <section id="driver-view" class="app-view driver-view" data-view="driver" aria-labelledby="driver-heading" hidden>
-          <div class="driver-hero">
-            <div class="driver-hero__copy">
-              <p class="eyebrow">Driver workspace</p>
-              <h1 id="driver-heading" tabindex="-1">Ride requests</h1>
-              <p class="intro__copy">Review trip details and accept or decline each request.</p>
-            </div>
-            <div class="driver-hero__status">
-              <div class="driver-hero__identity">
-                <p id="driver-account-label" class="role-label">Driver account</p>
-                <button id="driver-alerts-button" class="button button--quiet driver-alerts-button" type="button" aria-pressed="false" hidden>Turn on new-ride alerts</button>
-              </div>
-              <p id="driver-alerts-status" class="input-hint driver-alerts-status" role="status" aria-live="polite" hidden></p>
-              <dl class="driver-summary">
-                <div class="driver-summary__item">
-                  <dt>New requests</dt>
-                  <dd id="driver-summary-offers">—</dd>
-                </div>
-                <div class="driver-summary__item">
-                  <dt>Active rides</dt>
-                  <dd id="driver-summary-active">—</dd>
-                </div>
-              </dl>
+        <section id="driver-view" class="app-view driver-app" data-view="driver" data-driver-tab="home" aria-labelledby="driver-heading" hidden>
+          <div class="driver-app__stage">
+            <img id="driver-home-map-idle" class="driver-home-map__idle" alt="" decoding="async" hidden>
+            <p id="driver-home-map-fallback" class="driver-map-fallback" role="status" hidden>Map preview is unavailable right now.</p>
+            <div id="driver-home-map" class="driver-home-map" role="region" aria-label="Ride route map" hidden></div>
+            <div class="driver-map-tools">
+              <button id="driver-distance-button" class="button button--quiet driver-distance-button" type="button" disabled>Use my location</button>
+              <p id="driver-distance-status" class="form-status driver-distance-status" role="status" aria-live="polite">Location is not requested yet.</p>
             </div>
           </div>
 
-          <section class="driver-queue" aria-labelledby="driver-queue-heading">
-            <div class="section-heading driver-queue__heading">
-              <div>
-                <p class="step-label">Current requests</p>
-                <h2 id="driver-queue-heading" tabindex="-1">Active rides and new requests</h2>
+          <div id="driver-panel-home" class="driver-app__sheet" role="tabpanel" aria-labelledby="driver-tab-home" data-driver-panel="home">
+            <div class="driver-sheet__handle" aria-hidden="true"></div>
+            <section class="driver-queue" aria-labelledby="driver-queue-heading">
+              <div class="driver-sheet__status">
+                <dl class="driver-summary" aria-label="Current request counts">
+                  <div class="driver-summary__item">
+                    <dt>New requests</dt>
+                    <dd id="driver-summary-offers">—</dd>
+                  </div>
+                  <div class="driver-summary__item">
+                    <dt>Active rides</dt>
+                    <dd id="driver-summary-active">—</dd>
+                  </div>
+                </dl>
               </div>
-            </div>
-            <p id="driver-loading" class="state-message state-message--loading" role="status" hidden>Loading requests…</p>
-            <p id="driver-empty" class="state-message" hidden>No active rides are assigned to you, and no new requests are waiting.</p>
-            <p id="driver-error" class="state-message state-message--error" role="alert" hidden>We couldn’t load requests. Try again.</p>
-            <button id="driver-retry-button" class="button button--quiet" type="button" hidden>Retry loading requests</button>
-            <ul id="driver-list" class="driver-request-list" aria-label="Active rides and new ride requests" hidden></ul>
-            <p id="driver-action-status" class="form-status" role="status" aria-live="polite"></p>
-          </section>
+              <h1 id="driver-heading" class="sr-only" tabindex="-1">Ride requests</h1>
+              <div class="driver-sheet__heading">
+                <h2 id="driver-queue-heading" tabindex="-1">Offers and rides</h2>
+                <button id="driver-alerts-button" class="button button--quiet driver-alerts-button" type="button" aria-pressed="false" hidden>Turn on new-ride alerts</button>
+              </div>
+              <p id="driver-loading" class="state-message state-message--loading" role="status" hidden>Loading requests…</p>
+              <p id="driver-empty" class="state-message driver-empty" hidden>No active rides or new requests.</p>
+              <p id="driver-error" class="state-message state-message--error" role="alert" hidden>We couldn’t load requests. Try again.</p>
+              <button id="driver-retry-button" class="button button--quiet" type="button" hidden>Retry loading requests</button>
+              <ul id="driver-list" class="driver-request-list" aria-label="Active rides and new ride requests" hidden></ul>
+              <p id="driver-action-status" class="form-status" role="status" aria-live="polite"></p>
+            </section>
+          </div>
 
-          <section class="driver-direct-distance driver-distance-tool" aria-labelledby="driver-direct-distance-heading">
-            <div class="driver-distance-tool__copy">
-              <p class="step-label">Request information</p>
-              <h2 id="driver-direct-distance-heading">Distance to pickup</h2>
-              <p>For a route estimate, the browser asks before reading one current location. When this feature is enabled, that point is sent through Steadlane to the routing provider for an eligible pickup’s road distance and ETA. It is not saved as ride tracking. The web app does not keep monitoring your location in the background.</p>
-              <p class="input-hint">The Android reservation monitor is separate and opt-in. When available, it requires location and notification permission and shows an ongoing notification with a Stop action. This web app never runs that monitor.</p>
-            </div>
-            <div class="driver-distance-tool__action">
-              <button id="driver-distance-button" class="button button--quiet" type="button" disabled>Allow one-time location for route estimates</button>
-              <p id="driver-distance-status" class="form-status" role="status" aria-live="polite">Pickup route estimates are not available in this preview.</p>
-            </div>
-          </section>
-
+          <div id="driver-panel-earnings" class="driver-app__page" role="tabpanel" aria-labelledby="driver-tab-earnings" data-driver-panel="earnings" hidden>
           <section id="driver-earnings-section" class="driver-earnings-section" aria-labelledby="driver-earnings-heading">
             <div class="section-heading">
               <div>
@@ -1385,11 +1372,54 @@
               </template>
             </section>
           </section>
+          </div>
 
-          <details class="driver-tools">
-            <summary class="driver-tools__summary">Customer directory</summary>
-            <div class="driver-tools__body">
-              <section class="driver-directory" aria-labelledby="driver-directory-heading">
+          <div id="driver-panel-schedule" class="driver-app__page" role="tabpanel" aria-labelledby="driver-tab-schedule" data-driver-panel="schedule" hidden>
+          <section class="driver-availability" aria-labelledby="availability-heading">
+            <div class="section-heading">
+              <div>
+                <h2 id="availability-heading">Your availability</h2>
+              </div>
+            </div>
+            <p class="input-hint">Set one time window for each day you can drive. Times use America/New_York. Overnight windows aren’t supported.</p>
+            <p id="availability-loading" class="state-message state-message--loading" role="status" hidden>Loading your availability…</p>
+            <p id="availability-empty" class="state-message" hidden>No availability saved yet. Select days and set your times.</p>
+            <p id="availability-error" class="state-message state-message--error" role="alert" hidden></p>
+            <button id="availability-retry-button" class="button button--quiet" type="button" hidden>Retry loading availability</button>
+            <form id="availability-form" class="availability-form">
+              <p class="input-hint">Times are Eastern. Choose midnight for both start and end to accept requests all day. A midnight end includes the entire last minute.</p>
+              <div class="availability-days">
+                <div class="availability-day" data-availability-day="1"><label><input type="checkbox" name="availability-day" value="1"><span>Monday</span></label><label>From <input type="time" name="availability-start" disabled></label><label>To <input type="time" name="availability-end" disabled></label></div>
+                <div class="availability-day" data-availability-day="2"><label><input type="checkbox" name="availability-day" value="2"><span>Tuesday</span></label><label>From <input type="time" name="availability-start" disabled></label><label>To <input type="time" name="availability-end" disabled></label></div>
+                <div class="availability-day" data-availability-day="3"><label><input type="checkbox" name="availability-day" value="3"><span>Wednesday</span></label><label>From <input type="time" name="availability-start" disabled></label><label>To <input type="time" name="availability-end" disabled></label></div>
+                <div class="availability-day" data-availability-day="4"><label><input type="checkbox" name="availability-day" value="4"><span>Thursday</span></label><label>From <input type="time" name="availability-start" disabled></label><label>To <input type="time" name="availability-end" disabled></label></div>
+                <div class="availability-day" data-availability-day="5"><label><input type="checkbox" name="availability-day" value="5"><span>Friday</span></label><label>From <input type="time" name="availability-start" disabled></label><label>To <input type="time" name="availability-end" disabled></label></div>
+                <div class="availability-day" data-availability-day="6"><label><input type="checkbox" name="availability-day" value="6"><span>Saturday</span></label><label>From <input type="time" name="availability-start" disabled></label><label>To <input type="time" name="availability-end" disabled></label></div>
+                <div class="availability-day" data-availability-day="7"><label><input type="checkbox" name="availability-day" value="7"><span>Sunday</span></label><label>From <input type="time" name="availability-start" disabled></label><label>To <input type="time" name="availability-end" disabled></label></div>
+              </div>
+              <p id="availability-form-error" class="form-error" role="alert" hidden></p>
+              <p id="availability-save-status" class="form-status" role="status" aria-live="polite"></p>
+              <button id="save-availability-button" class="button button--primary" type="submit">Save availability</button>
+            </form>
+          </section>
+          </div>
+
+          <div id="driver-panel-settings" class="driver-app__page" role="tabpanel" aria-labelledby="driver-tab-settings" data-driver-panel="settings" hidden>
+            <section class="driver-settings-section driver-alerts-settings" aria-labelledby="driver-alerts-heading">
+              <h2 id="driver-alerts-heading">New-ride alerts</h2>
+              <p>Get a browser notification when a new ride request arrives. Turn alerts on or off from the Home map.</p>
+              <p id="driver-alerts-status" class="input-hint driver-alerts-status" role="status" aria-live="polite" hidden></p>
+            </section>
+
+            <section class="driver-direct-distance driver-distance-tool driver-settings-section" aria-labelledby="driver-direct-distance-heading">
+              <div class="driver-distance-tool__copy">
+                <h2 id="driver-direct-distance-heading">Route estimates and location</h2>
+                <p>For a route estimate, the browser asks before reading one current location. When this feature is enabled, that point is sent through Steadlane to the routing provider for an eligible pickup’s road distance and ETA. It is not saved as ride tracking. The web app does not keep monitoring your location in the background.</p>
+                <p class="input-hint">The Android reservation monitor is separate and opt-in. When available, it requires location and notification permission and shows an ongoing notification with a Stop action. This web app never runs that monitor.</p>
+              </div>
+            </section>
+
+              <section class="driver-directory driver-settings-section" aria-labelledby="driver-directory-heading">
                 <div class="section-heading">
                   <div>
                     <p class="step-label">Customer directory</p>
@@ -1458,13 +1488,8 @@
                   <button id="driver-directory-save" class="button button--quiet" type="submit">Save directory profile</button>
                 </form>
               </section>
-            </div>
-          </details>
 
-          <details class="driver-tools">
-            <summary class="driver-tools__summary">Passenger feedback</summary>
-            <div class="driver-tools__body">
-          <section id="driver-feedback-section" class="driver-feedback-section" aria-labelledby="driver-feedback-heading">
+          <section id="driver-feedback-section" class="driver-feedback-section driver-settings-section" aria-labelledby="driver-feedback-heading">
             <div class="section-heading">
               <div>
                 <p class="step-label">Passenger feedback</p>
@@ -1487,53 +1512,37 @@
               </li>
             </template>
           </section>
-            </div>
-          </details>
+          </div>
 
-          <details class="driver-tools">
-            <summary class="driver-tools__summary">Weekly schedule</summary>
-            <div class="driver-tools__body">
-          <section class="driver-availability" aria-labelledby="availability-heading">
-            <div class="section-heading">
-              <div>
-                <p class="step-label">Weekly schedule</p>
-                <h2 id="availability-heading">Your availability</h2>
-              </div>
+          <nav class="driver-tabbar" aria-label="Driver navigation">
+            <div class="driver-tabbar__inner" role="tablist" aria-label="Driver sections">
+              <button id="driver-tab-home" class="driver-tab" type="button" role="tab" aria-selected="true" aria-controls="driver-panel-home" data-driver-tab-target="home" tabindex="0">
+                <svg class="driver-tab__icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M4 11.5 12 5l8 6.5V20a1 1 0 0 1-1 1h-4.5v-6h-5v6H5a1 1 0 0 1-1-1z"/></svg>
+                <span data-driver-tab-label>Home</span>
+              </button>
+              <button id="driver-tab-earnings" class="driver-tab" type="button" role="tab" aria-selected="false" aria-controls="driver-panel-earnings" data-driver-tab-target="earnings" tabindex="-1">
+                <svg class="driver-tab__icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="3" y="6" width="18" height="13" rx="2"/><path d="M3 10h18M7 15h4"/></svg>
+                <span data-driver-tab-label>Earnings</span>
+              </button>
+              <button id="driver-tab-schedule" class="driver-tab" type="button" role="tab" aria-selected="false" aria-controls="driver-panel-schedule" data-driver-tab-target="schedule" tabindex="-1">
+                <svg class="driver-tab__icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="4" y="5" width="16" height="15" rx="2"/><path d="M8 3v4M16 3v4M4 10h16"/></svg>
+                <span data-driver-tab-label>Schedule</span>
+              </button>
+              <button id="driver-tab-settings" class="driver-tab" type="button" role="tab" aria-selected="false" aria-controls="driver-panel-settings" data-driver-tab-target="settings" tabindex="-1">
+                <svg class="driver-tab__icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M5 7h9M18 7h1M5 12h2M11 12h8M5 17h11M20 17h-1"/><circle cx="16" cy="7" r="2"/><circle cx="9" cy="12" r="2"/><circle cx="18" cy="17" r="2"/></svg>
+                <span data-driver-tab-label>Settings</span>
+              </button>
             </div>
-            <p class="input-hint">Set one time window for each day you can drive. Times use America/New_York. Overnight windows aren’t supported.</p>
-            <p id="availability-loading" class="state-message state-message--loading" role="status" hidden>Loading your availability…</p>
-            <p id="availability-empty" class="state-message" hidden>No availability saved yet. Select days and set your times.</p>
-            <p id="availability-error" class="state-message state-message--error" role="alert" hidden></p>
-            <button id="availability-retry-button" class="button button--quiet" type="button" hidden>Retry loading availability</button>
-            <form id="availability-form" class="availability-form">
-              <p class="input-hint">Times are Eastern. Choose midnight for both start and end to accept requests all day. A midnight end includes the entire last minute.</p>
-              <div class="availability-days">
-                <div class="availability-day" data-availability-day="1"><label><input type="checkbox" name="availability-day" value="1"><span>Monday</span></label><label>From <input type="time" name="availability-start" disabled></label><label>To <input type="time" name="availability-end" disabled></label></div>
-                <div class="availability-day" data-availability-day="2"><label><input type="checkbox" name="availability-day" value="2"><span>Tuesday</span></label><label>From <input type="time" name="availability-start" disabled></label><label>To <input type="time" name="availability-end" disabled></label></div>
-                <div class="availability-day" data-availability-day="3"><label><input type="checkbox" name="availability-day" value="3"><span>Wednesday</span></label><label>From <input type="time" name="availability-start" disabled></label><label>To <input type="time" name="availability-end" disabled></label></div>
-                <div class="availability-day" data-availability-day="4"><label><input type="checkbox" name="availability-day" value="4"><span>Thursday</span></label><label>From <input type="time" name="availability-start" disabled></label><label>To <input type="time" name="availability-end" disabled></label></div>
-                <div class="availability-day" data-availability-day="5"><label><input type="checkbox" name="availability-day" value="5"><span>Friday</span></label><label>From <input type="time" name="availability-start" disabled></label><label>To <input type="time" name="availability-end" disabled></label></div>
-                <div class="availability-day" data-availability-day="6"><label><input type="checkbox" name="availability-day" value="6"><span>Saturday</span></label><label>From <input type="time" name="availability-start" disabled></label><label>To <input type="time" name="availability-end" disabled></label></div>
-                <div class="availability-day" data-availability-day="7"><label><input type="checkbox" name="availability-day" value="7"><span>Sunday</span></label><label>From <input type="time" name="availability-start" disabled></label><label>To <input type="time" name="availability-end" disabled></label></div>
-              </div>
-              <p id="availability-form-error" class="form-error" role="alert" hidden></p>
-              <p id="availability-save-status" class="form-status" role="status" aria-live="polite"></p>
-              <button id="save-availability-button" class="button button--primary" type="submit">Save availability</button>
-            </form>
-          </section>
-            </div>
-          </details>
+          </nav>
 
           <template id="driver-request-template">
             <li class="driver-request">
               <article data-driver-request>
-                <div class="request-heading">
-                  <div>
-                    <p class="step-label">Ride request</p>
-                    <h3 data-request-heading></h3>
-                  </div>
+                <header class="request-heading">
                   <p class="request-state" data-request-status>Pending</p>
-                </div>
+                  <p class="request-time" data-request-time></p>
+                </header>
+                <h3 class="sr-only" data-request-heading></h3>
                 <dl class="request-details request-details--primary">
                   <div class="request-detail request-detail--take-home">
                     <dt>Est. take-home</dt>
@@ -1549,20 +1558,36 @@
                     <dd data-request-destination></dd>
                   </div>
                 </dl>
+                <p class="driver-trip-meta">
+                  <span data-request-route></span>
+                  <span aria-hidden="true">·</span>
+                  <span data-request-passengers></span>
+                </p>
+                <div class="driver-rate-row" data-driver-rate-row hidden>
+                  <div>
+                    <span>Per hour</span>
+                    <strong data-driver-offer-rate-hourly></strong>
+                  </div>
+                  <div>
+                    <span>Per mile</span>
+                    <strong data-driver-offer-rate-mile></strong>
+                  </div>
+                </div>
+                <p class="request-feedback" data-request-feedback role="status" aria-live="polite" hidden></p>
                 <div class="request-actions">
                   <button class="button button--primary" type="button" data-action="accept">Accept ride</button>
                   <button class="button button--quiet" type="button" data-action="decline">Decline</button>
                   <button class="button button--primary" type="button" data-driver-lifecycle data-booking-id hidden>Update ride status</button>
                 </div>
+                <div class="driver-request__navigation" data-request-navigation></div>
                 <p class="driver-lifecycle-loading" data-driver-lifecycle-loading role="status" aria-live="polite" hidden>Updating ride status…</p>
                 <p class="driver-lifecycle-feedback" data-driver-lifecycle-feedback role="status" aria-live="polite" hidden></p>
                 <p class="form-error" data-driver-lifecycle-error role="alert" hidden></p>
-                <button class="button button--quiet" type="button" data-driver-route-estimate hidden>Estimate road distance + ETA</button>
+                <button class="button button--quiet driver-estimate-button" type="button" data-driver-route-estimate hidden>Estimate road distance + ETA</button>
                 <p class="form-status" data-driver-route-status role="status" aria-live="polite" hidden></p>
                 <div class="map-shell driver-request-map-shell" data-driver-request-map-shell hidden>
                   <div data-driver-offer-route-map class="route-map driver-request-map" role="region" aria-label="Road route from your current location to the pickup"></div>
                 </div>
-                <p class="request-feedback" data-request-feedback role="status" aria-live="polite" hidden></p>
                 <section class="driver-safety" data-driver-safety hidden aria-label="Boarding code">
                   <h4>Boarding code</h4>
                   <p class="boarding-code" data-driver-boarding-code aria-label="Boarding code"></p>
@@ -1622,18 +1647,6 @@
                       <dt>Passenger fare</dt>
                       <dd data-request-total></dd>
                       <dd data-travel-meter hidden></dd>
-                    </div>
-                    <div class="request-detail request-detail--meta">
-                      <dt>Pickup time</dt>
-                      <dd data-request-time></dd>
-                    </div>
-                    <div class="request-detail request-detail--meta">
-                      <dt>Passengers</dt>
-                      <dd data-request-passengers></dd>
-                    </div>
-                    <div class="request-detail request-detail--meta">
-                      <dt>Route</dt>
-                      <dd data-request-route></dd>
                     </div>
                     <div class="request-detail request-detail--meta">
                       <dt>Payment</dt>

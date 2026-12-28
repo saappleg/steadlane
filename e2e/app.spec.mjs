@@ -379,8 +379,8 @@ test.describe("signed-in passenger and owner", () => {
     });
     await page.goto("/");
     await expect(page.locator("#app-shell")).toHaveAttribute("data-auth-state", "signed-in");
-    await expect(page.locator("#nav-driver")).toBeVisible();
-    await page.locator("#nav-driver").click();
+    await expect(page.locator("#driver-view")).toBeVisible();
+    await expect(page.locator("#driver-tab-home")).toHaveAttribute("aria-selected", "true");
     const request = page.locator("#driver-list [data-driver-request]").filter({ hasText: "Driver Request Pickup" });
     await expect(request).toHaveCount(1);
     const messages = request.locator("[data-driver-messages]");
@@ -449,7 +449,8 @@ test.describe("signed-in passenger and owner", () => {
     });
     await page.goto("/");
     await expect(page.locator("#app-shell")).toHaveAttribute("data-auth-state", "signed-in");
-    await page.locator("#nav-driver").click();
+    await expect(page.locator("#driver-view")).toBeVisible();
+    await expect(page.locator("#driver-tab-home")).toHaveAttribute("aria-selected", "true");
     await expect(page.locator("#driver-summary-offers")).toHaveText("1");
     await expect(page.locator("#driver-summary-active")).toHaveText("0");
     const alertsButton = page.locator("#driver-alerts-button");
@@ -478,6 +479,45 @@ test.describe("signed-in passenger and owner", () => {
     await expect(request.locator("[data-driver-offer-mile]")).toHaveText("$1.11/mi total · $0.25/mi to pickup · $1.30/mi trip");
     await expect(request.locator("[data-driver-offer-mile-note]")).toHaveText("Trip and total are after fees. Includes the $0.75 pickup fee if the passenger approves it.");
     await expect(request.locator("[data-driver-pickup-eta]")).toContainText("7 min by road");
+    await expectNoHorizontalOverflow(page);
+    expect(errors.filter((message) => !/Failed to load resource.*404/.test(message))).toEqual([]);
+  });
+
+  test("driver mode uses map-first Home and bottom tabs at mobile width", async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await seedSession(page);
+    const errors = collectErrors(page);
+    await page.route("**/api/me", async (route) => {
+      const response = await route.fetch();
+      const data = await response.json();
+      if (data?.profile) data.profile.role = "driver";
+      await route.fulfill({ response, json: data });
+    });
+    await page.goto("/");
+    await expect(page.locator("#app-shell")).toHaveAttribute("data-auth-state", "signed-in");
+    await expect(page.locator("#driver-view")).toBeVisible();
+    await expect(page.locator("#driver-panel-home")).toBeVisible();
+    await expect(page.locator(".driver-app__stage")).toBeVisible();
+    await expect(page.locator("#nav-more-button")).toBeVisible();
+    await expect(page.locator(".site-footer")).toBeHidden();
+    await expect(page.locator("#nav-driver")).toBeHidden();
+    for (const [tab, panel] of [["earnings", "#driver-panel-earnings"], ["schedule", "#driver-panel-schedule"], ["settings", "#driver-panel-settings"]]) {
+      await page.locator(`#driver-tab-${tab}`).click();
+      await expect(page.locator(`#driver-tab-${tab}`)).toHaveAttribute("aria-selected", "true");
+      await expect(page.locator(panel)).toBeVisible();
+      await expect(page.locator("#driver-panel-home")).toBeHidden();
+      await expectNoHorizontalOverflow(page);
+    }
+    await expect(page.locator("#driver-directory-heading")).toBeVisible();
+    await page.locator("#driver-tab-home").click();
+    await expect(page.locator("#driver-panel-home")).toBeVisible();
+    const mapVisible = await page.evaluate(() =>
+      ["#driver-home-map", "#driver-home-map-idle", "#driver-home-map-fallback"].some((selector) => {
+        const element = document.querySelector(selector);
+        return Boolean(element && !element.hidden && getComputedStyle(element).display !== "none");
+      }),
+    );
+    expect(mapVisible).toBe(true);
     await expectNoHorizontalOverflow(page);
     expect(errors.filter((message) => !/Failed to load resource.*404/.test(message))).toEqual([]);
   });
