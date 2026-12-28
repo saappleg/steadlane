@@ -400,6 +400,10 @@ test.describe("signed-in passenger and owner", () => {
 
   test("driver offer shows pay per hour and per mile after the road estimate", async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 844 });
+    await page.addInitScript(() => {
+      Object.defineProperty(Notification, "permission", { configurable: true, get: () => "granted" });
+      Notification.requestPermission = async () => "granted";
+    });
     await page.context().grantPermissions(["geolocation"]);
     await page.context().setGeolocation({ latitude: 39.1, longitude: -84.5 });
     await seedSession(page);
@@ -446,6 +450,14 @@ test.describe("signed-in passenger and owner", () => {
     await page.goto("/");
     await expect(page.locator("#app-shell")).toHaveAttribute("data-auth-state", "signed-in");
     await page.locator("#nav-driver").click();
+    await expect(page.locator("#driver-summary-offers")).toHaveText("1");
+    await expect(page.locator("#driver-summary-active")).toHaveText("0");
+    const alertsButton = page.locator("#driver-alerts-button");
+    await expect(alertsButton).toBeVisible();
+    await expect(alertsButton).toHaveText("Turn on new-ride alerts");
+    await alertsButton.click();
+    await expect(alertsButton).toHaveText("New-ride alerts on");
+    await expect(alertsButton).toHaveAttribute("aria-pressed", "true");
     const request = page.locator("#driver-list [data-driver-request]").filter({ hasText: "Driver Offer Pickup" });
     await expect(request).toHaveCount(1);
     await expect(request.locator("[data-driver-offer-total]")).toHaveText("$18.02");

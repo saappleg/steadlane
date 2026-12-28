@@ -618,6 +618,7 @@ function showAuthView(message = "") {
   signOutButton.hidden = true;
   hidden("#owner-operations-manager", true);
   hidden("#account-privacy-manager", true);
+  appShell.dataset.portalMode = "auth";
   appShell.dataset.authState = "signed-out";
   syncHeaderMenu();
   setAuthMessage(authSetupError || message, authSetupError ? "error" : "info");
@@ -637,6 +638,7 @@ function updatePortalModeControls() {
     button.setAttribute("aria-pressed", String(selected));
   }
   syncHeaderMenu();
+  syncDriverAlertsControl();
 }
 
 function isUuidValue(value) {
@@ -1393,6 +1395,7 @@ function clearPassengerSessionState() {
   $("#support-history-list").hidden = true;
   $("#driver-list").replaceChildren();
   $("#driver-list").hidden = true;
+  updateDriverQueueSummary();
   $("#driver-earnings-activity-list").replaceChildren();
   $("#driver-earnings-activity-list").hidden = true;
   $("#driver-earnings-summary").hidden = true;
@@ -1477,6 +1480,7 @@ function showDriverView() {
   authView.hidden = true;
   passengerView.hidden = true;
   driverView.hidden = false;
+  appShell.dataset.portalMode = "driver";
   passengerNavButtons.forEach((button) => {
     button.hidden = true;
     button.classList.remove("is-active");
@@ -1521,6 +1525,7 @@ function showCustomerView() {
   authView.hidden = true;
   passengerView.hidden = false;
   driverView.hidden = true;
+  appShell.dataset.portalMode = "customer";
   passengerNavButtons.forEach((button) => {
     button.hidden = false;
   });
@@ -4279,10 +4284,12 @@ async function toggleRideAlerts() {
   if (areRideAlertsEnabled()) {
     setRideAlertsPreference(false);
     syncRideAlertsControl();
+    syncDriverAlertsControl();
     return;
   }
   if (Notification.permission === "denied") {
     syncRideAlertsControl();
+    syncDriverAlertsControl();
     return;
   }
   const permission = Notification.permission === "granted"
@@ -4290,6 +4297,56 @@ async function toggleRideAlerts() {
     : await Notification.requestPermission();
   setRideAlertsPreference(permission === "granted");
   syncRideAlertsControl();
+  syncDriverAlertsControl();
+}
+
+function syncDriverAlertsControl() {
+  const button = $("#driver-alerts-button");
+  const statusEl = $("#driver-alerts-status");
+  if (!button || !statusEl) return;
+  const visible = signedInRole === "driver" && activePortalMode === "driver" && rideAlertsSupported();
+  if (!visible) {
+    button.hidden = true;
+    statusEl.hidden = true;
+    statusEl.textContent = "";
+    return;
+  }
+  if (isIosNonStandalone()) {
+    button.hidden = true;
+    button.disabled = false;
+    button.setAttribute("aria-pressed", "false");
+    statusEl.textContent = t("On iPhone, tap Share → Add to Home Screen, then open Steadlane from your Home Screen to enable ride alerts.", "En iPhone, toca Compartir → Agregar a pantalla de inicio y luego abre Steadlane desde tu pantalla de inicio para activar las alertas de viaje.");
+    statusEl.hidden = false;
+    return;
+  }
+  button.hidden = false;
+  if (Notification.permission === "denied") {
+    button.disabled = true;
+    button.setAttribute("aria-pressed", "false");
+    button.textContent = t("Ride alerts blocked", "Alertas de viaje bloqueadas");
+    statusEl.textContent = t("Allow notifications in your browser settings and reload the page to get new ride requests.", "Permite las notificaciones en la configuración del navegador y recarga la página para recibir solicitudes nuevas.");
+    statusEl.hidden = false;
+    return;
+  }
+  const enabled = areRideAlertsEnabled();
+  button.disabled = false;
+  button.setAttribute("aria-pressed", String(enabled));
+  button.textContent = enabled
+    ? t("New-ride alerts on", "Alertas de solicitudes activadas")
+    : t("Turn on new-ride alerts", "Activar alertas de solicitudes nuevas");
+  statusEl.hidden = true;
+  statusEl.textContent = "";
+}
+
+async function toggleDriverAlerts() {
+  if (!rideAlertsSupported()) return;
+  if (areRideAlertsEnabled()) {
+    setRideAlertsPreference(false);
+    syncRequiredNotificationsGate();
+    syncRideAlertsControl();
+    return;
+  }
+  await requestRequiredNotifications();
 }
 
 function maybeNotifyRideStatus(bookingId, tracking) {
@@ -4419,6 +4476,7 @@ async function ensureWebPushSubscription() {
 }
 
 function syncRequiredNotificationsGate() {
+  syncDriverAlertsControl();
   const banner = $("#notifications-required-banner");
   const button = $("#notifications-required-button");
   const statusEl = $("#notifications-required-status");
@@ -7035,8 +7093,23 @@ function driverOfferPayCopy(offer) {
   return { total, totalNote, hourly, hourlyNote, mile, mileNote };
 }
 
+function updateDriverQueueSummary(bookings = null) {
+  const offers = $("#driver-summary-offers");
+  const active = $("#driver-summary-active");
+  if (!offers || !active) return;
+  if (!Array.isArray(bookings)) {
+    offers.textContent = "—";
+    active.textContent = "—";
+    return;
+  }
+  const pending = bookings.filter((booking) => String(booking.status || "").toLowerCase() === "pending").length;
+  offers.textContent = String(pending);
+  active.textContent = String(bookings.length - pending);
+}
+
 function renderDriverBookings(bookings) {
   currentDriverBookings = bookings;
+  updateDriverQueueSummary(bookings);
   for (const map of driverOfferRouteMaps.values()) map.destroy();
   driverOfferRouteMaps.clear();
   const list = $("#driver-list");
@@ -7102,13 +7175,16 @@ function renderDriverBookings(bookings) {
     const offerPay = estimate?.offer || null;
     const totalPay = offerPay || booking.offerBase || null;
     const offerTotal = fragment.querySelector("[data-driver-offer-total]");
+    const takeHomeDetail = offerTotal.closest(".request-detail--take-home");
     const offerTotalNote = fragment.querySelector("[data-driver-offer-total-note]");
     if (totalPay) {
+      if (takeHomeDetail) takeHomeDetail.dataset.payState = "ready";
       const totalCopy = driverOfferTotalCopy(totalPay);
       offerTotal.textContent = totalCopy.total;
       offerTotalNote.textContent = totalCopy.totalNote;
       offerTotalNote.hidden = false;
     } else {
+      if (takeHomeDetail) takeHomeDetail.dataset.payState = "empty";
       offerTotal.textContent = canEstimateRoute && driverRouteEstimatesEnabled
         ? t("Estimate the road route to see take-home pay.", "Estima la ruta por carretera para ver el pago neto.")
         : t("Not available for this ride.", "No disponible para este viaje.");
@@ -7468,6 +7544,7 @@ async function loadDriverQueue({ quiet = false } = {}) {
     if (!navigator.onLine && !quiet) {
       hidden("#driver-loading", true);
       hidden("#driver-empty", false);
+      if (!currentDriverBookings.length) updateDriverQueueSummary();
       text("#driver-empty", t("Connect to the internet to load ride requests.", "Conéctate a internet para cargar las solicitudes de viaje."));
     }
     return;
@@ -7480,6 +7557,7 @@ async function loadDriverQueue({ quiet = false } = {}) {
     hidden("#driver-error", true);
     hidden("#driver-retry-button", true);
     $("#driver-list").hidden = true;
+    updateDriverQueueSummary();
   }
 
   try {
@@ -7537,6 +7615,7 @@ async function loadDriverQueue({ quiet = false } = {}) {
     hidden("#driver-empty", true);
     hidden("#driver-error", false);
     hidden("#driver-retry-button", false);
+    if (!currentDriverBookings.length) updateDriverQueueSummary();
     text("#driver-error", errorMessage(error, t("We couldn’t load requests. Try again.", "No pudimos cargar las solicitudes. Inténtalo de nuevo.")));
   } finally {
     if (requestSequence === driverQueueRequestSequence) isLoadingDriverQueue = false;
@@ -9431,6 +9510,7 @@ $("#ride-messages-retry")?.addEventListener("click", () => {
 });
 $("#ride-tracking-alerts")?.addEventListener("click", () => void toggleRideAlerts());
 $("#notifications-required-button")?.addEventListener("click", () => void requestRequiredNotifications());
+$("#driver-alerts-button")?.addEventListener("click", () => void toggleDriverAlerts());
 $("#ride-tracking-pickup-fee-approve")?.addEventListener("click", (event) => void approveTrackingPickupFee(event.currentTarget));
 syncRequiredNotificationsGate();
 $("#driver-earnings-refresh").addEventListener("click", () => void loadDriverEarnings());

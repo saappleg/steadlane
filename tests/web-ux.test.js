@@ -32,9 +32,9 @@ test("every precached shell script has one matching version in the service worke
   assert.ok(app.includes('from "./map.js?v=34"'), "app.js imports versioned map.js");
   assert.ok(app.includes('from "./booking-api.js?v=28"'));
   assert.ok(app.includes('from "./i18n.js"'));
-  assert.ok(sw.includes('const CACHE_NAME = "steadlane-shell-v42";'));
-  assert.ok(sw.includes('"/src/app.js?v=41"'));
-  assert.ok(sw.includes('"/src/styles.css?v=28"'));
+  assert.ok(sw.includes('const CACHE_NAME = "steadlane-shell-v43";'));
+  assert.ok(sw.includes('"/src/app.js?v=42"'));
+  assert.ok(sw.includes('"/src/styles.css?v=29"'));
 });
 
 test("quote and panel navigation expose visible targets and one live error region", async () => {
@@ -321,7 +321,7 @@ test("quick messages are preset-only, versioned, and wired for passenger and dri
   ]);
   assert.deepEqual(messageButtons.slice(8), messageButtons.slice(0, 8));
   const passengerSection = html.slice(html.indexOf('id="ride-messages-section"'), html.indexOf('class="assigned-driver-profile"'));
-  const driverSection = html.slice(html.indexOf("data-driver-messages"), html.indexOf('class="request-actions"', html.indexOf("data-driver-messages")));
+  const driverSection = html.slice(html.indexOf("data-driver-messages"), html.indexOf('class="driver-location-sharing"', html.indexOf("data-driver-messages")));
   assert.doesNotMatch(passengerSection, /<input|<textarea/);
   assert.doesNotMatch(driverSection, /<input|<textarea/);
   assert.doesNotMatch(html, /\son[a-z]+="/i);
@@ -355,6 +355,19 @@ test("quick messages are preset-only, versioned, and wired for passenger and dri
   assert.match(api, /async getQuickMessages\(\{ bookingId \}\)/);
   assert.match(api, /async sendQuickMessage\(\{ bookingId, templateKey, clientMessageId \}\)/);
   assert.match(api, /if \(Object\.keys\(entry\)\.some\(\(key\) => !\["id", "templateKey", "senderRole", "createdAt"\]\.includes\(key\)\)\) return null;/);
+});
+
+test("driver mode can enable new-ride browser alerts without switching to Customer mode", async () => {
+  const [html, app, css] = await Promise.all([
+    source("index.html"), source("src/app.js"), source("src/styles.css"),
+  ]);
+  assert.match(html, /id="driver-alerts-button"[^>]*aria-pressed="false"[^>]*hidden>Turn on new-ride alerts<\/button>/);
+  assert.match(html, /id="driver-alerts-status"[^>]*role="status" aria-live="polite"/);
+  assert.match(app, /function syncDriverAlertsControl\(\)/);
+  assert.match(app, /async function toggleDriverAlerts\(\)/);
+  assert.match(app, /await requestRequiredNotifications\(\);/);
+  assert.match(app, /\$\("#driver-alerts-button"\)\?\.addEventListener\("click", \(\) => void toggleDriverAlerts\(\)\);/);
+  assert.match(css, /\.driver-alerts-button \{[^}]*min-height: 44px;/s);
 });
 
 test("live ride map controls, saved destinations, and history place saving are wired", async () => {

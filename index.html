@@ -28,8 +28,8 @@
     <link rel="manifest" href="./manifest.webmanifest">
     <link rel="icon" type="image/svg+xml" href="./assets/steadlane-icon.svg">
     <link rel="apple-touch-icon" href="./assets/steadlane-icon.svg">
-    <link rel="stylesheet" href="./src/styles.css?v=28">
-    <script type="module" src="./src/app.js?v=41"></script>
+    <link rel="stylesheet" href="./src/styles.css?v=29">
+    <script type="module" src="./src/app.js?v=42"></script>
   </head>
   <body>
     <a class="skip-link" href="#main-content">Skip to main content</a>
@@ -1246,103 +1246,36 @@
         </section>
 
         <section id="driver-view" class="app-view driver-view" data-view="driver" aria-labelledby="driver-heading" hidden>
-          <div class="view-intro">
-            <div>
+          <div class="driver-hero">
+            <div class="driver-hero__copy">
               <p class="eyebrow">Driver workspace</p>
               <h1 id="driver-heading" tabindex="-1">Ride requests</h1>
               <p class="intro__copy">Review trip details and accept or decline each request.</p>
             </div>
-            <p id="driver-account-label" class="role-label">Driver account</p>
+            <div class="driver-hero__status">
+              <div class="driver-hero__identity">
+                <p id="driver-account-label" class="role-label">Driver account</p>
+                <button id="driver-alerts-button" class="button button--quiet driver-alerts-button" type="button" aria-pressed="false" hidden>Turn on new-ride alerts</button>
+              </div>
+              <p id="driver-alerts-status" class="input-hint driver-alerts-status" role="status" aria-live="polite" hidden></p>
+              <dl class="driver-summary">
+                <div class="driver-summary__item">
+                  <dt>New requests</dt>
+                  <dd id="driver-summary-offers">—</dd>
+                </div>
+                <div class="driver-summary__item">
+                  <dt>Active rides</dt>
+                  <dd id="driver-summary-active">—</dd>
+                </div>
+              </dl>
+            </div>
           </div>
 
-          <section class="driver-directory" aria-labelledby="driver-directory-heading">
-            <div class="section-heading">
-              <div>
-                <p class="step-label">Customer directory</p>
-                <h2 id="driver-directory-heading">Let customers request you</h2>
-              </div>
-            </div>
-            <p class="input-hint">Build a profile customers can review before they request you. Listing is optional and does not guarantee a ride. Your license plate is shown only to the passenger assigned to your ride.</p>
-            <p id="driver-profile-disabled" class="state-message" role="status" hidden>Driver profiles are closed in this preview.</p>
-            <p id="driver-directory-loading" class="state-message state-message--loading" role="status" hidden>Loading your directory profile…</p>
-            <p id="driver-directory-error" class="state-message state-message--error" role="alert" hidden></p>
-            <button id="driver-directory-retry" class="button button--quiet" type="button" hidden>Retry loading profile</button>
-            <form id="driver-directory-form" class="driver-directory-form">
-              <label class="driver-directory-toggle" for="driver-directory-visible">
-                <input id="driver-directory-visible" name="visible" type="checkbox">
-                <span>Show my profile in the customer directory</span>
-              </label>
-              <div class="form-field">
-                <label for="driver-directory-name">Name customers will see</label>
-                <input id="driver-directory-name" name="displayName" type="text" minlength="2" maxlength="120" autocomplete="name" disabled>
-              </div>
-              <div class="driver-profile-fields">
-                <div class="form-field">
-                  <label for="driver-hometown">Hometown</label>
-                  <input id="driver-hometown" name="hometown" type="text" maxlength="100" autocomplete="address-level2" placeholder="City and state only">
-                  <p class="input-hint">Enter a hometown, not a street address.</p>
-                </div>
-                <div class="form-field">
-                  <label for="driver-languages">Languages</label>
-                  <input id="driver-languages" name="languages" type="text" maxlength="240" autocomplete="off" placeholder="English, Spanish">
-                  <p class="input-hint">Separate languages with commas.</p>
-                </div>
-                <div class="form-field">
-                  <label for="driver-vehicle-make">Vehicle make</label>
-                  <input id="driver-vehicle-make" name="vehicleMake" type="text" maxlength="80" autocomplete="off" placeholder="Make">
-                </div>
-                <div class="form-field">
-                  <label for="driver-vehicle-model">Vehicle model</label>
-                  <input id="driver-vehicle-model" name="vehicleModel" type="text" maxlength="80" autocomplete="off" placeholder="Model">
-                </div>
-                <div class="form-field">
-                  <label for="driver-vehicle-color">Vehicle color</label>
-                  <input id="driver-vehicle-color" name="vehicleColor" type="text" maxlength="40" autocomplete="off" placeholder="Color">
-                </div>
-                <div class="form-field">
-                  <label for="driver-license-plate">License plate</label>
-                  <input id="driver-license-plate" name="licensePlate" type="text" maxlength="20" autocomplete="off" aria-describedby="driver-plate-help">
-                  <p id="driver-plate-help" class="input-hint">Shown only to the passenger assigned to your ride.</p>
-                </div>
-                <div class="form-field driver-profile-fields__story">
-                  <label for="driver-story">What you’re driving for</label>
-                  <textarea id="driver-story" name="drivingStory" rows="3" maxlength="500" placeholder="Share what motivates you to drive."></textarea>
-                  <p class="input-hint">This story is public when your profile is listed. Do not include a home address or sensitive details.</p>
-                </div>
-                <div class="form-field driver-profile-fields__photo">
-                  <label for="driver-profile-photo">Profile photo <span class="optional-label">Optional</span></label>
-                  <input id="driver-profile-photo" name="photo" type="file" accept="image/jpeg,image/png,image/webp" aria-describedby="driver-photo-help">
-                  <p id="driver-photo-help" class="input-hint">JPEG, PNG, or WebP up to 2 MB after processing. The app removes image metadata. Your photo is stored privately and shown only to the passenger assigned to your ride.</p>
-                  <p id="driver-profile-photo-existing" class="form-status" role="status" hidden></p>
-                  <button id="driver-profile-photo-remove" class="button button--quiet" type="button" hidden>Remove profile photo</button>
-                  <p id="driver-profile-photo-status" class="form-status" role="status" aria-live="polite" hidden></p>
-                  <p id="driver-profile-photo-error" class="form-error" role="alert" hidden></p>
-                </div>
-              </div>
-              <p id="driver-directory-save-error" class="form-error" role="alert" hidden></p>
-              <p id="driver-directory-status" class="form-status" role="status" aria-live="polite"></p>
-              <button id="driver-directory-save" class="button button--quiet" type="submit">Save directory profile</button>
-            </form>
-          </section>
-
-          <section class="driver-direct-distance" aria-labelledby="driver-direct-distance-heading">
-            <div class="section-heading">
-              <div>
-                <p class="step-label">Request information</p>
-                <h2 id="driver-direct-distance-heading">Distance to pickup</h2>
-              </div>
-            </div>
-            <p>For a route estimate, the browser asks before reading one current location. When this feature is enabled, that point is sent through Steadlane to the routing provider for an eligible pickup’s road distance and ETA. It is not saved as ride tracking. The web app does not keep monitoring your location in the background.</p>
-            <p class="input-hint">The Android reservation monitor is separate and opt-in. When available, it requires location and notification permission and shows an ongoing notification with a Stop action. This web app never runs that monitor.</p>
-            <button id="driver-distance-button" class="button button--quiet" type="button" disabled>Allow one-time location for route estimates</button>
-            <p id="driver-distance-status" class="form-status" role="status" aria-live="polite">Pickup route estimates are not available in this preview.</p>
-          </section>
-
           <section class="driver-queue" aria-labelledby="driver-queue-heading">
-            <div class="section-heading">
+            <div class="section-heading driver-queue__heading">
               <div>
                 <p class="step-label">Current requests</p>
-            <h2 id="driver-queue-heading" tabindex="-1">Active rides and new requests</h2>
+                <h2 id="driver-queue-heading" tabindex="-1">Active rides and new requests</h2>
               </div>
             </div>
             <p id="driver-loading" class="state-message state-message--loading" role="status" hidden>Loading requests…</p>
@@ -1351,6 +1284,19 @@
             <button id="driver-retry-button" class="button button--quiet" type="button" hidden>Retry loading requests</button>
             <ul id="driver-list" class="driver-request-list" aria-label="Active rides and new ride requests" hidden></ul>
             <p id="driver-action-status" class="form-status" role="status" aria-live="polite"></p>
+          </section>
+
+          <section class="driver-direct-distance driver-distance-tool" aria-labelledby="driver-direct-distance-heading">
+            <div class="driver-distance-tool__copy">
+              <p class="step-label">Request information</p>
+              <h2 id="driver-direct-distance-heading">Distance to pickup</h2>
+              <p>For a route estimate, the browser asks before reading one current location. When this feature is enabled, that point is sent through Steadlane to the routing provider for an eligible pickup’s road distance and ETA. It is not saved as ride tracking. The web app does not keep monitoring your location in the background.</p>
+              <p class="input-hint">The Android reservation monitor is separate and opt-in. When available, it requires location and notification permission and shows an ongoing notification with a Stop action. This web app never runs that monitor.</p>
+            </div>
+            <div class="driver-distance-tool__action">
+              <button id="driver-distance-button" class="button button--quiet" type="button" disabled>Allow one-time location for route estimates</button>
+              <p id="driver-distance-status" class="form-status" role="status" aria-live="polite">Pickup route estimates are not available in this preview.</p>
+            </div>
           </section>
 
           <section id="driver-earnings-section" class="driver-earnings-section" aria-labelledby="driver-earnings-heading">
@@ -1440,6 +1386,84 @@
             </section>
           </section>
 
+          <details class="driver-tools">
+            <summary class="driver-tools__summary">Customer directory</summary>
+            <div class="driver-tools__body">
+              <section class="driver-directory" aria-labelledby="driver-directory-heading">
+                <div class="section-heading">
+                  <div>
+                    <p class="step-label">Customer directory</p>
+                    <h2 id="driver-directory-heading">Let customers request you</h2>
+                  </div>
+                </div>
+                <p class="input-hint">Build a profile customers can review before they request you. Listing is optional and does not guarantee a ride. Your license plate is shown only to the passenger assigned to your ride.</p>
+                <p id="driver-profile-disabled" class="state-message" role="status" hidden>Driver profiles are closed in this preview.</p>
+                <p id="driver-directory-loading" class="state-message state-message--loading" role="status" hidden>Loading your directory profile…</p>
+                <p id="driver-directory-error" class="state-message state-message--error" role="alert" hidden></p>
+                <button id="driver-directory-retry" class="button button--quiet" type="button" hidden>Retry loading profile</button>
+                <form id="driver-directory-form" class="driver-directory-form">
+                  <label class="driver-directory-toggle" for="driver-directory-visible">
+                    <input id="driver-directory-visible" name="visible" type="checkbox">
+                    <span>Show my profile in the customer directory</span>
+                  </label>
+                  <div class="form-field">
+                    <label for="driver-directory-name">Name customers will see</label>
+                    <input id="driver-directory-name" name="displayName" type="text" minlength="2" maxlength="120" autocomplete="name" disabled>
+                  </div>
+                  <div class="driver-profile-fields">
+                    <div class="form-field">
+                      <label for="driver-hometown">Hometown</label>
+                      <input id="driver-hometown" name="hometown" type="text" maxlength="100" autocomplete="address-level2" placeholder="City and state only">
+                      <p class="input-hint">Enter a hometown, not a street address.</p>
+                    </div>
+                    <div class="form-field">
+                      <label for="driver-languages">Languages</label>
+                      <input id="driver-languages" name="languages" type="text" maxlength="240" autocomplete="off" placeholder="English, Spanish">
+                      <p class="input-hint">Separate languages with commas.</p>
+                    </div>
+                    <div class="form-field">
+                      <label for="driver-vehicle-make">Vehicle make</label>
+                      <input id="driver-vehicle-make" name="vehicleMake" type="text" maxlength="80" autocomplete="off" placeholder="Make">
+                    </div>
+                    <div class="form-field">
+                      <label for="driver-vehicle-model">Vehicle model</label>
+                      <input id="driver-vehicle-model" name="vehicleModel" type="text" maxlength="80" autocomplete="off" placeholder="Model">
+                    </div>
+                    <div class="form-field">
+                      <label for="driver-vehicle-color">Vehicle color</label>
+                      <input id="driver-vehicle-color" name="vehicleColor" type="text" maxlength="40" autocomplete="off" placeholder="Color">
+                    </div>
+                    <div class="form-field">
+                      <label for="driver-license-plate">License plate</label>
+                      <input id="driver-license-plate" name="licensePlate" type="text" maxlength="20" autocomplete="off" aria-describedby="driver-plate-help">
+                      <p id="driver-plate-help" class="input-hint">Shown only to the passenger assigned to your ride.</p>
+                    </div>
+                    <div class="form-field driver-profile-fields__story">
+                      <label for="driver-story">What you’re driving for</label>
+                      <textarea id="driver-story" name="drivingStory" rows="3" maxlength="500" placeholder="Share what motivates you to drive."></textarea>
+                      <p class="input-hint">This story is public when your profile is listed. Do not include a home address or sensitive details.</p>
+                    </div>
+                    <div class="form-field driver-profile-fields__photo">
+                      <label for="driver-profile-photo">Profile photo <span class="optional-label">Optional</span></label>
+                      <input id="driver-profile-photo" name="photo" type="file" accept="image/jpeg,image/png,image/webp" aria-describedby="driver-photo-help">
+                      <p id="driver-photo-help" class="input-hint">JPEG, PNG, or WebP up to 2 MB after processing. The app removes image metadata. Your photo is stored privately and shown only to the passenger assigned to your ride.</p>
+                      <p id="driver-profile-photo-existing" class="form-status" role="status" hidden></p>
+                      <button id="driver-profile-photo-remove" class="button button--quiet" type="button" hidden>Remove profile photo</button>
+                      <p id="driver-profile-photo-status" class="form-status" role="status" aria-live="polite" hidden></p>
+                      <p id="driver-profile-photo-error" class="form-error" role="alert" hidden></p>
+                    </div>
+                  </div>
+                  <p id="driver-directory-save-error" class="form-error" role="alert" hidden></p>
+                  <p id="driver-directory-status" class="form-status" role="status" aria-live="polite"></p>
+                  <button id="driver-directory-save" class="button button--quiet" type="submit">Save directory profile</button>
+                </form>
+              </section>
+            </div>
+          </details>
+
+          <details class="driver-tools">
+            <summary class="driver-tools__summary">Passenger feedback</summary>
+            <div class="driver-tools__body">
           <section id="driver-feedback-section" class="driver-feedback-section" aria-labelledby="driver-feedback-heading">
             <div class="section-heading">
               <div>
@@ -1463,7 +1487,12 @@
               </li>
             </template>
           </section>
+            </div>
+          </details>
 
+          <details class="driver-tools">
+            <summary class="driver-tools__summary">Weekly schedule</summary>
+            <div class="driver-tools__body">
           <section class="driver-availability" aria-labelledby="availability-heading">
             <div class="section-heading">
               <div>
@@ -1492,6 +1521,8 @@
               <button id="save-availability-button" class="button button--primary" type="submit">Save availability</button>
             </form>
           </section>
+            </div>
+          </details>
 
           <template id="driver-request-template">
             <li class="driver-request">
@@ -1503,33 +1534,11 @@
                   </div>
                   <p class="request-state" data-request-status>Pending</p>
                 </div>
-                <dl class="request-details">
-                  <div class="request-detail request-detail--fare">
-                    <dt>Passenger fare</dt>
-                    <dd data-request-total></dd><dd data-travel-meter hidden></dd>
-                  </div>
-                  <div class="request-detail request-detail--offer">
+                <dl class="request-details request-details--primary">
+                  <div class="request-detail request-detail--take-home">
                     <dt>Est. take-home</dt>
                     <dd data-driver-offer-total>Estimate the road route to see take-home pay.</dd>
                     <dd class="request-detail__note" data-driver-offer-total-note hidden></dd>
-                  </div>
-                  <div class="request-detail request-detail--offer">
-                    <dt>Est. take-home per hour</dt>
-                    <dd data-driver-offer-hourly>Estimate the road route to see take-home pay per hour.</dd>
-                    <dd class="request-detail__note" data-driver-offer-hourly-note hidden></dd>
-                  </div>
-                  <div class="request-detail request-detail--offer">
-                    <dt>Est. take-home per mile</dt>
-                    <dd data-driver-offer-mile>Estimate the road route to see take-home pay per mile for the pickup leg and the trip.</dd>
-                    <dd class="request-detail__note" data-driver-offer-mile-note hidden></dd>
-                  </div>
-                  <div class="request-detail request-detail--pickup-distance">
-                    <dt>Road distance to pickup</dt>
-                    <dd data-driver-direct-distance>Use the one-time location check to calculate.</dd>
-                  </div>
-                  <div class="request-detail request-detail--pickup-distance">
-                    <dt>Estimated drive to pickup</dt>
-                    <dd data-driver-pickup-eta>Use the one-time location check to calculate.</dd>
                   </div>
                   <div class="request-detail request-detail--pickup">
                     <dt>Pickup</dt>
@@ -1539,23 +1548,15 @@
                     <dt>Destination</dt>
                     <dd data-request-destination></dd>
                   </div>
-                  <div class="request-detail">
-                    <dt>Pickup time</dt>
-                    <dd data-request-time></dd>
-                  </div>
-                  <div class="request-detail">
-                    <dt>Passengers</dt>
-                    <dd data-request-passengers></dd>
-                  </div>
-                  <div class="request-detail">
-                    <dt>Route</dt>
-                    <dd data-request-route></dd>
-                  </div>
-                  <div class="request-detail">
-                    <dt>Payment</dt>
-                    <dd data-request-payment></dd>
-                  </div>
                 </dl>
+                <div class="request-actions">
+                  <button class="button button--primary" type="button" data-action="accept">Accept ride</button>
+                  <button class="button button--quiet" type="button" data-action="decline">Decline</button>
+                  <button class="button button--primary" type="button" data-driver-lifecycle data-booking-id hidden>Update ride status</button>
+                </div>
+                <p class="driver-lifecycle-loading" data-driver-lifecycle-loading role="status" aria-live="polite" hidden>Updating ride status…</p>
+                <p class="driver-lifecycle-feedback" data-driver-lifecycle-feedback role="status" aria-live="polite" hidden></p>
+                <p class="form-error" data-driver-lifecycle-error role="alert" hidden></p>
                 <button class="button button--quiet" type="button" data-driver-route-estimate hidden>Estimate road distance + ETA</button>
                 <p class="form-status" data-driver-route-status role="status" aria-live="polite" hidden></p>
                 <div class="map-shell driver-request-map-shell" data-driver-request-map-shell hidden>
@@ -1587,14 +1588,6 @@
                   <p class="input-hint" data-driver-messages-empty hidden>No messages yet.</p>
                   <p class="form-status" data-driver-messages-status role="status" aria-live="polite" hidden></p>
                 </section>
-                <div class="request-actions">
-                  <button class="button button--primary" type="button" data-action="accept">Accept ride</button>
-                  <button class="button button--quiet" type="button" data-action="decline">Decline</button>
-                  <button class="button button--primary" type="button" data-driver-lifecycle data-booking-id hidden>Update ride status</button>
-                </div>
-                <p class="driver-lifecycle-loading" data-driver-lifecycle-loading role="status" aria-live="polite" hidden>Updating ride status…</p>
-                <p class="driver-lifecycle-feedback" data-driver-lifecycle-feedback role="status" aria-live="polite" hidden></p>
-                <p class="form-error" data-driver-lifecycle-error role="alert" hidden></p>
                 <section class="driver-location-sharing" data-driver-location-panel hidden aria-label="Driver location sharing">
                   <p class="driver-location-sharing__copy">Share your location for this assigned ride. Sharing runs only while this page is open.</p>
                   <p class="driver-location-sharing__status" data-driver-location-status role="status" aria-live="polite">Location is not being shared.</p>
@@ -1604,6 +1597,50 @@
                     <button class="button button--quiet" type="button" data-driver-location="stop" data-booking-id hidden>Stop sharing</button>
                   </div>
                 </section>
+                <details class="driver-request__more">
+                  <summary class="driver-request__more-summary">Trip details and fees</summary>
+                  <dl class="request-details request-details--secondary">
+                    <div class="request-detail request-detail--offer request-detail--rate">
+                      <dt>Est. take-home per hour</dt>
+                      <dd data-driver-offer-hourly>Estimate the road route to see take-home pay per hour.</dd>
+                      <dd class="request-detail__note" data-driver-offer-hourly-note hidden></dd>
+                    </div>
+                    <div class="request-detail request-detail--offer request-detail--rate">
+                      <dt>Est. take-home per mile</dt>
+                      <dd data-driver-offer-mile>Estimate the road route to see take-home pay per mile for the pickup leg and the trip.</dd>
+                      <dd class="request-detail__note" data-driver-offer-mile-note hidden></dd>
+                    </div>
+                    <div class="request-detail request-detail--pickup-distance">
+                      <dt>Road distance to pickup</dt>
+                      <dd data-driver-direct-distance>Use the one-time location check to calculate.</dd>
+                    </div>
+                    <div class="request-detail request-detail--pickup-distance">
+                      <dt>Estimated drive to pickup</dt>
+                      <dd data-driver-pickup-eta>Use the one-time location check to calculate.</dd>
+                    </div>
+                    <div class="request-detail request-detail--fare">
+                      <dt>Passenger fare</dt>
+                      <dd data-request-total></dd>
+                      <dd data-travel-meter hidden></dd>
+                    </div>
+                    <div class="request-detail request-detail--meta">
+                      <dt>Pickup time</dt>
+                      <dd data-request-time></dd>
+                    </div>
+                    <div class="request-detail request-detail--meta">
+                      <dt>Passengers</dt>
+                      <dd data-request-passengers></dd>
+                    </div>
+                    <div class="request-detail request-detail--meta">
+                      <dt>Route</dt>
+                      <dd data-request-route></dd>
+                    </div>
+                    <div class="request-detail request-detail--meta">
+                      <dt>Payment</dt>
+                      <dd data-request-payment></dd>
+                    </div>
+                  </dl>
+                </details>
               </article>
             </li>
           </template>
