@@ -130,6 +130,7 @@ import now.steadlane.app.ui.components.EmptyMessage
 import now.steadlane.app.ui.components.ErrorMessage
 import now.steadlane.app.ui.components.FeatureClosed
 import now.steadlane.app.ui.components.LoadingMessage
+import now.steadlane.app.ui.components.MapLocateButton
 import now.steadlane.app.ui.components.MapRouteStyle
 import now.steadlane.app.ui.components.RouteMapPanel
 import now.steadlane.app.ui.components.RoutePreview
@@ -190,6 +191,8 @@ internal fun DriverQueueScreen(
     var locationError by remember { mutableStateOf<String?>(null) }
     var locationIssue by remember { mutableStateOf<DriverLocationIssue?>(null) }
     var locationLive by remember { mutableStateOf(false) }
+    var locateRequestToken by remember { mutableStateOf(0) }
+    var autoLocationStarted by remember(profileId) { mutableStateOf(false) }
     var routeEstimateRefreshToken by remember { mutableStateOf(0) }
     var lastHandledEstimateRefreshToken by remember { mutableStateOf(-1) }
     var resumeCount by remember { mutableStateOf(0) }
@@ -222,10 +225,13 @@ internal fun DriverQueueScreen(
                 if (refreshEstimates) routeEstimateRefreshToken += 1
             }
             else -> {
-                locationError = driverLocationErrorMessage(result)
-                locationIssue = driverLocationIssue(result)
-                if (result !is DriverLocationResult.Imprecise && result !is DriverLocationResult.Timeout) {
-                    locationLive = false
+                val ignorable = result is DriverLocationResult.Imprecise || result is DriverLocationResult.Timeout
+                if (!(ignorable && isUsableDriverFix(location, System.currentTimeMillis()))) {
+                    locationError = driverLocationErrorMessage(result)
+                    locationIssue = driverLocationIssue(result)
+                    if (!ignorable) {
+                        locationLive = false
+                    }
                 }
             }
         }
@@ -316,28 +322,37 @@ internal fun DriverQueueScreen(
         }
     }
 
-    fun launchLocationRequest() {
-        requestLocationFix(refreshEstimates = true)
-    }
-
-    fun toggleLocation() {
-        if (locationBusy) return
-        if (locationLive || location != null) {
-            locationLive = false
-            location = null
-            locationError = null
-            locationIssue = null
-            return
-        }
+    fun locateDriver() {
+        locateRequestToken += 1
         if (hasQueueLocationPermission(context)) {
-            requestLocationFix(refreshEstimates = true)
-        } else {
+            if (!locationBusy) requestLocationFix(refreshEstimates = true)
+        } else if (!locationBusy) {
             locationPermissionLauncher.launch(
                 arrayOf(
                     Manifest.permission.ACCESS_FINE_LOCATION,
                     Manifest.permission.ACCESS_COARSE_LOCATION,
                 ),
             )
+        }
+    }
+
+    LaunchedEffect(lifecycleOwner, profileId) {
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            if (autoLocationStarted) return@repeatOnLifecycle
+            autoLocationStarted = true
+            if (hasQueueLocationPermission(context)) {
+                locationLive = true
+                if (!isUsableDriverFix(location, System.currentTimeMillis())) {
+                    requestLocationFix(refreshEstimates = false)
+                }
+            } else {
+                locationPermissionLauncher.launch(
+                    arrayOf(
+                        Manifest.permission.ACCESS_FINE_LOCATION,
+                        Manifest.permission.ACCESS_COARSE_LOCATION,
+                    ),
+                )
+            }
         }
     }
 
@@ -379,6 +394,7 @@ internal fun DriverQueueScreen(
                         locationIssue = driverLocationIssue(event.result)
                         if (
                             event.result is DriverLocationResult.PermissionDenied ||
+                            event.result is DriverLocationResult.ServicesOff ||
                             event.result is DriverLocationResult.ProvidersUnavailable
                         ) {
                             locationLive = false
@@ -395,8 +411,8 @@ internal fun DriverQueueScreen(
         delay(remainingMillis + 250L)
         if (location?.capturedAtMillis == fix.capturedAtMillis && !isUsableDriverFix(location, System.currentTimeMillis())) {
             locationError = trNow(
-                "This location fix is old. Tap Refresh for a new fix before using pickup distances.",
-                "Esta ubicación es antigua. Toca Actualizar para obtener una nueva antes de usar las distancias de recogida.",
+                "This location fix is old. Tap the location button for a new fix before using pickup distances.",
+                "Esta ubicación es antigua. Toca el botón de ubicación para obtener una nueva antes de usar las distancias de recogida.",
             )
         }
     }
@@ -482,8 +498,8 @@ internal fun DriverQueueScreen(
         val fix = location
         if (fix == null || !hasFreshQueueLocation(fix)) {
             routeEstimateErrors[booking.id] = trNow(
-                "Use my location first for a fresh fix. With road estimates open, new offers use that fix for a temporary approach route.",
-                "Usa mi ubicación primero para obtener una lectura reciente. Con las estimaciones por carretera activas, las nuevas ofertas usan esa ubicación para una ruta de aproximación temporal.",
+                "Get a fresh location with the location button first. With road estimates open, new offers use that fix for a temporary approach route.",
+                "Obtén primero una ubicación reciente con el botón de ubicación. Con las estimaciones por carretera activas, las nuevas ofertas usan esa ubicación para una ruta de aproximación temporal.",
             )
         } else if (!hasPreciseQueueLocationPermission(context)) {
             routeEstimateErrors[booking.id] = trNow(
@@ -544,8 +560,7 @@ internal fun DriverQueueScreen(
             locationFix = location,
             locationFresh = hasFreshQueueLocation(location),
             locationIssue = locationIssue,
-            onToggle = ::toggleLocation,
-            onRefresh = ::launchLocationRequest,
+            onLocate = ::locateDriver,
         )
     }
 
@@ -708,6 +723,7 @@ internal fun DriverQueueScreen(
                         driverLocation = location,
                         showControls = true,
                         compactControls = true,
+                        centerRequestToken = locateRequestToken,
                         modifier = Modifier.fillMaxSize(),
                     )
                     Box(
@@ -728,6 +744,7 @@ internal fun DriverQueueScreen(
                 driverLocation = location,
                 showControls = visibleMapHeight >= 140.dp,
                 compactControls = true,
+                centerRequestToken = locateRequestToken,
                 modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth().height(mapStageHeight),
             )
             Box(
@@ -1362,7 +1379,7 @@ private fun DriverPrimaryBooking(
         } else if (hasLocationFix) {
             Text(tr("The location fix is too old. Refresh it to see distance.", "La ubicación es demasiado antigua. Actualízala para ver la distancia."), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 } else {
-            Text(tr("Use my location for an on-device estimate.", "Usa mi ubicación para obtener una estimación en el dispositivo."), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(tr("Tap the location button for an on-device estimate.", "Toca el botón de ubicación para obtener una estimación en el dispositivo."), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         val offerPay = routeEstimate?.offer
         if (offerPay != null) {
@@ -1430,6 +1447,7 @@ private fun DriverHomeMapStage(
     driverLocation: DriverLocationFix?,
     showControls: Boolean = true,
     compactControls: Boolean = true,
+    centerRequestToken: Int = 0,
     modifier: Modifier = Modifier,
 ) {
     val pickupGeometry = routeEstimate?.geometry
@@ -1452,9 +1470,10 @@ private fun DriverHomeMapStage(
             fillHeight = true,
             showControls = showControls,
             compactControls = compactControls,
+            centerRequestToken = centerRequestToken,
         )
     } else {
-        DriverIdleMap(graph, driverLocation, modifier)
+        DriverIdleMap(graph, driverLocation, centerRequestToken, modifier)
     }
 }
 
@@ -1462,6 +1481,7 @@ private fun DriverHomeMapStage(
 private fun DriverIdleMap(
     graph: AppGraph,
     driverLocation: DriverLocationFix? = null,
+    centerRequestToken: Int = 0,
     modifier: Modifier = Modifier,
 ) {
     ServiceAreaMapPanel(
@@ -1469,9 +1489,10 @@ private fun DriverIdleMap(
         modifier = modifier,
         driverLocation = driverLocation?.let { MapLocation(it.latitude, it.longitude) },
         driverAccuracyMeters = driverLocation?.accuracyMeters,
+        centerRequestToken = centerRequestToken,
         mapDescription = tr(
-            "Interactive map of the Cincinnati service area. Drag to pan, pinch or double-tap to zoom.",
-            "Mapa interactivo del área de servicio de Cincinnati. Arrastra para mover, pellizca o toca dos veces para acercar.",
+            "Interactive map. When location is on, it centers on your current area. Drag to pan, pinch or double-tap to zoom.",
+            "Mapa interactivo. Con la ubicación activa, se centra en tu zona actual. Arrastra para mover, pellizca o toca dos veces para acercar.",
         ),
     )
 }
@@ -1483,8 +1504,7 @@ private fun DriverMapLocationControl(
     locationFix: DriverLocationFix?,
     locationFresh: Boolean,
     locationIssue: DriverLocationIssue?,
-    onToggle: () -> Unit,
-    onRefresh: () -> Unit,
+    onLocate: () -> Unit,
 ) {
     val context = LocalContext.current
     Column(
@@ -1517,58 +1537,22 @@ private fun DriverMapLocationControl(
                     )
                     when (locationIssue) {
                         DriverLocationIssue.PERMISSION -> Row(verticalAlignment = Alignment.CenterVertically) {
-                            CompactMapAction(tr("Allow", "Permitir"), onClick = onToggle, enabled = !locationBusy)
+                            CompactMapAction(tr("Allow", "Permitir"), onClick = onLocate, enabled = !locationBusy)
                             CompactMapAction(tr("App settings", "Ajustes de la app"), onClick = { openAppLocationSettings(context) })
                         }
                         DriverLocationIssue.SERVICES -> CompactMapAction(tr("Location settings", "Ajustes de ubicación"), onClick = { openLocationSettings(context) })
-                        DriverLocationIssue.WEAK_SIGNAL, DriverLocationIssue.NO_FIX -> CompactMapAction(tr("Try again", "Reintentar"), onClick = onRefresh, enabled = !locationBusy)
+                        DriverLocationIssue.WEAK_SIGNAL, DriverLocationIssue.NO_FIX -> CompactMapAction(tr("Try again", "Reintentar"), onClick = onLocate, enabled = !locationBusy)
                         DriverLocationIssue.UNAVAILABLE -> CompactMapAction(tr("Location settings", "Ajustes de ubicación"), onClick = { openLocationSettings(context) })
                     }
                 }
             }
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-            Surface(
-                onClick = onToggle,
-                enabled = !locationBusy,
-                modifier = Modifier.height(48.dp),
-                shape = RoundedCornerShape(12.dp),
-                color = MaterialTheme.colorScheme.surface,
-                contentColor = MaterialTheme.colorScheme.onSurface,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                tonalElevation = 0.dp,
-                shadowElevation = 2.dp,
-            ) {
-                Box(modifier = Modifier.padding(horizontal = 12.dp), contentAlignment = Alignment.Center) {
-                    Text(
-                        when {
-                            locationBusy -> tr("Finding…", "Buscando…")
-                            locationLive || locationFix != null -> tr("Hide location", "Ocultar ubicación")
-                            else -> tr("Use my location", "Usar mi ubicación")
-                        },
-                        style = MaterialTheme.typography.labelLarge,
-                        maxLines = 1,
-                    )
-                }
-            }
-            if (locationLive || locationFix != null) {
-                Surface(
-                    onClick = onRefresh,
-                    enabled = !locationBusy,
-                    modifier = Modifier.height(48.dp),
-                    shape = RoundedCornerShape(12.dp),
-                    color = MaterialTheme.colorScheme.surface,
-                    contentColor = MaterialTheme.colorScheme.primary,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                    tonalElevation = 0.dp,
-                    shadowElevation = 2.dp,
-                ) {
-                    Box(modifier = Modifier.padding(horizontal = 12.dp), contentAlignment = Alignment.Center) {
-                        Text(tr("Refresh", "Actualizar"), style = MaterialTheme.typography.labelLarge, maxLines = 1)
-                    }
-                }
-            }
-        }
+        MapLocateButton(
+            busy = locationBusy,
+            active = locationFresh || (locationLive && locationFix != null),
+            description = tr("My location", "Mi ubicación"),
+            onClick = onLocate,
+        )
         locationFix?.let { fix ->
             Surface(
                 shape = RoundedCornerShape(10.dp),
