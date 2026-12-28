@@ -16,8 +16,11 @@ import android.net.Uri
 import android.os.Build
 import android.provider.Settings
 import android.text.format.DateFormat
+import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -72,7 +75,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -490,6 +497,8 @@ internal fun DriverQueueScreen(
     var decisionError by remember(profileId) { mutableStateOf<String?>(null) }
     var locationHelpExpanded by rememberSaveable(profileId) { mutableStateOf(false) }
     var reservationPlannerExpanded by rememberSaveable(profileId) { mutableStateOf(false) }
+    var sheetCollapsed by rememberSaveable(profileId) { mutableStateOf(false) }
+    var sheetHeaderHeightPx by remember { mutableStateOf(0) }
     val rows = activeRideRows + newOfferRows
     val primaryBooking = rows.firstOrNull { it.id == selectedBookingId } ?: rows.firstOrNull()
     val secondaryBookings = rows.filter { it.id != primaryBooking?.id }
@@ -568,8 +577,19 @@ internal fun DriverQueueScreen(
         val landscape = maxWidth > maxHeight
         val sheetMaxHeight = maxHeight * 0.64f
         val hasRows = graph.config.bookingRequestsEnabled && primaryBooking != null
-        val visibleMapHeight = (maxHeight - sheetMaxHeight).coerceAtLeast(0.dp)
+        val portraitSheetCollapsed = !landscape && sheetCollapsed
+        val density = LocalDensity.current
+        val collapsedSheetHeight = (if (sheetHeaderHeightPx > 0) {
+            with(density) { sheetHeaderHeightPx.toDp() }
+        } else {
+            104.dp
+        }) + 6.dp
+        val effectiveSheetHeight = if (portraitSheetCollapsed) collapsedSheetHeight else sheetMaxHeight
+        val visibleMapHeight = (maxHeight - effectiveSheetHeight).coerceAtLeast(0.dp)
         val mapStageHeight = if (hasRows) (visibleMapHeight + 8.dp).coerceAtMost(maxHeight) else maxHeight
+        LaunchedEffect(primaryBooking?.id, landscape) {
+            if (!landscape && hasRows) sheetCollapsed = false
+        }
         val primaryGeometry = primaryBooking?.let { booking ->
             routeEstimates[booking.id]?.geometry ?: booking.routeGeometry
         }
@@ -582,9 +602,13 @@ internal fun DriverQueueScreen(
                     Modifier
                         .align(Alignment.BottomCenter)
                         .fillMaxWidth()
+                        .animateContentSize()
                         .then(
-                            if (hasRows) Modifier.height(sheetMaxHeight)
-                            else Modifier.wrapContentHeight().heightIn(max = sheetMaxHeight),
+                            when {
+                                portraitSheetCollapsed -> Modifier.height(collapsedSheetHeight)
+                                hasRows -> Modifier.height(sheetMaxHeight)
+                                else -> Modifier.wrapContentHeight().heightIn(max = sheetMaxHeight)
+                            },
                         )
                 },
                 shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
@@ -596,82 +620,105 @@ internal fun DriverQueueScreen(
             ) {
                 if (graph.config.bookingRequestsEnabled && primaryBooking != null) {
                     Column(modifier = Modifier.fillMaxSize()) {
-                        DriverSheetHeader(
-                            requestsOpen = graph.config.bookingRequestsEnabled,
-                            activeRideCount = activeRideRows.size,
-                            newOfferCount = newOfferRows.size,
-                            refreshing = refreshInProgress,
-                            onRefresh = ::refresh,
-                            onEditProfile = if (graph.config.driverProfilesEnabled) onOpenDriverProfile else null,
-                            compact = landscape,
-                        )
                         Column(
-                            modifier = Modifier
-                                .weight(1f)
-                                .fillMaxWidth()
-                                .verticalScroll(rememberScrollState())
-                                .padding(horizontal = 16.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.fillMaxWidth().onSizeChanged { sheetHeaderHeightPx = it.height },
                         ) {
-                            refreshWarning?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium) }
-                            error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium) }
-                            locationError?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium) }
-                            DriverPrimaryBooking(
-                                booking = primaryBooking,
-                                directDistanceMeters = location?.let { directDistanceMeters(it, primaryBooking) },
-                                hasLocationFix = location != null,
-                                routeEstimate = routeEstimates[primaryBooking.id],
-                                routeEstimateLoading = routeEstimateBusy[primaryBooking.id] == true,
-                                routeEstimateError = routeEstimateErrors[primaryBooking.id],
-                                routeEstimateEnabled = graph.config.driverRouteEstimatesEnabled,
-                                onEstimateRoute = { estimateRouteFor(primaryBooking) },
+                            if (!landscape) {
+                                DriverSheetDragHandle(
+                                    collapsed = sheetCollapsed,
+                                    onToggle = { sheetCollapsed = !sheetCollapsed },
+                                )
+                            }
+                            DriverSheetHeader(
+                                requestsOpen = graph.config.bookingRequestsEnabled,
+                                activeRideCount = activeRideRows.size,
+                                newOfferCount = newOfferRows.size,
+                                refreshing = refreshInProgress,
+                                onRefresh = ::refresh,
+                                onEditProfile = if (graph.config.driverProfilesEnabled) onOpenDriverProfile else null,
+                                compact = landscape,
                             )
-                            DriverSecondaryBookings(
-                                bookings = secondaryBookings,
-                                routeEstimates = routeEstimates,
-                                onSelect = {
-                                    decisionError = null
-                                    selectedBookingId = it
-                                },
-                            )
-                            DriverSheetTools(
-                                graph = graph,
-                                profileId = profileId,
-                                bookings = bookings.orEmpty(),
-                                location = location,
-                                locationHelpExpanded = locationHelpExpanded,
-                                onToggleLocationHelp = { locationHelpExpanded = !locationHelpExpanded },
-                                reservationPlannerExpanded = reservationPlannerExpanded,
-                                onToggleReservationPlanner = { reservationPlannerExpanded = !reservationPlannerExpanded },
-                            )
-                            Spacer(Modifier.height(4.dp))
                         }
-                        DriverPrimaryActionBar(
-                            graph = graph,
-                            booking = primaryBooking,
-                            workingDecision = if (workingId == primaryBooking.id) workingDecision else null,
-                            actionError = if (workingId == null) decisionError else null,
-                            compact = landscape,
-                            onAccept = { submitDecision(primaryBooking, "accept") },
-                            onDecline = { submitDecision(primaryBooking, "decline") },
-                            onOpen = { onOpenRide(primaryBooking.id) },
-                        )
+                        if (!portraitSheetCollapsed) {
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxWidth()
+                                    .verticalScroll(rememberScrollState())
+                                    .padding(horizontal = 16.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                refreshWarning?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium) }
+                                error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium) }
+                                locationError?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium) }
+                                DriverPrimaryBooking(
+                                    booking = primaryBooking,
+                                    directDistanceMeters = location?.let { directDistanceMeters(it, primaryBooking) },
+                                    hasLocationFix = location != null,
+                                    routeEstimate = routeEstimates[primaryBooking.id],
+                                    routeEstimateLoading = routeEstimateBusy[primaryBooking.id] == true,
+                                    routeEstimateError = routeEstimateErrors[primaryBooking.id],
+                                    routeEstimateEnabled = graph.config.driverRouteEstimatesEnabled,
+                                    onEstimateRoute = { estimateRouteFor(primaryBooking) },
+                                )
+                                DriverSecondaryBookings(
+                                    bookings = secondaryBookings,
+                                    routeEstimates = routeEstimates,
+                                    onSelect = {
+                                        decisionError = null
+                                        selectedBookingId = it
+                                    },
+                                )
+                                DriverSheetTools(
+                                    graph = graph,
+                                    profileId = profileId,
+                                    bookings = bookings.orEmpty(),
+                                    location = location,
+                                    locationHelpExpanded = locationHelpExpanded,
+                                    onToggleLocationHelp = { locationHelpExpanded = !locationHelpExpanded },
+                                    reservationPlannerExpanded = reservationPlannerExpanded,
+                                    onToggleReservationPlanner = { reservationPlannerExpanded = !reservationPlannerExpanded },
+                                )
+                                Spacer(Modifier.height(4.dp))
+                            }
+                            DriverPrimaryActionBar(
+                                graph = graph,
+                                booking = primaryBooking,
+                                workingDecision = if (workingId == primaryBooking.id) workingDecision else null,
+                                actionError = if (workingId == null) decisionError else null,
+                                compact = landscape,
+                                onAccept = { submitDecision(primaryBooking, "accept") },
+                                onDecline = { submitDecision(primaryBooking, "decline") },
+                                onOpen = { onOpenRide(primaryBooking.id) },
+                            )
+                        }
                     }
                 } else {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .verticalScroll(rememberScrollState()),
+                            .then(if (portraitSheetCollapsed) Modifier else Modifier.verticalScroll(rememberScrollState())),
                     ) {
-                        DriverSheetHeader(
-                            requestsOpen = graph.config.bookingRequestsEnabled,
-                            activeRideCount = bookings?.let { activeRideRows.size },
-                            newOfferCount = bookings?.let { newOfferRows.size },
-                            refreshing = refreshInProgress,
-                            onRefresh = ::refresh,
-                            onEditProfile = if (graph.config.driverProfilesEnabled) onOpenDriverProfile else null,
-                            compact = landscape,
-                        )
+                        Column(
+                            modifier = Modifier.fillMaxWidth().onSizeChanged { sheetHeaderHeightPx = it.height },
+                        ) {
+                            if (!landscape) {
+                                DriverSheetDragHandle(
+                                    collapsed = sheetCollapsed,
+                                    onToggle = { sheetCollapsed = !sheetCollapsed },
+                                )
+                            }
+                            DriverSheetHeader(
+                                requestsOpen = graph.config.bookingRequestsEnabled,
+                                activeRideCount = activeRideRows.size,
+                                newOfferCount = newOfferRows.size,
+                                refreshing = refreshInProgress,
+                                onRefresh = ::refresh,
+                                onEditProfile = if (graph.config.driverProfilesEnabled) onOpenDriverProfile else null,
+                                compact = landscape,
+                            )
+                        }
+                        if (!portraitSheetCollapsed) {
                         Column(
                             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 12.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -708,6 +755,7 @@ internal fun DriverQueueScreen(
                                 reservationPlannerExpanded = reservationPlannerExpanded,
                                 onToggleReservationPlanner = { reservationPlannerExpanded = !reservationPlannerExpanded },
                             )
+                        }
                         }
                     }
                 }
@@ -1054,6 +1102,55 @@ private fun DriverReservationPanel(
 }
 
 @Composable
+private fun DriverSheetDragHandle(
+    collapsed: Boolean,
+    onToggle: () -> Unit,
+) {
+    val label = if (collapsed) {
+        tr("Expand offers and rides", "Expandir ofertas y viajes")
+    } else {
+        tr("Collapse offers and rides", "Contraer ofertas y viajes")
+    }
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(44.dp)
+            .clickable(
+                onClickLabel = label,
+                role = Role.Button,
+                onClick = onToggle,
+            )
+            .semantics { contentDescription = label }
+            .pointerInput(collapsed) {
+                var totalDrag = 0f
+                val threshold = 24.dp.toPx()
+                detectVerticalDragGestures(
+                    onDragStart = { totalDrag = 0f },
+                    onDragCancel = { totalDrag = 0f },
+                    onDragEnd = {
+                        if ((collapsed && totalDrag < -threshold) || (!collapsed && totalDrag > threshold)) {
+                            onToggle()
+                        }
+                        totalDrag = 0f
+                    },
+                ) { change, dragAmount ->
+                    totalDrag += dragAmount
+                    change.consume()
+                }
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            modifier = Modifier
+                .width(36.dp)
+                .height(4.dp)
+                .clip(RoundedCornerShape(2.dp))
+                .background(MaterialTheme.colorScheme.outlineVariant),
+        )
+    }
+}
+
+@Composable
 private fun DriverSheetHeader(
     requestsOpen: Boolean,
     activeRideCount: Int?,
@@ -1069,17 +1166,6 @@ private fun DriverSheetHeader(
             .padding(horizontal = 16.dp)
             .padding(top = if (compact) 4.dp else 8.dp, bottom = if (compact) 2.dp else 6.dp),
     ) {
-        if (!compact) {
-            Box(
-                modifier = Modifier
-                    .align(Alignment.CenterHorizontally)
-                    .padding(bottom = 8.dp)
-                    .width(36.dp)
-                    .height(4.dp)
-                    .clip(RoundedCornerShape(2.dp))
-                    .background(MaterialTheme.colorScheme.outlineVariant),
-            )
-        }
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
