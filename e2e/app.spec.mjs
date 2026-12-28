@@ -211,7 +211,7 @@ test.describe("signed-in passenger and owner", () => {
     ]);
     expect(messageRequest.postDataJSON()).toMatchObject({ templateKey: "at_pickup" });
     expect(messageRequest.postDataJSON().clientMessageId).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i);
-    await expect(page.locator("#ride-messages-list .quick-message-item--own")).toContainText("I'm at the pickup spot.");
+    await expect(page.locator("#ride-messages-list .quick-message-item--own").last()).toContainText("I'm at the pickup spot.");
     await expect(page.locator("#ride-messages-status")).toContainText("Message sent.");
     await expectNoHorizontalOverflow(page);
 

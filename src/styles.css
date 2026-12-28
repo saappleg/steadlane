@@ -1736,9 +1736,17 @@ body.map-expanded { overflow: hidden; }
   overflow-wrap: anywhere;
 }
 
+.history-item__route {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
 .history-item__fare {
-  flex: 0 0 auto;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 62%;
   text-align: right;
+  overflow-wrap: anywhere;
 }
 
 .history-item__fare p:last-child {
@@ -2015,6 +2023,7 @@ body.map-expanded { overflow: hidden; }
   .history-item__fare {
     display: block;
     width: 100%;
+    max-width: none;
     min-width: 0;
     text-align: left;
   }

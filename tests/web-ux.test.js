@@ -32,9 +32,9 @@ test("every precached shell script has one matching version in the service worke
   assert.ok(app.includes('from "./map.js?v=34"'), "app.js imports versioned map.js");
   assert.ok(app.includes('from "./booking-api.js?v=28"'));
   assert.ok(app.includes('from "./i18n.js"'));
-  assert.ok(sw.includes('const CACHE_NAME = "steadlane-shell-v41";'));
+  assert.ok(sw.includes('const CACHE_NAME = "steadlane-shell-v42";'));
   assert.ok(sw.includes('"/src/app.js?v=41"'));
-  assert.ok(sw.includes('"/src/styles.css?v=27"'));
+  assert.ok(sw.includes('"/src/styles.css?v=28"'));
 });
 
 test("quote and panel navigation expose visible targets and one live error region", async () => {
