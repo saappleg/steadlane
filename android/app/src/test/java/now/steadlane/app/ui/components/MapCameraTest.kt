@@ -118,16 +118,85 @@ class MapCameraTest {
             MapGestureTransform(),
             mapPreviewTransform(MapGestureTransform(scale = 2f, translateX = Float.POSITIVE_INFINITY)),
         )
+        assertEquals(
+            MapGestureTransform(scale = 1f, translateX = 15f, translateY = -7f),
+            mapPreviewTransform(MapGestureTransform(scale = 0.98f, translateX = 40f, translateY = -12f), Offset(15f, -7f)),
+        )
     }
 
     @Test
     fun shouldCommitZoomOutStepTriggersAtThreshold() {
-        assertTrue(shouldCommitZoomOutStep(MapGestureTransform(scale = 0.7f)))
+        assertTrue(shouldCommitZoomOutStep(MapGestureTransform(scale = 0.84f)))
         assertTrue(shouldCommitZoomOutStep(MapGestureTransform(scale = 0.5f)))
-        assertFalse(shouldCommitZoomOutStep(MapGestureTransform(scale = 0.71f)))
+        assertFalse(shouldCommitZoomOutStep(MapGestureTransform(scale = 0.85f)))
         assertFalse(shouldCommitZoomOutStep(MapGestureTransform(scale = 1f)))
         assertFalse(shouldCommitZoomOutStep(MapGestureTransform(scale = 1.5f)))
         assertFalse(shouldCommitZoomOutStep(MapGestureTransform(scale = Float.NaN)))
+        assertFalse(shouldCommitZoomOutStep(MapGestureTransform(scale = 0.6f), stepsCommitted = 1))
+        assertTrue(shouldCommitZoomOutStep(MapGestureTransform(scale = 0.5f), stepsCommitted = 1))
+    }
+
+    @Test
+    fun shouldCommitZoomInStepAtDoubleScale() {
+        assertFalse(shouldCommitZoomInStep(MapGestureTransform(scale = 1.9f)))
+        assertTrue(shouldCommitZoomInStep(MapGestureTransform(scale = 2f)))
+        assertTrue(shouldCommitZoomInStep(MapGestureTransform(scale = 2.5f)))
+        assertFalse(shouldCommitZoomInStep(MapGestureTransform(scale = Float.NaN)))
+    }
+
+    @Test
+    fun zoomDeltaForGestureScaleRespondsToSmallPinches() {
+        assertEquals(0, zoomDeltaForGestureScale(1f))
+        assertEquals(0, zoomDeltaForGestureScale(1.1f))
+        assertEquals(1, zoomDeltaForGestureScale(1.2f))
+        assertEquals(1, zoomDeltaForGestureScale(1.6f))
+        assertEquals(2, zoomDeltaForGestureScale(3.2f))
+        assertEquals(0, zoomDeltaForGestureScale(0.9f))
+        assertEquals(-1, zoomDeltaForGestureScale(0.8f))
+        assertEquals(-2, zoomDeltaForGestureScale(0.24f))
+        assertEquals(0, zoomDeltaForGestureScale(0f))
+        assertEquals(0, zoomDeltaForGestureScale(Float.NaN))
+    }
+
+    @Test
+    fun zoomDeltaAfterEarlyZoomOutStepWaitsForNextHalving() {
+        assertEquals(0, zoomDeltaAfterGesture(0.9f, zoomOutSteps = 1))
+        assertEquals(0, zoomDeltaAfterGesture(0.7f, zoomOutSteps = 1))
+        assertEquals(-1, zoomDeltaAfterGesture(0.5f, zoomOutSteps = 1))
+        assertEquals(-2, zoomDeltaAfterGesture(0.24f, zoomOutSteps = 1))
+        assertEquals(-1, zoomDeltaAfterGesture(0.8f, zoomOutSteps = 0))
+        assertEquals(1, zoomDeltaAfterGesture(1.3f, zoomOutSteps = 0))
+    }
+
+    @Test
+    fun cameraAfterGestureHonorsEarlyZoomOutStepResidual() {
+        val camera = MapCamera(zoom = 11, centerX = 0.25, centerY = 0.3)
+        val residual = MapGestureTransform(scale = 0.7f)
+        assertEquals(10, cameraAfterGesture(camera, 360.0, 240.0, residual, 1f).zoom)
+        assertEquals(11, cameraAfterGesture(camera, 360.0, 240.0, residual, 1f, zoomOutSteps = 1).zoom)
+        assertEquals(10, cameraAfterGesture(camera, 360.0, 240.0, MapGestureTransform(scale = 0.45f), 1f, zoomOutSteps = 1).zoom)
+    }
+
+    @Test
+    fun backgroundImageTransformTracksPanAndZoomButNotZoomOut() {
+        val camera = MapCamera(zoom = 11, centerX = 0.25, centerY = 0.3)
+        assertEquals(MapGestureTransform(), backgroundImageTransform(camera, camera, 360.0, 240.0, 1f))
+
+        val panned = cameraAfterGesture(camera, 360.0, 240.0, MapGestureTransform(translateX = 50f), 1f)
+        val panBase = backgroundImageTransform(camera, panned, 360.0, 240.0, 1f)
+        assertEquals(1f, panBase.scale, 1e-6f)
+        assertEquals(50f, panBase.translateX, 1e-2f)
+        assertEquals(0f, panBase.translateY, 1e-2f)
+
+        val pinch = composeMapGestureTransform(MapGestureTransform(), Offset(180f, 120f), Offset.Zero, 2f)
+        val zoomed = cameraAfterGesture(camera, 360.0, 240.0, pinch, 1f)
+        val zoomBase = backgroundImageTransform(camera, zoomed, 360.0, 240.0, 1f)
+        assertEquals(2f, zoomBase.scale, 1e-6f)
+        assertEquals(-180f, zoomBase.translateX, 1e-2f)
+        assertEquals(-120f, zoomBase.translateY, 1e-2f)
+
+        val zoomedOut = MapCamera(zoom = 10, centerX = camera.centerX, centerY = camera.centerY)
+        assertEquals(MapGestureTransform(), backgroundImageTransform(camera, zoomedOut, 360.0, 240.0, 1f))
     }
 
     @Test

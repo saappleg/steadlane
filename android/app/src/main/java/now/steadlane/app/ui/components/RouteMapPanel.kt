@@ -94,7 +94,11 @@ private const val MAX_CENTER_LATITUDE = 84.0
 private const val MAP_FOLLOW_ZOOM = 16
 private const val IDLE_MAP_ZOOM = 11
 private const val IDLE_FOLLOW_ZOOM = 14
-private const val MAP_ZOOM_OUT_COMMIT_SCALE = 0.7f
+private const val MAP_ZOOM_GESTURE_THRESHOLD_LEVELS = 0.25
+private const val MAP_ZOOM_OUT_FIRST_COMMIT_SCALE = 0.84f
+private const val MAP_ZOOM_OUT_NEXT_COMMIT_SCALE = 0.5f
+private const val MAP_ZOOM_IN_STEP_SCALE = 2f
+private const val MAP_BACKGROUND_MAX_ZOOM_DIFF = 4
 private const val MAP_FETCH_DEBOUNCE_MILLIS = 140L
 private const val MAP_IMAGE_CACHE_ENTRIES = 8
 private const val MAP_IMAGE_CACHE_MAX_BYTES = 24L * 1024L * 1024L
@@ -120,14 +124,72 @@ internal data class MapGestureTransform(
     )
 }
 
-internal fun mapPreviewTransform(transform: MapGestureTransform): MapGestureTransform {
-    if (!transform.scale.isFinite() || transform.scale < 1f) return MapGestureTransform()
+internal fun zoomDeltaForGestureScale(scale: Float): Int {
+    if (!scale.isFinite() || scale <= 0f) return 0
+    val levels = ln(scale.toDouble()) / ln(2.0)
+    if (levels >= MAP_ZOOM_GESTURE_THRESHOLD_LEVELS) return max(1, levels.roundToInt())
+    if (levels <= -MAP_ZOOM_GESTURE_THRESHOLD_LEVELS) return min(-1, levels.roundToInt())
+    return 0
+}
+
+internal fun zoomDeltaAfterGesture(scale: Float, zoomOutSteps: Int = 0): Int {
+    if (zoomOutSteps > 0 && scale > MAP_ZOOM_OUT_NEXT_COMMIT_SCALE && scale < 1f) return 0
+    return zoomDeltaForGestureScale(scale)
+}
+
+internal fun mapPreviewTransform(
+    transform: MapGestureTransform,
+    panPx: Offset = Offset.Zero,
+): MapGestureTransform {
     if (!transform.translateX.isFinite() || !transform.translateY.isFinite()) return MapGestureTransform()
+    if (!transform.scale.isFinite() || transform.scale <= 0f) return MapGestureTransform()
+    if (transform.scale < 1f) {
+        return MapGestureTransform(
+            scale = 1f,
+            translateX = if (panPx.x.isFinite()) panPx.x else 0f,
+            translateY = if (panPx.y.isFinite()) panPx.y else 0f,
+        )
+    }
     return transform
 }
 
-internal fun shouldCommitZoomOutStep(transform: MapGestureTransform): Boolean =
-    transform.scale.isFinite() && transform.scale > 0f && transform.scale <= MAP_ZOOM_OUT_COMMIT_SCALE
+internal fun shouldCommitZoomOutStep(transform: MapGestureTransform, stepsCommitted: Int = 0): Boolean {
+    if (!transform.scale.isFinite() || transform.scale <= 0f) return false
+    val threshold = if (stepsCommitted == 0) MAP_ZOOM_OUT_FIRST_COMMIT_SCALE else MAP_ZOOM_OUT_NEXT_COMMIT_SCALE
+    return transform.scale <= threshold
+}
+
+internal fun shouldCommitZoomInStep(transform: MapGestureTransform): Boolean =
+    transform.scale.isFinite() && transform.scale >= MAP_ZOOM_IN_STEP_SCALE
+
+internal fun backgroundImageTransform(
+    backgroundCamera: MapCamera,
+    targetCamera: MapCamera,
+    widthDp: Double,
+    heightDp: Double,
+    density: Float,
+): MapGestureTransform {
+    if (widthDp <= 0 || heightDp <= 0 || density <= 0f) return MapGestureTransform()
+    if (backgroundCamera == targetCamera) return MapGestureTransform()
+    val zoomDiff = targetCamera.zoom - backgroundCamera.zoom
+    if (zoomDiff < 0 || zoomDiff > MAP_BACKGROUND_MAX_ZOOM_DIFF) return MapGestureTransform()
+    val ratio = (1 shl zoomDiff).toFloat()
+    val request = staticRequestSize(widthDp, heightDp)
+    val newScaleX = zoomWorldScale(targetCamera.zoom, widthDp, request.first)
+    val newScaleY = zoomWorldScale(targetCamera.zoom, heightDp, request.second)
+    val offsetX = ((backgroundCamera.centerX - targetCamera.centerX) * newScaleX +
+        (widthDp / 2.0) * (1.0 - ratio)) * density
+    val offsetY = ((backgroundCamera.centerY - targetCamera.centerY) * newScaleY +
+        (heightDp / 2.0) * (1.0 - ratio)) * density
+    if (!ratio.isFinite() || ratio <= 0f || !offsetX.isFinite() || !offsetY.isFinite()) {
+        return MapGestureTransform()
+    }
+    return MapGestureTransform(
+        scale = ratio,
+        translateX = offsetX.toFloat(),
+        translateY = offsetY.toFloat(),
+    )
+}
 
 private data class MapScene(
     val route: List<ProjectedPoint>,
@@ -342,13 +404,16 @@ private fun MapViewportBox(
 
     var backgroundMap by remember { mutableStateOf<ImageBitmap?>(null) }
     var backgroundKey by remember { mutableStateOf("") }
+    var backgroundCamera by remember { mutableStateOf<MapCamera?>(null) }
     var mapFailed by remember { mutableStateOf(false) }
     var mapLoading by remember { mutableStateOf(false) }
     LaunchedEffect(viewport, graph.api) {
         val requested = viewport
+        val requestedCamera = targetCamera
         if (requested == null) {
             backgroundMap = null
             backgroundKey = ""
+            backgroundCamera = null
             mapFailed = false
             mapLoading = false
             return@LaunchedEffect
@@ -357,6 +422,7 @@ private fun MapViewportBox(
         if (cached != null) {
             backgroundMap = cached
             backgroundKey = requested
+            backgroundCamera = requestedCamera
             mapFailed = false
             mapLoading = false
             return@LaunchedEffect
@@ -379,6 +445,7 @@ private fun MapViewportBox(
                     StaticMapImageCache.put(requested, decoded)
                     backgroundMap = decoded
                     backgroundKey = requested
+                    backgroundCamera = requestedCamera
                 }
             }
         } catch (cancelled: kotlinx.coroutines.CancellationException) {
@@ -391,6 +458,7 @@ private fun MapViewportBox(
                 mapFailed = true
                 backgroundMap = null
                 backgroundKey = ""
+                backgroundCamera = null
             } else if (failed) {
                 mapFailed = true
             }
@@ -411,9 +479,12 @@ private fun MapViewportBox(
             var lastTapPosition = Offset.Zero
             awaitEachGesture {
                 val down = awaitFirstDown(requireUnconsumed = false)
+                var gestureCamera = latestTargetCamera
                 var pastSlop = false
                 var active = false
                 var total = MapGestureTransform()
+                var panTotal = Offset.Zero
+                var zoomOutSteps = 0
                 var lastUptime = down.uptimeMillis
                 var lastPosition = down.position
                 var pointerCount = 1
@@ -443,16 +514,22 @@ private fun MapViewportBox(
                         val centroid = event.calculateCentroid(useCurrent = false)
                         if (centroid.isSpecified && (zoomChange != 1f || panChange != Offset.Zero)) {
                             total = composeMapGestureTransform(total, centroid, panChange, zoomChange)
-                            if (shouldCommitZoomOutStep(total)) {
-                                val next = cameraAfterGesture(latestTargetCamera, widthDp, heightDpValue, total, density)
-                                if (next != latestTargetCamera) {
+                            panTotal += panChange
+                            val zoomOutReady = shouldCommitZoomOutStep(total, zoomOutSteps)
+                            val zoomInReady = shouldCommitZoomInStep(total)
+                            if (zoomOutReady || zoomInReady) {
+                                val next = cameraAfterGesture(gestureCamera, widthDp, heightDpValue, total, density)
+                                if (next != gestureCamera) {
+                                    gestureCamera = next
                                     manualCamera = next
                                     followDriver = false
                                 }
+                                if (zoomOutReady) zoomOutSteps += 1
                                 total = MapGestureTransform()
+                                panTotal = Offset.Zero
                                 preview = MapGestureTransform()
                             } else {
-                                preview = mapPreviewTransform(total)
+                                preview = mapPreviewTransform(total, panTotal)
                             }
                             active = true
                         }
@@ -461,10 +538,26 @@ private fun MapViewportBox(
                     ended = event.changes.none { it.pressed }
                 }
                 if (active) {
-                    val next = cameraAfterGesture(latestTargetCamera, widthDp, heightDpValue, total, density)
-                    val moved = next.zoom != latestTargetCamera.zoom ||
-                        abs(next.centerX - latestTargetCamera.centerX) > 0.0000001 ||
-                        abs(next.centerY - latestTargetCamera.centerY) > 0.0000001
+                    val releaseZoomOutSteps = if (total.scale < 1f) zoomOutSteps else 0
+                    val releaseTransform = if (
+                        total.scale < 1f &&
+                        zoomDeltaAfterGesture(total.scale, releaseZoomOutSteps) == 0
+                    ) {
+                        MapGestureTransform(scale = 1f, translateX = panTotal.x, translateY = panTotal.y)
+                    } else {
+                        total
+                    }
+                    val next = cameraAfterGesture(
+                        gestureCamera,
+                        widthDp,
+                        heightDpValue,
+                        releaseTransform,
+                        density,
+                        zoomOutSteps = releaseZoomOutSteps,
+                    )
+                    val moved = next.zoom != gestureCamera.zoom ||
+                        abs(next.centerX - gestureCamera.centerX) > 0.0000001 ||
+                        abs(next.centerY - gestureCamera.centerY) > 0.0000001
                     if (moved) {
                         manualCamera = next
                         followDriver = false
@@ -482,14 +575,14 @@ private fun MapViewportBox(
                             nearPrevious
                         ) {
                             val next = cameraZoomedAround(
-                                latestTargetCamera,
+                                gestureCamera,
                                 zoomDelta = 1,
                                 anchorXDp = (down.position.x / density).toDouble(),
                                 anchorYDp = (down.position.y / density).toDouble(),
                                 widthDp = widthDp,
                                 heightDp = heightDpValue,
                             )
-                            if (next != latestTargetCamera) {
+                            if (next != gestureCamera) {
                                 manualCamera = next
                                 followDriver = false
                             }
@@ -529,6 +622,21 @@ private fun MapViewportBox(
             drawRect(colorScheme.surfaceVariant)
             val currentPlan = plan ?: return@Canvas
             val currentPreview = preview
+            val currentBackgroundCamera = backgroundCamera
+            val baseTransform = if (currentBackgroundCamera != null) {
+                backgroundImageTransform(currentBackgroundCamera, targetCamera, widthDp, heightDpValue, density)
+            } else {
+                MapGestureTransform()
+            }
+            val imageTransform = if (baseTransform.isIdentity) {
+                currentPreview
+            } else {
+                MapGestureTransform(
+                    scale = baseTransform.scale * currentPreview.scale,
+                    translateX = currentPreview.scale * baseTransform.translateX + currentPreview.translateX,
+                    translateY = currentPreview.scale * baseTransform.translateY + currentPreview.translateY,
+                )
+            }
             fun rawScreen(point: ProjectedPoint): Offset = Offset(
                 x = ((point.x * currentPlan.worldScaleX - currentPlan.leftWorld) * density).toFloat(),
                 y = ((point.y * currentPlan.worldScaleY - currentPlan.topWorld) * density).toFloat(),
@@ -536,15 +644,15 @@ private fun MapViewportBox(
             fun toScreen(point: ProjectedPoint): Offset = currentPreview.apply(rawScreen(point))
 
             backgroundMap?.let { image ->
-                val scaledWidth = (size.width * currentPreview.scale).roundToInt().coerceAtLeast(1)
-                val scaledHeight = (size.height * currentPreview.scale).roundToInt().coerceAtLeast(1)
+                val scaledWidth = (size.width * imageTransform.scale).roundToInt().coerceAtLeast(1)
+                val scaledHeight = (size.height * imageTransform.scale).roundToInt().coerceAtLeast(1)
                 drawImage(
                     image = image,
                     srcOffset = IntOffset.Zero,
                     srcSize = IntSize(image.width, image.height),
                     dstOffset = IntOffset(
-                        currentPreview.translateX.roundToInt(),
-                        currentPreview.translateY.roundToInt(),
+                        imageTransform.translateX.roundToInt(),
+                        imageTransform.translateY.roundToInt(),
                     ),
                     dstSize = IntSize(scaledWidth, scaledHeight),
                 )
@@ -1051,6 +1159,7 @@ internal fun cameraAfterGesture(
     heightDp: Double,
     transform: MapGestureTransform,
     density: Float,
+    zoomOutSteps: Int = 0,
 ): MapCamera {
     if (widthDp <= 0 || heightDp <= 0 || density <= 0f) return camera
     if (!transform.scale.isFinite() || transform.scale <= 0f) return camera
@@ -1066,8 +1175,7 @@ internal fun cameraAfterGesture(
     val contentYDp = (centerYPx - transform.translateY) / transform.scale / density
     val worldX = (leftWorld + contentXDp) / worldScaleX
     val worldY = (topWorld + contentYDp) / worldScaleY
-    val zoom = (camera.zoom + ln(transform.scale.toDouble()) / ln(2.0))
-        .roundToInt()
+    val zoom = (camera.zoom + zoomDeltaAfterGesture(transform.scale, zoomOutSteps))
         .coerceIn(MIN_MAP_ZOOM, MAX_MAP_ZOOM)
     return clampMapCamera(MapCamera(zoom, worldX, worldY))
 }
