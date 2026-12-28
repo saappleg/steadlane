@@ -12,12 +12,21 @@ This is a live beta. Fare rates from `/api/rates` are still marked provisional. 
 - **Live payments:** `stripeTestMode: false`. Stripe uses live keys in production. Do not mix test and live keys or ledgers.
 - **Closed:** support tickets (`supportTicketsEnabled`), support assistant (`supportAssistantEnabled`), weekly bookings (`weeklyBookingsEnabled`), and in-ride quick messages (`rideMessagesEnabled` is `false` in the live config and `RIDE_MESSAGES_ENABLED` is `"false"` in the checked-in top-level vars; the migration is still pending and the messages endpoint returns `503 ride_messages_not_enabled`). Tip settlement (`STRIPE_TIP_SETTLEMENT_ENABLED`) is still off in the checked-in top-level Worker vars. Confirm dashboard secrets before changing it.
 - **Rates:** `/api/rates` returned `provisional: true`, base $3, $1.20 per mile, $0.12 per minute, $5 minimum, $1 booking fee, $2 per stop, and $0.30 per minute of stop wait.
+- **Driver offers:** Driver queue cards on web and Android show the gross fare, estimated pay per hour over the pickup drive plus the trip, and pay per mile for the pickup leg, the trip, and the total. Pay is gross fare plus the pickup distance fee ($0.25 per mile). The pickup fee stays separate and counts only if the passenger approves it. Road-based figures need a one-time location fix and a road route estimate. New ride pushes carry the fare and pickup label, and tapping the push opens the driver queue. The `ride_requested` push fires when Stripe confirms the card hold, because card rides enter the driver queue only after that confirmation.
+- **Android release:** Version `0.1.0-beta.29` (`versionCode` 29) adds the same offer pay figures and richer offer notifications. `ANDROID_LATEST_TAG` in Worker vars is the fallback tag for `/api/app/android/latest` and `/download/android` when both GitHub release lookups fail. Keep it equal to the newest published APK tag.
 - **Config in this repo:** the top-level `vars` in `wrangler.jsonc` hold the live settings above, including `STRIPE_MODE: "live"` and the public Supabase URL and publishable key. They also carry the closed `RIDE_MESSAGES_ENABLED: "false"` gate for the pending quick-message feature. The `previews` block stays test-mode with gates off. Secrets are set in Cloudflare, not in this repo.
 - **Deploys:** a push or merge to GitHub `main` auto-deploys production through Cloudflare Worker Builds. That path does not run tests. The GitHub Test workflow runs `npm run check`. No deploy applies Supabase migrations.
 
 Re-check `/api/config`, the Cloudflare dashboard, and the Supabase migration ledger before any change. The production database state was not re-audited for this note. The local migration directory has 26 files through `20261227000100_booking_quick_messages.sql`; do not replay migrations or assume the hosted ledger matches. The quick-message migration is pending and was not applied to production.
 
 Operators should use [docs/PRODUCTION_RUNBOOK.md](docs/PRODUCTION_RUNBOOK.md) for checks, intake stop, rollback, secrets, and alerts.
+
+## Driver offer decision data · December 27, 2026
+
+- `src/pricing.js` adds `calculateDriverOfferPay`. The Worker returns it as `offer` from `POST /api/driver/route-estimate`: gross fare, pickup fee and approval state, and per-leg pay, pay per mile, and pay per hour for the pickup drive, the passenger trip, and the total. The pickup fee uses the saved pickup rate and route distance and is marked as estimated until approval.
+- Web and Android driver cards and offer dialogs show est. total pay, pay per hour, per-mile pickup and trip rates, and the pickup fee note. The web app posts a browser notification for new offers when ride alerts are on. Android posts a high-importance offer notification and updates it with pay rates after the route estimate returns.
+- `POST /api/driver/route-estimate` reads the offered or assigned booking with the driver's own token. No migration is needed.
+- The Android update lookup treats only `404` and `410` on the APK check as missing and falls back to `ANDROID_LATEST_TAG` if the release feed and GitHub API both fail. The web CSP allows Cloudflare Web Analytics (`static.cloudflareinsights.com` and `cloudflareinsights.com`).
 
 ## Historical release notes
 
@@ -107,6 +116,7 @@ Set service credentials as Cloudflare Worker secrets; do not commit them, paste 
 - `SUPPORT_ALERT_TO` — owner inbox for support escalations and alerts when Resend is used.
 - `ALERT_WEBHOOK_URL` — optional HTTPS webhook for operational alerts (failed scheduled jobs, server errors, client error events).
 - `TRIP_SHARE_SECRET` — optional key for trip-share link signatures. If unset, the Worker derives a key from `SUPABASE_SECRET_KEY`; changing either source invalidates existing links.
+- `ANDROID_LATEST_TAG` — public Worker var (not a secret) with the fallback Android release tag, for example `v0.1.0-beta.29`. The Worker uses it only when the GitHub release feed and API both fail.
 
 Feature switches are independent Worker variables plus database gates: booking, payments, refunds, lifecycle, tracking, earnings, support tickets, driver profiles, route estimates, feedback, tips, tip settlement, weekly bookings, support AI, and in-ride quick messages (`RIDE_MESSAGES_ENABLED`). The December 27 production state is listed at the top. Keep `STRIPE_TIP_SETTLEMENT_ENABLED` off until tip transfers are reviewed. Weekly requests, in-app support, and quick messages remain closed. Quick messages also need the pending `20261227000100_booking_quick_messages.sql` migration before the switch is turned on. The web and Android apps offer a saved language setting (English default, Spanish option) for menus and ride screens.
 
@@ -175,6 +185,7 @@ The main API endpoints are listed here. They are live on `main`. Quick-message r
 | `POST /api/admin/operations/retry` | Owner-only retry of queued card hold releases, tip transfers, or queued refunds; does not start a new refund from an arbitrary ride (use the Stripe Dashboard) |
 | `GET /api/address/reverse?lat=...&lon=...` | Reverse geocode coordinates inside the service area into a place for "Use my location" |
 | `GET /api/driver/earnings` | Return provisional gross fare records and, when test tips are enabled, separate confirmed transfers to the driver's connected Stripe account |
+| `POST /api/driver/route-estimate` | Signed-in driver only: road distance, ETA, and map geometry from a one-time origin to the pickup of an eligible pending or en-route ride, plus `offer` pay math (gross fare, estimated pickup fee and approval state, pay per hour over pickup drive plus trip, and pay per mile for pickup, trip, and total); the origin is not stored |
 | `GET, POST /api/support` | Read or create the signed-in user's account-level support tickets |
 | `GET, POST /api/bookings/{id}/support` | Read or create the signed-in user's support tickets for an owned or assigned ride |
 | `POST /api/support/assistant` | Send a signed-in rider's message to gated first-line AI support; safety/escalation is persisted to the owner queue |

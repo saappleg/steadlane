@@ -199,19 +199,17 @@ class SteadlaneApi internal constructor(
         requireUuid(bookingId)
         require(origin.latitude.isFinite() && origin.latitude in -90.0..90.0)
         require(origin.longitude.isFinite() && origin.longitude in -180.0..180.0)
-        val route = requiredObject(
-            request(
-                "/api/driver/route-estimate",
-                buildJsonObject {
-                    put("bookingId", bookingId)
-                    put("origin", buildJsonObject {
-                        put("latitude", origin.latitude)
-                        put("longitude", origin.longitude)
-                    })
-                },
-            ),
-            "route",
+        val payload = request(
+            "/api/driver/route-estimate",
+            buildJsonObject {
+                put("bookingId", bookingId)
+                put("origin", buildJsonObject {
+                    put("latitude", origin.latitude)
+                    put("longitude", origin.longitude)
+                })
+            },
         )
+        val route = requiredObject(payload, "route")
         val distance = route.doubleOrNull("distanceMeters")
             ?.takeIf { it.isFinite() && it in 0.0..4_100_000.0 }
             ?: throw IllegalStateException("The road distance is unavailable.")
@@ -221,7 +219,14 @@ class SteadlaneApi internal constructor(
         val geometryObject = route.objOrNull("geometry")
         val geometry = geometryObject?.let(::routeGeometryOrNull)
             ?: throw IllegalStateException("The route estimate did not include a map route.")
-        return DriverRouteEstimate(distance, duration, geometry)
+        val offerElement = payload["offer"]
+        val offer = if (offerElement == null || offerElement is JsonNull) null else {
+            val offerObject = offerElement as? JsonObject
+                ?: throw IllegalStateException("The offer pay estimate is unavailable.")
+            driverOfferPayOrNull(offerObject)
+                ?: throw IllegalStateException("The offer pay estimate is unavailable.")
+        }
+        return DriverRouteEstimate(distance, duration, geometry, offer)
     }
 
     suspend fun getAssignedDriverProfile(bookingId: String): DriverDirectoryProfile {
@@ -1728,6 +1733,47 @@ private const val MAX_SAFE_COUNT = 10_000_000
 private const val MIN_DRIVER_PHOTO_BYTES = 1
 private const val MAX_DRIVER_PHOTO_BYTES = 2 * 1024 * 1024
 private val DRIVER_PHOTO_CONTENT_TYPES = setOf("image/jpeg", "image/png", "image/webp")
+
+private fun driverOfferPayOrNull(item: JsonObject): DriverOfferPay? {
+    val currency = item.stringOrNull("currency")?.uppercase()?.takeIf { it.matches(Regex("^[A-Z]{3}$")) }
+        ?: return null
+    fun leg(key: String, maxMiles: Double): DriverOfferLeg? {
+        val source = item.objOrNull(key) ?: return null
+        val distanceMiles = source.doubleOrNull("distanceMiles")
+            ?.takeIf { it.isFinite() && it in 0.0..maxMiles } ?: return null
+        val durationMinutes = source.doubleOrNull("durationMinutes")
+            ?.takeIf { it.isFinite() && it in 0.0..100_000.0 } ?: return null
+        val payCents = (source["payCents"] as? JsonPrimitive)?.longOrNull
+            ?.takeIf { it in 0L..100_000_000L } ?: return null
+        fun optionalRate(name: String): Long? {
+            val element = source[name]
+            if (element == null || element is JsonNull) return null
+            val value = (element as? JsonPrimitive)?.longOrNull ?: throw IllegalArgumentException()
+            return value.takeIf { it in 0L..100_000_000L } ?: throw IllegalArgumentException()
+        }
+        val perMile = try {
+            optionalRate("payPerMileCents")
+        } catch (_: IllegalArgumentException) {
+            return null
+        }
+        val perHour = try {
+            optionalRate("payPerHourCents")
+        } catch (_: IllegalArgumentException) {
+            return null
+        }
+        return DriverOfferLeg(distanceMiles, durationMinutes, payCents, perMile, perHour)
+    }
+    val fareCents = (item["fareCents"] as? JsonPrimitive)?.longOrNull
+        ?.takeIf { it in 0L..100_000_000L } ?: return null
+    val pickupFeeCents = (item["pickupFeeCents"] as? JsonPrimitive)?.longOrNull
+        ?.takeIf { it in 0L..100_000_000L } ?: return null
+    val pickupFeeApproved = (item["pickupFeeApproved"] as? JsonPrimitive)?.booleanOrNull
+        ?: return null
+    val pickup = leg("pickup", 5_000.0) ?: return null
+    val trip = leg("trip", 5_000.0) ?: return null
+    val total = leg("total", 10_000.0) ?: return null
+    return DriverOfferPay(currency, fareCents, pickupFeeCents, pickupFeeApproved, pickup, trip, total)
+}
 
 private fun driverVehicle(item: JsonObject): DriverVehicle {
     fun field(vararg keys: String): String = item.stringOrNull(*keys)?.trim()?.takeIf { it.length <= 80 }.orEmpty()

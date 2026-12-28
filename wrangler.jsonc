@@ -24,7 +24,8 @@
     "STRIPE_TIP_SETTLEMENT_ENABLED": "false",
     "WEEKLY_BOOKINGS_ENABLED": "false",
     "SUPPORT_AI_ENABLED": "false",
-    "VAPID_PUBLIC_KEY": "BJWWRXn6rvQnLFbcvbICuxlN74GnXDZHAQl80Ya9FY69cwVPqWk7d9Ukk2Iw92OO9s3klOASFdqKsv_gtGArV1s"
+    "VAPID_PUBLIC_KEY": "BJWWRXn6rvQnLFbcvbICuxlN74GnXDZHAQl80Ya9FY69cwVPqWk7d9Ukk2Iw92OO9s3klOASFdqKsv_gtGArV1s",
+    "ANDROID_LATEST_TAG": "v0.1.0-beta.28"
   },
   "triggers": { "crons": ["*/5 * * * *"] },
   "ai": { "binding": "AI" },
@@ -75,7 +76,8 @@
       "STRIPE_TIPS_ENABLED": "false",
       "STRIPE_TIP_SETTLEMENT_ENABLED": "false",
       "WEEKLY_BOOKINGS_ENABLED": "false",
-      "SUPPORT_AI_ENABLED": "false"
+      "SUPPORT_AI_ENABLED": "false",
+      "ANDROID_LATEST_TAG": "v0.1.0-beta.28"
     },
     "ratelimits": [
       {

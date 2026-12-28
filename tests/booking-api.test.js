@@ -672,10 +672,18 @@ test("booking API normalizes native test payments, private ratings, driver route
     }
     if (url.pathname === "/api/driver/route-estimate") {
       assert.deepEqual(body, { bookingId: BOOKING_ID, origin: { latitude: 39.1, longitude: -84.5 } });
-      return jsonResponse({ route: {
-        distanceMeters: 4_800, durationSeconds: 421,
-        geometry: { type: "LineString", coordinates: [[-84.5, 39.1], [-84.4, 39.2]] },
-      } });
+      return jsonResponse({
+        route: {
+          distanceMeters: 4_800, durationSeconds: 421,
+          geometry: { type: "LineString", coordinates: [[-84.5, 39.1], [-84.4, 39.2]] },
+        },
+        offer: {
+          currency: "USD", fareCents: 1600, pickupFeeCents: 75, pickupFeeApproved: false,
+          pickup: { distanceMiles: 2.98, durationMinutes: 7, payCents: 75, payPerMileCents: 25, payPerHourCents: 643 },
+          trip: { distanceMiles: 10, durationMinutes: 20, payCents: 1600, payPerMileCents: 160, payPerHourCents: 4800 },
+          total: { distanceMiles: 12.98, durationMinutes: 27, payCents: 1675, payPerMileCents: 129, payPerHourCents: 3722 },
+        },
+      });
     }
     if (url.pathname === "/api/driver/feedback") {
       feedbackCalls += 1;
@@ -747,6 +755,9 @@ test("booking API normalizes native test payments, private ratings, driver route
   assert.equal(tipPayment.payment.tipId, EVENT_ID);
   assert.deepEqual(rating, { rating: { stars: 4, createdAt: "2026-12-09T18:00:00.000Z" } });
   assert.deepEqual(route.route.geometry.coordinates, [[-84.5, 39.1], [-84.4, 39.2]]);
+  assert.equal(route.offer.total.payPerHourCents, 3722);
+  assert.equal(route.offer.pickup.payPerMileCents, 25);
+  assert.equal(route.offer.trip.payPerMileCents, 160);
   assert.equal(feedback.feedback[0].comment, "Thanks!");
   assert.deepEqual(feedback.nextCursor, { createdAt: feedbackCreatedAt, bookingId: DRIVER_ID });
   assert.equal(olderFeedback.feedback[0].bookingId, EVENT_ID);

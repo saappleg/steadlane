@@ -311,6 +311,66 @@ test.describe("signed-in passenger and owner", () => {
     await expectNoHorizontalOverflow(page);
   });
 
+  test("driver offer shows pay per hour and per mile after the road estimate", async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.context().grantPermissions(["geolocation"]);
+    await page.context().setGeolocation({ latitude: 39.1, longitude: -84.5 });
+    await seedSession(page);
+    const errors = collectErrors(page);
+    await page.route("**/api/me", async (route) => {
+      const response = await route.fetch();
+      const data = await response.json();
+      if (data?.profile) data.profile.role = "driver";
+      await route.fulfill({ response, json: data });
+    });
+    await page.route(/\/api\/bookings\?limit=50$/, async (route) => {
+      if (route.request().method() !== "GET") return route.fallback();
+      const response = await route.fetch();
+      const data = await response.json();
+      const base = data.bookings.find((booking) => booking.status === "driver_en_route");
+      data.bookings.push({
+        ...base,
+        id: DRIVER_REQUEST_BOOKING_ID,
+        isOwnRequest: false,
+        assigned_driver_id: null,
+        pickup_label: "Driver Offer Pickup",
+        destination_label: "Driver Offer Destination",
+        status: "pending",
+        payment_method: "card",
+        payment_status: "authorized",
+        fare_total_cents: 1990,
+        distance_miles: 13.9,
+        duration_minutes: 20,
+        pickup_distance_miles: null,
+        pickup_rate_per_mile: 0.25,
+        pickup_fee_cents: 0,
+        pickup_fee_approved_at: null,
+        created_at: new Date().toISOString(),
+      });
+      await route.fulfill({ response, json: data });
+    });
+    await page.goto("/");
+    await expect(page.locator("#app-shell")).toHaveAttribute("data-auth-state", "signed-in");
+    await page.locator("#nav-driver").click();
+    const request = page.locator("#driver-list [data-driver-request]").filter({ hasText: "Driver Offer Pickup" });
+    await expect(request).toHaveCount(1);
+    await page.locator("#driver-distance-button").click();
+    const estimateButton = request.locator("[data-driver-route-estimate]");
+    await expect(estimateButton).toBeEnabled();
+    const [estimateResponse] = await Promise.all([
+      page.waitForResponse((response) => response.url().endsWith("/api/driver/route-estimate") && response.request().method() === "POST"),
+      estimateButton.click(),
+    ]);
+    expect(estimateResponse.status()).toBe(200);
+    await expect(request.locator("[data-driver-offer-hourly]")).toContainText("$45.89/hr");
+    await expect(request.locator("[data-driver-offer-hourly-note]")).toContainText("Includes the $0.75 pickup fee if the passenger approves it.");
+    await expect(request.locator("[data-driver-offer-mile]")).toContainText("$1.22/mi total · $0.25/mi to pickup · $1.43/mi trip");
+    await expect(request.locator("[data-driver-offer-mile-note]")).toContainText("Includes the $0.75 pickup fee if the passenger approves it.");
+    await expect(request.locator("[data-driver-pickup-eta]")).toContainText("7 min by road");
+    await expectNoHorizontalOverflow(page);
+    expect(errors.filter((message) => !/Failed to load resource.*404/.test(message))).toEqual([]);
+  });
+
   test("mobile More menu opens and panels stay inside the viewport", async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 844 });
     await seedSession(page);

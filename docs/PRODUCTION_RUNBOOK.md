@@ -27,6 +27,7 @@ Other facts to check:
 - `STRIPE_TIP_SETTLEMENT_ENABLED` is `false` in the checked-in top-level vars. Confirm the Cloudflare dashboard value before touching tip settlement.
 - Top-level `vars` in `wrangler.jsonc` hold live settings, including `STRIPE_MODE: "live"`. The `previews` block uses test mode and keeps gates off. Never set a secret in either block.
 - `GET /api/rates` returned `provisional: true`: base $3, $1.20 per mile, $0.12 per minute, $5 minimum, $1 booking fee, $2 per stop, and $0.30 per minute of stop wait.
+- `ANDROID_LATEST_TAG` in `wrangler.jsonc` top-level vars is the fallback Android release tag for `/api/app/android/latest` and `/download/android`. Keep it equal to the newest published signed APK tag after a release. The Worker uses it only when the GitHub release feed and API both fail. The check ignores rate limits and server errors on the APK `HEAD` request.
 - The local `supabase/migrations/` folder has 26 files through `20261227000100_booking_quick_messages.sql`. The hosted migration ledger was not re-read on December 27, 2026. Check it before any database change. The quick-message migration is pending and was not applied to production.
 - The language selector is live on `main`. Quick messages are deployed but stay hidden while `rideMessagesEnabled` is false; verify and apply the pending migration before turning them on.
 
@@ -65,6 +66,10 @@ curl -sS 'https://steadlane.now/api/address?q=CVG'
 
 # Security headers
 curl -sS -D - -o /dev/null https://steadlane.now/ | grep -iE 'strict-transport|content-security|x-frame|x-content|referrer|permissions'
+
+# Android release lookup and download redirect (must not return 502)
+curl -sS https://steadlane.now/api/app/android/latest
+curl -sS -o /dev/null -w 'android download %{http_code} %{redirect_url}\n' https://steadlane.now/download/android
 
 # Legal pages exist
 curl -sS -o /dev/null -w 'privacy %{http_code}\n' https://steadlane.now/privacy
@@ -167,8 +172,9 @@ Not included in this branch:
 - Spanish covers web and Android UI copy, static pages, and legal pages. Server-provided error/status text, API data values, and exported CSV headers remain in English. The language choice is not synced across devices or accounts.
 - Play Store distribution and Crashlytics crash reporting.
 - Splitting and bundling the large browser app file (`src/app.js`); there is still no build step.
+- Background FCM offer pushes carry the gross fare and pickup label, not trip distance or pay per hour. Those figures appear on the driver card after the app refreshes the queue and requests a route estimate with location permission. The web queue computes them after the driver requests a one-time location.
 - Automatic Stripe refunds; these stay manual in the Stripe Dashboard.
 - A CAPTCHA/Turnstile challenge for address search; only a soft budget and cache exist.
 - Flight-aware airport pickup lookup; the planner has quick pickup times but does not read flight status.
 
-Also still open from earlier notes: hosted migration ledger verification, application of the pending quick-message migration, tip-settlement enablement review, support operations, weekly booking rollout, and on-device Android testing for the newest screens (including the language selector and quick-message panel).
+Also still open from earlier notes: hosted migration ledger verification, application of the pending quick-message migration, tip-settlement enablement review, support operations, weekly booking rollout, and on-device Android testing for the newest screens (including the language selector, quick-message panel, and offer pay metrics and notifications).

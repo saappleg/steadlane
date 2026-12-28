@@ -1,6 +1,6 @@
 # Steadlane Android
 
-Native Android app for passengers and drivers. The app uses Kotlin, Jetpack Compose, and Material 3 Expressive with Steadlane’s green and neutral palette. Package name: `now.steadlane.app`. Beta version: `0.1.0-beta.28`.
+Native Android app for passengers and drivers. The app uses Kotlin, Jetpack Compose, and Material 3 Expressive with Steadlane’s green and neutral palette. Package name: `now.steadlane.app`. Beta version: `0.1.0-beta.29`.
 
 ## Service and account setup
 

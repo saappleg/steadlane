@@ -841,6 +841,46 @@ function normalizeDriverRoute(payload) {
   };
 }
 
+function normalizeDriverOffer(payload) {
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) return null;
+  const currency = typeof payload.currency === "string" && /^[A-Za-z]{3}$/.test(payload.currency)
+    ? payload.currency.toUpperCase()
+    : null;
+  const isCents = (value) => Number.isSafeInteger(value) && value >= 0 && value <= 100_000_000;
+  const isRate = (value) => value === null || isCents(value);
+  const normalizeLeg = (leg, maxMiles) => {
+    if (!leg || typeof leg !== "object" || Array.isArray(leg)) return null;
+    if (
+      typeof leg.distanceMiles !== "number" || !Number.isFinite(leg.distanceMiles) || leg.distanceMiles < 0 || leg.distanceMiles > maxMiles ||
+      typeof leg.durationMinutes !== "number" || !Number.isFinite(leg.durationMinutes) || leg.durationMinutes < 0 || leg.durationMinutes > 100_000 ||
+      !isCents(leg.payCents) || !isRate(leg.payPerMileCents) || !isRate(leg.payPerHourCents)
+    ) return null;
+    return {
+      distanceMiles: leg.distanceMiles,
+      durationMinutes: leg.durationMinutes,
+      payCents: leg.payCents,
+      payPerMileCents: leg.payPerMileCents,
+      payPerHourCents: leg.payPerHourCents,
+    };
+  };
+  const pickup = normalizeLeg(payload.pickup, 5_000);
+  const trip = normalizeLeg(payload.trip, 5_000);
+  const total = normalizeLeg(payload.total, 10_000);
+  if (
+    !currency || !isCents(payload.fareCents) || !isCents(payload.pickupFeeCents) ||
+    typeof payload.pickupFeeApproved !== "boolean" || !pickup || !trip || !total
+  ) return null;
+  return {
+    currency,
+    fareCents: payload.fareCents,
+    pickupFeeCents: payload.pickupFeeCents,
+    pickupFeeApproved: payload.pickupFeeApproved,
+    pickup,
+    trip,
+    total,
+  };
+}
+
 function normalizeDriverFeedback(payload) {
   if (!Array.isArray(payload?.feedback) || payload.feedback.length > 50) return null;
   let nextCursor = null;
@@ -1219,7 +1259,11 @@ export function createBookingApi(authClient, { weeklyBookingsEnabled = false, li
       });
       const route = normalizeDriverRoute(payload);
       if (!route) throw new Error(t("The pickup road route could not be loaded.", "No se pudo cargar la ruta por carretera de la recogida."));
-      return { route };
+      const offer = payload?.offer == null ? null : normalizeDriverOffer(payload.offer);
+      if (payload?.offer != null && !offer) {
+        throw new Error(t("The offer pay estimate could not be loaded.", "No se pudo cargar el estimado de pago de la oferta."));
+      }
+      return { route, offer };
     },
 
     async createDriverPhotoUploadUrl({ contentType, byteLength }) {

@@ -18,7 +18,7 @@ test("every precached shell script has one matching version in the service worke
   }
   const expected = {
     "auth.js": "32",
-    "booking-api.js": "25",
+    "booking-api.js": "26",
     "map.js": "32",
     "travel-time.js": "32",
     "pricing.js": "32",
@@ -29,11 +29,11 @@ test("every precached shell script has one matching version in the service worke
   for (const file of ["auth.js", "map.js", "travel-time.js"]) {
     assert.ok(app.includes(`from "./${file}?v=32"`), `app.js imports versioned ${file}`);
   }
-  assert.ok(app.includes('from "./booking-api.js?v=25"'));
+  assert.ok(app.includes('from "./booking-api.js?v=26"'));
   assert.ok(app.includes('from "./i18n.js"'));
-  assert.ok(sw.includes('const CACHE_NAME = "steadlane-shell-v36";'));
-  assert.ok(sw.includes('"/src/app.js?v=36"'));
-  assert.ok(sw.includes('"/src/styles.css?v=25"'));
+  assert.ok(sw.includes('const CACHE_NAME = "steadlane-shell-v37";'));
+  assert.ok(sw.includes('"/src/app.js?v=37"'));
+  assert.ok(sw.includes('"/src/styles.css?v=26"'));
 });
 
 test("quote and panel navigation expose visible targets and one live error region", async () => {

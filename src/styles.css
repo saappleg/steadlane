@@ -1715,8 +1715,42 @@ a:focus-visible {
   font-variant-numeric: tabular-nums;
 }
 
+.request-detail--offer {
+  grid-column: span 2;
+  padding: 10px 12px;
+  border-left: 3px solid var(--brand);
+  background: var(--surface-subtle);
+}
+
+.request-detail--offer dd {
+  margin: 0;
+  font-weight: 720;
+  font-variant-numeric: tabular-nums;
+}
+
+.request-detail--offer .request-detail__note {
+  margin-top: 3px;
+  color: var(--muted);
+  font-size: 0.84rem;
+  font-weight: 450;
+}
+
 .request-detail--pickup-distance dd {
   font-weight: 720;
+}
+
+.driver-offer-list__meta,
+.driver-offer-list__pay {
+  display: block;
+  margin-top: 2px;
+  color: var(--muted);
+  font-size: 0.88rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.driver-offer-list__pay {
+  color: var(--brand);
+  font-weight: 700;
 }
 
 .request-actions {
@@ -1751,7 +1785,8 @@ a:focus-visible {
     grid-column: auto;
   }
 
-  .request-detail--pickup-distance {
+  .request-detail--pickup-distance,
+  .request-detail--offer {
     grid-column: 1 / -1;
   }
 }

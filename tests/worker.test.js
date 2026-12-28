@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { createHmac } from "node:crypto";
+import { createHmac, generateKeyPairSync } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
 import { createBookingApi } from "../src/booking-api.js";
@@ -3250,6 +3250,83 @@ for (const live of [false, true]) test("Stripe webhook verifies the card authori
   assert.equal(calls.length, 1);
 });
 
+test("a confirmed card hold sends the new-ride push to the driver", async (t) => {
+  const paymentAttemptId = "77777777-7777-4777-8777-777777777777";
+  const bookingId = "22222222-2222-4222-8222-222222222222";
+  const paymentIntentId = "pi_steadlanehold001";
+  const eventCreated = Math.floor(Date.now() / 1000);
+  const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+  const fcmAccount = JSON.stringify({
+    project_id: "steadlane-test",
+    client_email: `fcm-${Date.now()}-${Math.random().toString(16).slice(2)}@steadlane-test.iam.gserviceaccount.com`,
+    private_key: privateKey.export({ type: "pkcs8", format: "pem" }),
+  });
+  const pushCalls = [];
+  installFetchMock(t, async (input, init = {}) => {
+    const url = new URL(input);
+    const headers = new Headers(init.headers);
+    if (url.origin === SUPABASE_URL && url.pathname === "/rest/v1/rpc/process_stripe_webhook_event") {
+      assert.equal(headers.get("apikey"), SUPABASE_SECRET_KEY);
+      return jsonResponse({ duplicate: false, applied: true, should_capture: false, cancel_payment_intent: false, booking_id: bookingId });
+    }
+    if (url.origin === SUPABASE_URL && url.pathname === "/rest/v1/rpc/get_booking_push_recipients") {
+      assert.equal(headers.get("apikey"), SUPABASE_SECRET_KEY);
+      assert.deepEqual(JSON.parse(init.body), { p_booking_id: bookingId });
+      return jsonResponse({ bookingId, passengerId: USER_ID, driverId: "33333333-3333-4333-8333-333333333333", status: "pending", pickupLabel: "Union Terminal" });
+    }
+    if (url.origin === SUPABASE_URL && url.pathname === "/rest/v1/rpc/list_push_subscriptions_for_user") {
+      assert.equal(headers.get("apikey"), SUPABASE_SECRET_KEY);
+      assert.deepEqual(JSON.parse(init.body), { p_user_id: "33333333-3333-4333-8333-333333333333" });
+      return jsonResponse([{ endpoint: "fcm-device-token-1234567890", platform: "android_fcm" }]);
+    }
+    if (url.href === "https://oauth2.googleapis.com/token") {
+      return jsonResponse({ access_token: "fcm-access-token", expires_in: 3600 });
+    }
+    if (url.hostname === "fcm.googleapis.com") {
+      const message = JSON.parse(init.body).message;
+      pushCalls.push(message);
+      return jsonResponse({ name: "projects/steadlane-test/messages/1" });
+    }
+    assert.fail(`Unexpected request: ${url.href}`);
+  });
+  const event = {
+    id: "evt_steadlanehold001",
+    type: "payment_intent.amount_capturable_updated",
+    created: eventCreated,
+    livemode: false,
+    data: {
+      object: {
+        id: paymentIntentId, livemode: false,
+        metadata: { steadlane_booking_id: bookingId, steadlane_payment_attempt_id: paymentAttemptId },
+        amount: 2_800, amount_received: 0, amount_capturable: 2_800,
+        currency: "usd", status: "requires_capture", capture_method: "manual",
+      },
+    },
+  };
+  const rawBody = JSON.stringify(event);
+  const timestamp = Math.floor(Date.now() / 1000);
+  const signature = createHmac("sha256", STRIPE_WEBHOOK_SECRET)
+    .update(`${timestamp}.${rawBody}`, "utf8")
+    .digest("hex");
+  const response = await worker.fetch(new Request(`${APP_ORIGIN}/api/stripe/webhook`, {
+    method: "POST",
+    headers: { "content-type": "application/json", "stripe-signature": `t=${timestamp},v1=${signature}` },
+    body: rawBody,
+  }), makeEnv({
+    STRIPE_WEBHOOK_SECRET, STRIPE_MODE: "test", SUPABASE_SECRET_KEY,
+    FCM_SERVICE_ACCOUNT_JSON: fcmAccount,
+  }));
+
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), { received: true, duplicate: false });
+  assert.equal(pushCalls.length, 1);
+  assert.equal(pushCalls[0].token, "fcm-device-token-1234567890");
+  assert.equal(pushCalls[0].notification.title, "New ride request · $28.00");
+  assert.match(pushCalls[0].notification.body, /^Est\. gross fare \$28\.00\. Pickup at Union Terminal\. Open Steadlane to see trip details and respond\.$/);
+  assert.equal(pushCalls[0].data.bookingId, bookingId);
+  assert.equal(pushCalls[0].android.notification.channel_id, "steadlane_ride_updates");
+});
+
 test("Stripe refund webhooks send the cumulative refund amount to the server RPC", async (t) => {
   const paymentIntentId = "pi_steadlane001";
   const eventCreated = Math.floor(Date.now() / 1000);
@@ -4378,6 +4455,15 @@ test("driver pickup road estimates use the submitted point only for Geoapify and
       assert.deepEqual(JSON.parse(init.body), { p_booking_id: bookingId });
       return jsonResponse({ pickup: { latitude: 39.2, longitude: -84.4 } });
     }
+    if (url.origin === SUPABASE_URL && url.pathname === "/rest/v1/bookings") {
+      assert.equal(new Headers(init.headers).get("authorization"), `Bearer ${USER_TOKEN}`);
+      assert.equal(url.searchParams.get("id"), `eq.${bookingId}`);
+      assert.equal(url.searchParams.get("limit"), "1");
+      return jsonResponse([{
+        id: bookingId, fare_total_cents: 1600, currency: "USD", distance_miles: 10, duration_minutes: 20,
+        pickup_distance_miles: null, pickup_rate_per_mile: 0.25, pickup_fee_cents: 0, pickup_fee_approved_at: null,
+      }]);
+    }
     if (url.origin === "https://api.geoapify.com" && url.pathname === "/v1/routing") {
       assert.equal(url.searchParams.get("waypoints"), "39.1,-84.5|39.2,-84.4");
       return jsonResponse({ features: [{
@@ -4393,14 +4479,26 @@ test("driver pickup road estimates use the submitted point only for Geoapify and
   }), makeEnv({ DRIVER_ROUTE_ESTIMATES_ENABLED: "true" }));
   const payload = await response.json();
   assert.equal(response.status, 200, JSON.stringify(payload));
-  assert.deepEqual(payload, { route: {
+  assert.deepEqual(payload.route, {
     distanceMeters: 4_800,
     durationSeconds: 421,
     geometry: { type: "LineString", coordinates: [[-84.5, 39.1], [-84.4, 39.2]] },
-  } });
+  });
+  assert.equal(payload.offer.currency, "USD");
+  assert.equal(payload.offer.fareCents, 1600);
+  assert.equal(payload.offer.pickupFeeCents, 75);
+  assert.equal(payload.offer.pickupFeeApproved, false);
+  assert.equal(payload.offer.pickup.payPerMileCents, 25);
+  assert.equal(payload.offer.trip.payPerMileCents, 160);
+  assert.equal(payload.offer.trip.payPerHourCents, 4800);
+  assert.equal(payload.offer.total.payCents, 1675);
+  assert.equal(payload.offer.total.distanceMiles, 12.983);
+  assert.equal(payload.offer.total.durationMinutes, 27.017);
+  assert.equal(payload.offer.total.payPerMileCents, 129);
+  assert.equal(payload.offer.total.payPerHourCents, 3720);
   const supabaseCalls = calls.filter(({ url }) => url.origin === SUPABASE_URL);
   assert.deepEqual(supabaseCalls.map(({ url }) => url.pathname), [
-    "/auth/v1/user", "/rest/v1/profiles", "/rest/v1/rpc/get_driver_route_estimate_target",
+    "/auth/v1/user", "/rest/v1/profiles", "/rest/v1/rpc/get_driver_route_estimate_target", "/rest/v1/bookings",
   ]);
   assert.equal(JSON.stringify(supabaseCalls).includes("39.1"), false);
 });
@@ -5646,6 +5744,44 @@ test("the passenger fare clock ships with the offline app and Cloudflare assets"
   const sw = await readFile(new URL("../service-worker.js",import.meta.url),"utf8");
   assert.ok(assets.split("\n").includes("!src/travel-time.js"));
   assert.ok(sw.includes('"/src/travel-time.js?v=32"'));
+});
+
+test("Android release lookup falls back to the configured tag when GitHub is unavailable", async (t) => {
+  installFetchMock(t, async (input) => {
+    const url = new URL(input);
+    if (url.hostname === "github.com") return new Response("rate limited", { status: 429 });
+    if (url.hostname === "api.github.com") return jsonResponse({ message: "API rate limit exceeded" }, 403);
+    throw new Error(`Unexpected fetch ${url.href}`);
+  });
+
+  const latest = await worker.fetch(
+    apiRequest("/api/app/android/latest"),
+    makeEnv({ ANDROID_LATEST_TAG: "v0.1.0-beta.28" }),
+  );
+  assert.equal(latest.status, 200);
+  assert.deepEqual(await latest.json(), {
+    tagName: "v0.1.0-beta.28",
+    versionName: "0.1.0-beta.28",
+    downloadUrl: "https://github.com/saappleg/steadlane/releases/download/v0.1.0-beta.28/steadlane-android-release.apk",
+    releaseUrl: "https://github.com/saappleg/steadlane/releases/tag/v0.1.0-beta.28",
+  });
+});
+
+test("Android release feed keeps the newest entry when the asset check is rate limited", async (t) => {
+  installFetchMock(t, async (input, init = {}) => {
+    const url = new URL(input);
+    if (url.href === "https://github.com/saappleg/steadlane/releases.atom") {
+      return new Response(`<?xml version="1.0"?><feed>
+        <entry><link rel="alternate" type="text/html" href="https://github.com/saappleg/steadlane/releases/tag/v0.1.0-beta.30"/></entry>
+      </feed>`, { status: 200, headers: { "content-type": "application/atom+xml" } });
+    }
+    if (init.method === "HEAD") return new Response(null, { status: 429 });
+    throw new Error(`Unexpected fetch ${url.href}`);
+  });
+
+  const latest = await worker.fetch(apiRequest("/api/app/android/latest"), makeEnv({ ANDROID_LATEST_TAG: "v0.1.0-beta.28" }));
+  assert.equal(latest.status, 200);
+  assert.equal((await latest.json()).tagName, "v0.1.0-beta.30");
 });
 
 test("Android release checks use the public release feed when the GitHub API is rate limited", async (t) => {

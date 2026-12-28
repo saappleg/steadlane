@@ -1,4 +1,4 @@
-import { calculateFareBreakdown, DEFAULT_RATES } from "./pricing.js";
+import { calculateFareBreakdown, calculateDriverOfferPay, DEFAULT_RATES } from "./pricing.js";
 import { validateWeeklySchedule } from "./scheduling.js";
 import {
   extraTimeIntent,
@@ -206,7 +206,7 @@ function buildContentSecurityPolicy(env, secureRequest) {
     connectSources.push(supabaseSource);
     imageSources.push(supabaseSource);
   }
-  connectSources.push("https://api.stripe.com");
+  connectSources.push("https://api.stripe.com", "https://cloudflareinsights.com");
 
   const directives = [
     "default-src 'self'",
@@ -215,7 +215,7 @@ function buildContentSecurityPolicy(env, secureRequest) {
     "frame-ancestors 'none'",
     "frame-src https://js.stripe.com https://hooks.stripe.com",
     "form-action 'self'",
-    "script-src 'self' https://js.stripe.com",
+    "script-src 'self' https://js.stripe.com https://static.cloudflareinsights.com",
     "style-src 'self'",
     `img-src ${imageSources.join(" ")}`,
     "font-src 'self'",
@@ -1834,7 +1834,57 @@ async function createDriverRouteEstimate(request, env, user) {
     !Number.isSafeInteger(durationSeconds) || durationSeconds < 0 || durationSeconds > 86_400 || !geometry) {
     fail(502, "route_estimate_invalid_response", "The pickup route is unavailable.");
   }
-  return { route: { distanceMeters, durationSeconds, geometry } };
+  const bookingRows = await supabaseRequest(
+    env,
+    `/rest/v1/bookings?select=id,fare_total_cents,currency,distance_miles,duration_minutes,pickup_distance_miles,pickup_rate_per_mile,pickup_fee_cents,pickup_fee_approved_at&id=eq.${encodeURIComponent(body.bookingId)}&limit=1`,
+    { accessToken: user.token },
+  );
+  const bookingRow = Array.isArray(bookingRows) ? bookingRows[0] : null;
+  const fareCents = Number(bookingRow?.fare_total_cents);
+  const tripDistanceMiles = Number(bookingRow?.distance_miles);
+  const tripDurationMinutes = Number(bookingRow?.duration_minutes);
+  const pickupRatePerMile = Number(bookingRow?.pickup_rate_per_mile ?? 0.25);
+  const currency = typeof bookingRow?.currency === "string" && /^[A-Za-z]{3}$/.test(bookingRow.currency)
+    ? bookingRow.currency.toUpperCase()
+    : null;
+  if (
+    !isPlainObject(bookingRow) || bookingRow.id !== body.bookingId || !currency ||
+    !Number.isSafeInteger(fareCents) || fareCents < 0 || fareCents > 100_000_000 ||
+    !Number.isFinite(tripDistanceMiles) || tripDistanceMiles < 0 ||
+    !Number.isFinite(tripDurationMinutes) || tripDurationMinutes < 0 ||
+    !Number.isFinite(pickupRatePerMile) || pickupRatePerMile < 0 || pickupRatePerMile > 100
+  ) {
+    fail(502, "route_estimate_invalid_response", "The pickup route is unavailable.");
+  }
+  const routeDistanceMiles = distanceMeters / 1609.344;
+  const recordedPickupMiles = Number(bookingRow.pickup_distance_miles);
+  const feeMiles = Number.isFinite(recordedPickupMiles) && recordedPickupMiles > 0
+    ? Math.min(recordedPickupMiles, 500)
+    : Math.min(routeDistanceMiles, 500);
+  const computedPickupFeeCents = Math.min(100_000, Math.max(0, Math.round(feeMiles * pickupRatePerMile * 100)));
+  const storedPickupFeeCents = Number(bookingRow.pickup_fee_cents);
+  const pickupFeeApproved = typeof bookingRow.pickup_fee_approved_at === "string" && bookingRow.pickup_fee_approved_at.length > 0;
+  const pickupFeeCents = pickupFeeApproved && Number.isSafeInteger(storedPickupFeeCents) && storedPickupFeeCents > 0
+    ? Math.min(100_000, storedPickupFeeCents)
+    : computedPickupFeeCents;
+  let offer;
+  try {
+    offer = {
+      currency,
+      ...calculateDriverOfferPay({
+        fareTotalCents: fareCents,
+        pickupFeeCents,
+        pickupFeeApproved,
+        pickupDistanceMiles: routeDistanceMiles,
+        pickupDurationMinutes: durationSeconds / 60,
+        tripDistanceMiles,
+        tripDurationMinutes,
+      }),
+    };
+  } catch {
+    fail(502, "route_estimate_invalid_response", "The pickup route is unavailable.");
+  }
+  return { route: { distanceMeters, durationSeconds, geometry }, offer };
 }
 
 async function submitRideRating(request, env, user, bookingId) {
@@ -4005,8 +4055,15 @@ async function createBooking(request, env, user) {
   }
   if (result.booking.status === "cancelled" && result.booking.payment_method === "card") {
     await processPendingCardReleases(env, [result.booking.id]);
-  } else if (result.booking.status === "pending") {
-    await sendBookingPush(env, result.booking.id, "ride_requested");
+  } else if (result.booking.status === "pending" && result.booking.payment_method !== "card") {
+    // Card rides become visible to the driver only after Stripe confirms the hold.
+    // The Stripe webhook sends the ride_requested push at that point.
+    await sendBookingPush(env, result.booking.id, "ride_requested", {
+      fareCents: result.booking.fare_total_cents,
+      currency: result.booking.currency,
+      distanceMiles: result.booking.distance_miles,
+      durationMinutes: result.booking.duration_minutes,
+    });
   }
   let [booking] = await attachContacts(env, user, [result.booking]);
   [booking] = await attachDispatchMetadata(env, user, [booking]);
@@ -4255,9 +4312,21 @@ async function sendBookingPush(env, bookingId, kind, extra = {}) {
     let payload = null;
     if (kind === "ride_requested") {
       recipientId = info.driverId;
+      const fareCents = Number(extra.fareCents);
+      const fareLabel = Number.isSafeInteger(fareCents) && fareCents >= 0
+        ? formatReceiptMoney(fareCents, extra.currency)
+        : "";
+      const tripParts = [];
+      if (typeof extra.distanceMiles === "number" && Number.isFinite(extra.distanceMiles) && extra.distanceMiles >= 0) {
+        tripParts.push(`${extra.distanceMiles.toFixed(1)} mi`);
+      }
+      if (typeof extra.durationMinutes === "number" && Number.isFinite(extra.durationMinutes) && extra.durationMinutes >= 0) {
+        tripParts.push(`${Math.round(extra.durationMinutes)} min`);
+      }
+      const summary = [fareLabel ? `Est. gross fare ${fareLabel}` : "", tripParts.join(" · ")].filter(Boolean).join(" · ");
       payload = {
-        title: "New ride request",
-        body: `Pickup at ${pickup}. Open Steadlane to respond.`,
+        title: fareLabel ? `New ride request · ${fareLabel}` : "New ride request",
+        body: `${summary ? `${summary}. ` : ""}Pickup at ${pickup}. Open Steadlane to see trip details and respond.`,
         tag: `steadlane-request-${bookingId}`,
         url: "/#driver-panel",
       };
@@ -4331,6 +4400,7 @@ async function sendBookingPush(env, bookingId, kind, extra = {}) {
       };
     }
     if (recipientId && payload) {
+      payload = { ...payload, bookingId };
       await sendWebPushToUser(env, recipientId, payload);
     }
   } catch {
@@ -5502,6 +5572,19 @@ async function handleStripeWebhook(request, env) {
   if (!isPlainObject(result) || typeof result.duplicate !== "boolean" || typeof result.applied !== "boolean") {
     fail(502, "payment_invalid_response", "The payment service returned an invalid response.");
   }
+  if (
+    result.duplicate === false && result.applied === true &&
+    event.type === "payment_intent.amount_capturable_updated" &&
+    validUuid(result.booking_id) &&
+    Number.isSafeInteger(fields.p_amount_cents) && fields.p_amount_cents > 0
+  ) {
+    await sendBookingPush(env, result.booking_id, "ride_requested", {
+      fareCents: fields.p_amount_cents,
+      currency: typeof fields.p_currency === "string" && /^[a-z]{3}$/i.test(fields.p_currency)
+        ? fields.p_currency.toUpperCase()
+        : undefined,
+    });
+  }
   if (result.cancel_payment_intent === true && fields.p_payment_intent_id) {
     try {
       await cancelStripeAuthorizationIfOpen(env, fields.p_payment_intent_id);
@@ -6453,12 +6536,18 @@ function androidReleaseInfo(tagName) {
 }
 
 async function androidReleaseAssetExists(downloadUrl) {
-  const response = await fetch(downloadUrl, {
-    method: "HEAD",
-    redirect: "manual",
-    headers: { "User-Agent": "steadlane-worker" },
-  });
-  return response.status === 200 || (response.status >= 300 && response.status < 400);
+  try {
+    const response = await fetch(downloadUrl, {
+      method: "HEAD",
+      redirect: "manual",
+      headers: { "User-Agent": "steadlane-worker" },
+    });
+    // Only an explicit missing-asset answer skips a release. Rate limits and
+    // server errors must not hide the newest release from the update check.
+    return response.status !== 404 && response.status !== 410;
+  } catch {
+    return true;
+  }
 }
 
 async function latestAndroidReleaseFromFeed() {
@@ -6476,6 +6565,11 @@ async function latestAndroidReleaseFromFeed() {
     if (await androidReleaseAssetExists(info.downloadUrl)) return info;
   }
   return null;
+}
+
+function fallbackAndroidRelease(env) {
+  const tagName = typeof env?.ANDROID_LATEST_TAG === "string" ? env.ANDROID_LATEST_TAG.trim() : "";
+  return ANDROID_RELEASE_TAG_PATTERN.test(tagName) ? androidReleaseInfo(tagName) : null;
 }
 
 async function latestAndroidReleaseFromApi() {
@@ -6507,7 +6601,7 @@ async function latestAndroidReleaseFromApi() {
   };
 }
 
-async function latestAndroidRelease() {
+async function latestAndroidRelease(env) {
   try {
     const fromFeed = await latestAndroidReleaseFromFeed();
     if (fromFeed) return fromFeed;
@@ -6519,15 +6613,16 @@ async function latestAndroidRelease() {
     }));
   }
   try {
-    return await latestAndroidReleaseFromApi();
+    const fromApi = await latestAndroidReleaseFromApi();
+    if (fromApi) return fromApi;
   } catch (error) {
     console.warn(JSON.stringify({
       event: "steadlane_android_release_lookup_failed",
       source: "api",
       message: String(error?.message || error).slice(0, 160),
     }));
-    return null;
   }
+  return fallbackAndroidRelease(env);
 }
 
 async function handleApiRequest(request, env) {
@@ -6591,7 +6686,7 @@ async function handleApiRequest(request, env) {
   }
 
   if ((path === "/api/app/android/latest" || path === "/download/android") && request.method === "GET") {
-    const release = await latestAndroidRelease();
+    const release = await latestAndroidRelease(env);
     if (!release) {
       if (path === "/download/android") return Response.redirect(ANDROID_RELEASES_URL, 302);
       return jsonResponse({ error: { code: "release_unavailable", message: "Could not check latest Android release." } }, 502);

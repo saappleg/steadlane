@@ -1,7 +1,7 @@
 import { travelTime, elapsedLabel } from "./travel-time.js?v=32";
 import { createAuthClient } from "./auth.js?v=32";
 import { getLocale, quickMessageText as localizedQuickMessageText, t } from "./i18n.js";
-import { createBookingApi } from "./booking-api.js?v=25";
+import { createBookingApi } from "./booking-api.js?v=26";
 import { createRouteMap } from "./map.js?v=32";
 
 const $ = (selector) => document.querySelector(selector);
@@ -1452,6 +1452,7 @@ function showDriverView() {
   driverNavButton.classList.add("is-active");
   driverNavButton.setAttribute("aria-pressed", "true");
   hidden("#portal-mode-status", true);
+  updateNetworkState();
   void loadDriverDirectoryProfile();
   void loadDriverQueue();
   void loadDriverAvailability();
@@ -4300,14 +4301,14 @@ function maybeNotifyRideStatus(bookingId, tracking) {
   }
 }
 
-function sendRideNotification(title, body, tag) {
+function sendRideNotification(title, body, tag, url = "/#ride-tracking-section") {
   const options = {
     body,
     tag,
     renotify: true,
     icon: "/assets/steadlane-icon.svg",
     badge: "/assets/steadlane-icon.svg",
-    data: { url: "/#ride-tracking-section" },
+    data: { url },
   };
   if ("serviceWorker" in navigator) {
     navigator.serviceWorker.ready
@@ -6743,6 +6744,41 @@ function driverActionAllowed(action, request) {
   return (action === "accept" || action === "decline") && request?.dataset.bookingStatus === "pending";
 }
 
+function driverPayHourlyLabel(cents, currency) {
+  return `${formatCurrency(cents / 100, currency)}/${t("hr", "h")}`;
+}
+
+function driverPayPerMileLabel(cents, currency) {
+  return `${formatCurrency(cents / 100, currency)}/mi`;
+}
+
+function driverOfferPayCopy(offer) {
+  const hourly = offer.total.payPerHourCents == null
+    ? t("Unavailable", "No disponible")
+    : driverPayHourlyLabel(offer.total.payPerHourCents, offer.currency);
+  const hours = Math.max(1, Math.round(offer.total.durationMinutes));
+  const hourlyNote = offer.pickupFeeCents > 0 && !offer.pickupFeeApproved
+    ? t(
+      `Gross pay for about ${hours} min (drive to pickup plus trip). Includes the ${formatCurrency(offer.pickupFeeCents / 100, offer.currency)} pickup fee if the passenger approves it.`,
+      `Pago bruto por unos ${hours} min (ida a la recogida más viaje). Incluye el cargo de recogida de ${formatCurrency(offer.pickupFeeCents / 100, offer.currency)} si el pasajero lo aprueba.`,
+    )
+    : t(`Gross pay for about ${hours} min (drive to pickup plus trip).`, `Pago bruto por unos ${hours} min (ida a la recogida más viaje).`);
+  const perMile = (cents) => cents == null ? t("Unavailable", "No disponible") : driverPayPerMileLabel(cents, offer.currency);
+  const mile = offer.total.payPerMileCents == null
+    ? t("Unavailable", "No disponible")
+    : t(
+      `${perMile(offer.total.payPerMileCents)} total · ${perMile(offer.pickup.payPerMileCents)} to pickup · ${perMile(offer.trip.payPerMileCents)} trip`,
+      `${perMile(offer.total.payPerMileCents)} total · ${perMile(offer.pickup.payPerMileCents)} a la recogida · ${perMile(offer.trip.payPerMileCents)} viaje`,
+    );
+  const mileNote = offer.pickupFeeCents > 0 && !offer.pickupFeeApproved
+    ? t(
+      `Includes the ${formatCurrency(offer.pickupFeeCents / 100, offer.currency)} pickup fee if the passenger approves it.`,
+      `Incluye el cargo de recogida de ${formatCurrency(offer.pickupFeeCents / 100, offer.currency)} si el pasajero lo aprueba.`,
+    )
+    : t("Gross pay before tips.", "Pago bruto antes de propinas.");
+  return { hourly, hourlyNote, mile, mileNote };
+}
+
 function renderDriverBookings(bookings) {
   currentDriverBookings = bookings;
   for (const map of driverOfferRouteMaps.values()) map.destroy();
@@ -6807,6 +6843,30 @@ function renderDriverBookings(bookings) {
       (estimate?.mapError ? t("Road distance and ETA are ready, but the map could not load.", "La distancia y el tiempo por carretera están listos, pero el mapa no se pudo cargar.") :
         driverRouteEstimateRequests.has(booking.id) ? t("Finding road distance and ETA…", "Buscando la distancia y el tiempo por carretera…") :
           estimate?.route ? t("Origin sent once through Steadlane to the routing provider. It is not stored as ride tracking.", "Origen enviado una vez a través de Steadlane al proveedor de rutas. No se guarda como seguimiento del viaje.") : "");
+    const offerPay = estimate?.offer || null;
+    const offerHourly = fragment.querySelector("[data-driver-offer-hourly]");
+    const offerHourlyNote = fragment.querySelector("[data-driver-offer-hourly-note]");
+    const offerMile = fragment.querySelector("[data-driver-offer-mile]");
+    const offerMileNote = fragment.querySelector("[data-driver-offer-mile-note]");
+    if (offerPay) {
+      const copy = driverOfferPayCopy(offerPay);
+      offerHourly.textContent = copy.hourly;
+      offerHourlyNote.textContent = copy.hourlyNote;
+      offerHourlyNote.hidden = false;
+      offerMile.textContent = copy.mile;
+      offerMileNote.textContent = copy.mileNote;
+      offerMileNote.hidden = false;
+    } else if (canEstimateRoute && driverRouteEstimatesEnabled) {
+      offerHourly.textContent = t("Estimate the road route to see pay per hour.", "Estima la ruta por carretera para ver el pago por hora.");
+      offerHourlyNote.hidden = true;
+      offerMile.textContent = t("Estimate the road route to see pay per mile for the pickup leg and the trip.", "Estima la ruta por carretera para ver el pago por milla de la ida a la recogida y del viaje.");
+      offerMileNote.hidden = true;
+    } else {
+      offerHourly.textContent = t("Not available for this ride.", "No disponible para este viaje.");
+      offerHourlyNote.hidden = true;
+      offerMile.textContent = t("Not available for this ride.", "No disponible para este viaje.");
+      offerMileNote.hidden = true;
+    }
     const mapShell = fragment.querySelector("[data-driver-request-map-shell]");
     const mapElement = fragment.querySelector("[data-driver-offer-route-map]");
     mapShell.hidden = !estimate?.route;
@@ -7056,7 +7116,7 @@ async function requestDriverRouteEstimate(button) {
         point[0] < -180 || point[0] > 180 || point[1] < -90 || point[1] > 90
       )
     ) throw new Error(t("The route service returned an invalid road estimate.", "El servicio de rutas devolvió un estimado por carretera no válido."));
-    driverRouteEstimates.set(bookingId, { route, fetchedAt: Date.now() });
+    driverRouteEstimates.set(bookingId, { route, offer: result?.offer ?? null, fetchedAt: Date.now() });
   } catch (error) {
     if (sequence !== driverRouteRequestSequence) return;
     driverRouteEstimates.set(bookingId, { error: errorMessage(error, t("We couldn’t calculate the road estimate. Try again.", "No pudimos calcular el estimado por carretera. Inténtalo de nuevo.")) });
@@ -7080,6 +7140,29 @@ function showDriverOfferDialog(bookings) {
     const time = document.createElement("span");
     time.textContent = ` · ${formatPickupTime(booking.pickupAt)}`;
     item.append(route, time);
+    const meta = document.createElement("span");
+    meta.className = "driver-offer-list__meta";
+    const tripMiles = Number(booking.distanceMiles);
+    const tripMinutes = Number(booking.durationMinutes);
+    const tripCopy = Number.isFinite(tripMiles) && Number.isFinite(tripMinutes)
+      ? t(`${tripMiles.toFixed(1)} mi · ${Math.round(tripMinutes)} min trip`, `${tripMiles.toFixed(1)} mi · ${Math.round(tripMinutes)} min de viaje`)
+      : t("Trip distance unavailable", "Distancia del viaje no disponible");
+    meta.textContent = ` · ${formatCurrency(booking.fareTotal, booking.currency)} gross fare · ${tripCopy}`;
+    item.append(meta);
+    const offerPay = driverRouteEstimates.get(booking.id)?.offer;
+    if (offerPay) {
+      const pay = document.createElement("span");
+      pay.className = "driver-offer-list__pay";
+      const copy = driverOfferPayCopy(offerPay);
+      const perMile = (cents) => cents == null ? t("Unavailable", "No disponible") : driverPayPerMileLabel(cents, offerPay.currency);
+      pay.textContent = `${copy.hourly} · ${perMile(offerPay.total.payPerMileCents)} ${t("total", "total")} · ${perMile(offerPay.pickup.payPerMileCents)} ${t("to pickup", "a la recogida")} · ${perMile(offerPay.trip.payPerMileCents)} ${t("trip", "viaje")}`;
+      item.append(pay);
+    } else {
+      const hint = document.createElement("span");
+      hint.className = "driver-offer-list__meta";
+      hint.textContent = ` · ${t("Estimate the road route in the request to see pay per hour and per mile.", "Estima la ruta por carretera en la solicitud para ver el pago por hora y por milla.")}`;
+      item.append(hint);
+    }
     list.append(item);
     existingIds.add(booking.id);
   }
@@ -7124,7 +7207,21 @@ async function loadDriverQueue({ quiet = false } = {}) {
     const pendingIds = new Set(pendingBookings.map((booking) => booking.id));
     if (hasDriverQueueBaseline) {
       const newOffers = pendingBookings.filter((booking) => !previousPendingDriverOfferIds.has(booking.id));
-      if (newOffers.length) showDriverOfferDialog(newOffers);
+      if (newOffers.length) {
+        showDriverOfferDialog(newOffers);
+        if (areRideAlertsEnabled()) {
+          const first = newOffers[0];
+          const fare = formatCurrency(first.fareTotal, first.currency);
+          const trip = `${Number(first.distanceMiles).toFixed(1)} mi · ${Math.round(Number(first.durationMinutes))} min`;
+          const title = newOffers.length === 1
+            ? t(`New ride request · ${fare}`, `Nueva solicitud de viaje · ${fare}`)
+            : t(`${newOffers.length} new ride requests`, `${newOffers.length} solicitudes de viaje nuevas`);
+          const body = newOffers.length === 1
+            ? t(`Gross fare ${fare} · ${trip} trip · Pickup at ${first.pickupLabel || "the pickup point"}. Open Steadlane to review and respond.`, `Tarifa bruta ${fare} · viaje de ${trip} · Recogida en ${first.pickupLabel || "el punto de recogida"}. Abre Steadlane para revisar y responder.`)
+            : t(`Gross fare ${fare} · ${trip} trip · Open Steadlane to review and respond.`, `Tarifa bruta ${fare} · viaje de ${trip} · Abre Steadlane para revisar y responder.`);
+          sendRideNotification(title, body, `steadlane-offer-${first.id}`, "/#driver-panel");
+        }
+      }
     }
     previousPendingDriverOfferIds = pendingIds;
     hasDriverQueueBaseline = true;

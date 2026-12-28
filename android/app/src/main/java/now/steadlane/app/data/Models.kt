@@ -173,10 +173,29 @@ data class DriverPhotoUpload(
     val expiresAt: String,
 )
 
+data class DriverOfferLeg(
+    val distanceMiles: Double,
+    val durationMinutes: Double,
+    val payCents: Long,
+    val payPerMileCents: Long? = null,
+    val payPerHourCents: Long? = null,
+)
+
+data class DriverOfferPay(
+    val currency: String,
+    val fareCents: Long,
+    val pickupFeeCents: Long,
+    val pickupFeeApproved: Boolean,
+    val pickup: DriverOfferLeg,
+    val trip: DriverOfferLeg,
+    val total: DriverOfferLeg,
+)
+
 data class DriverRouteEstimate(
     val distanceMeters: Double,
     val durationSeconds: Long,
     val geometry: RouteGeometry?,
+    val offer: DriverOfferPay? = null,
 )
 
 data class DriverFeedback(

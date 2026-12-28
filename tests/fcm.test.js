@@ -36,6 +36,7 @@ test("FCM access tokens are cached per service account and reused for later mess
     if (url.hostname === "fcm.googleapis.com") {
       assert.equal(new Headers(init.headers).get("authorization"), "Bearer fcm-access-token");
       assert.equal(JSON.parse(init.body).message.token, "device-token-1234567890");
+      assert.equal(JSON.parse(init.body).message.data.bookingId, "22222222-2222-4222-8222-222222222222");
       return new Response(JSON.stringify({ name: "projects/steadlane-test/messages/1" }), {
         status: 200,
         headers: { "content-type": "application/json" },
@@ -44,7 +45,10 @@ test("FCM access tokens are cached per service account and reused for later mess
     assert.fail(`Unexpected fetch: ${url.href}`);
   };
   t.after(() => { globalThis.fetch = originalFetch; });
-  const payload = { title: "Ride update", body: "Driver arrived", tag: "ride-1", url: "/#ride-tracking-section" };
+  const payload = {
+    title: "Ride update", body: "Driver arrived", tag: "ride-1", url: "/#ride-tracking-section",
+    bookingId: "22222222-2222-4222-8222-222222222222",
+  };
   assert.deepEqual(await sendFcmMessage(env, "device-token-1234567890", payload), { ok: true, status: 200, stale: false });
   assert.deepEqual(await sendFcmMessage(env, "device-token-1234567890", payload), { ok: true, status: 200, stale: false });
   assert.equal(calls.filter((value) => value === "https://oauth2.googleapis.com/token").length, 1);

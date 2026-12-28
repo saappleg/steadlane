@@ -103,6 +103,8 @@ export async function sendFcmMessage(env, token, payload) {
   const body = typeof payload?.body === "string" ? payload.body : "Open Steadlane to check your ride.";
   const tag = typeof payload?.tag === "string" ? payload.tag : "steadlane-ride-status";
   const url = typeof payload?.url === "string" ? payload.url : "/#ride-tracking-section";
+  const bookingId = typeof payload?.bookingId === "string" && payload.bookingId ? payload.bookingId : "";
+  const data = { title, body, tag, url, ...(bookingId ? { bookingId } : {}) };
 
   const response = await fetch(
     `https://fcm.googleapis.com/v1/projects/${encodeURIComponent(account.project_id)}/messages:send`,
@@ -116,7 +118,7 @@ export async function sendFcmMessage(env, token, payload) {
         message: {
           token: token.trim(),
           notification: { title, body },
-          data: { title, body, tag, url },
+          data,
           android: {
             priority: "HIGH",
             notification: {

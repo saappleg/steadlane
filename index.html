@@ -28,8 +28,8 @@
     <link rel="manifest" href="./manifest.webmanifest">
     <link rel="icon" type="image/svg+xml" href="./assets/steadlane-icon.svg">
     <link rel="apple-touch-icon" href="./assets/steadlane-icon.svg">
-    <link rel="stylesheet" href="./src/styles.css?v=25">
-    <script type="module" src="./src/app.js?v=36"></script>
+    <link rel="stylesheet" href="./src/styles.css?v=26">
+    <script type="module" src="./src/app.js?v=37"></script>
   </head>
   <body>
     <a class="skip-link" href="#main-content">Skip to main content</a>
@@ -1490,6 +1490,16 @@
                   <div class="request-detail request-detail--fare">
                     <dt>Fare quote</dt>
                     <dd data-request-total></dd><dd data-travel-meter hidden></dd>
+                  </div>
+                  <div class="request-detail request-detail--offer">
+                    <dt>Est. pay per hour</dt>
+                    <dd data-driver-offer-hourly>Estimate the road route to see pay per hour.</dd>
+                    <dd class="request-detail__note" data-driver-offer-hourly-note hidden></dd>
+                  </div>
+                  <div class="request-detail request-detail--offer">
+                    <dt>Est. pay per mile</dt>
+                    <dd data-driver-offer-mile>Estimate the road route to see pay per mile for the pickup leg and the trip.</dd>
+                    <dd class="request-detail__note" data-driver-offer-mile-note hidden></dd>
                   </div>
                   <div class="request-detail request-detail--pickup-distance">
                     <dt>Road distance to pickup</dt>

@@ -422,6 +422,24 @@ async function handleApi(req, res, url) {
       },
     });
   }
+  if (pathname === "/api/driver/route-estimate" && method === "POST") {
+    if (!req.headers.authorization) {
+      return json(res, 401, { error: { code: "sign_in_required", message: "Sign in to continue." } });
+    }
+    const body = await readJsonBody(req);
+    if (!body || typeof body.bookingId !== "string" || !body.origin) {
+      return json(res, 400, { error: { code: "invalid_route_estimate", message: "Provide the current location and ride request." } });
+    }
+    return json(res, 200, {
+      route: { distanceMeters: 4_800, durationSeconds: 421, geometry: ROUTE_GEOMETRY },
+      offer: {
+        currency: "USD", fareCents: 1990, pickupFeeCents: 75, pickupFeeApproved: false,
+        pickup: { distanceMiles: 2.98, durationMinutes: 7, payCents: 75, payPerMileCents: 25, payPerHourCents: 643 },
+        trip: { distanceMiles: 13.9, durationMinutes: 20, payCents: 1990, payPerMileCents: 143, payPerHourCents: 5970 },
+        total: { distanceMiles: 16.88, durationMinutes: 27, payCents: 2065, payPerMileCents: 122, payPerHourCents: 4589 },
+      },
+    });
+  }
   if (pathname === "/api/customer/drivers" && method === "GET") {
     return json(res, 200, { drivers: [] });
   }

@@ -117,6 +117,12 @@ private fun spanishDayName(english: String): String = when (english) {
     else -> english
 }
 
+private fun driverPayHourly(cents: Long, currency: String): String =
+    "${formatMoneyCents(cents, currency)}/${trNow("hr", "h")}"
+
+private fun driverPayPerMile(cents: Long, currency: String): String =
+    "${formatMoneyCents(cents, currency)}/mi"
+
 private data class EditableWindow(
     val dayOfWeek: Int,
     val name: String,
@@ -480,24 +486,90 @@ internal fun DriverQueueScreen(
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     ApplyDialogBackdropBlur(backdropBlurEnabled)
+                    val offerPay = pickupRoute?.offer
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         RideMetricWell(
-                            label = tr("Gross fare", "Tarifa bruta"),
-                            value = offer.fareTotalCents?.let { formatMoneyCents(it, offer.currency) } ?: tr("Unavailable", "No disponible"),
+                            label = if (offerPay != null) tr("Est. total pay", "Pago total est.") else tr("Gross fare", "Tarifa bruta"),
+                            value = (offerPay?.total?.payCents ?: offer.fareTotalCents)?.let {
+                                formatMoneyCents(it, offerPay?.currency ?: offer.currency)
+                            } ?: tr("Unavailable", "No disponible"),
+                            supportingText = offerPay?.let { pay ->
+                                if (pay.pickupFeeCents > 0 && !pay.pickupFeeApproved) {
+                                    tr(
+                                        "Includes ${formatMoneyCents(pay.pickupFeeCents, pay.currency)} pickup fee if approved",
+                                        "Incluye ${formatMoneyCents(pay.pickupFeeCents, pay.currency)} de cargo de recogida si se aprueba",
+                                    )
+                                } else {
+                                    tr("Gross pay before tips", "Pago bruto antes de propinas")
+                                }
+                            },
                             modifier = Modifier.weight(1f),
                         )
+                        RideMetricWell(
+                            label = tr("Est. pay per hour", "Pago est. por hora"),
+                            value = offerPay?.total?.payPerHourCents?.let { driverPayHourly(it, offerPay.currency) }
+                                ?: tr("Unavailable", "No disponible"),
+                            supportingText = offerPay?.let {
+                                tr(
+                                    "${it.total.durationMinutes.toInt()} min: pickup drive + trip",
+                                    "${it.total.durationMinutes.toInt()} min: ida a recogida + viaje",
+                                )
+                            },
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         RideMetricWell(
                             label = tr("Road to pickup", "Ruta a la recogida"),
                             value = pickupRouteValue,
                             supportingText = pickupRouteDetail,
                             modifier = Modifier.weight(1f),
                         )
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         RideMetricWell(
                             label = tr("Passenger trip", "Viaje del pasajero"),
                             value = offer.distanceMiles?.let { "%.1f mi".format(Locale.US, it) } ?: tr("Unavailable", "No disponible"),
                             supportingText = offer.durationMinutes?.let { "${it.toInt()} min" } ?: tr("Time unavailable", "Hora no disponible"),
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        RideMetricWell(
+                            label = tr("Per mile to pickup", "Por milla a la recogida"),
+                            value = offerPay?.pickup?.payPerMileCents?.let { driverPayPerMile(it, offerPay.currency) }
+                                ?: tr("Unavailable", "No disponible"),
+                            supportingText = offerPay?.let { pay ->
+                                if (pay.pickupFeeCents > 0 && !pay.pickupFeeApproved) {
+                                    tr("Pickup fee if approved", "Cargo de recogida si se aprueba")
+                                } else {
+                                    tr("Pickup distance fee", "Cargo por distancia de recogida")
+                                }
+                            },
+                            modifier = Modifier.weight(1f),
+                        )
+                        RideMetricWell(
+                            label = tr("Per mile trip", "Por milla del viaje"),
+                            value = offerPay?.trip?.payPerMileCents?.let { driverPayPerMile(it, offerPay.currency) }
+                                ?: tr("Unavailable", "No disponible"),
+                            supportingText = offerPay?.let {
+                                tr(
+                                    "Gross fare over ${"%.1f".format(Locale.US, it.trip.distanceMiles)} mi",
+                                    "Tarifa bruta por ${"%.1f".format(Locale.US, it.trip.distanceMiles)} mi",
+                                )
+                            },
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        RideMetricWell(
+                            label = tr("Total per mile", "Total por milla"),
+                            value = offerPay?.total?.payPerMileCents?.let { driverPayPerMile(it, offerPay.currency) }
+                                ?: tr("Unavailable", "No disponible"),
+                            supportingText = offerPay?.let {
+                                tr(
+                                    "${"%.1f".format(Locale.US, it.total.distanceMiles)} mi total",
+                                    "${"%.1f".format(Locale.US, it.total.distanceMiles)} mi en total",
+                                )
+                            },
                             modifier = Modifier.weight(1f),
                         )
                         RideMetricWell(
@@ -932,6 +1004,41 @@ private fun DriverQueueRow(
                 modifier = Modifier.weight(1f),
             )
         }
+        val offerPay = routeEstimate?.offer
+        if (offerPay != null) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                RideMetricWell(
+                    label = tr("Est. pay per hour", "Pago est. por hora"),
+                    value = offerPay.total.payPerHourCents?.let { driverPayHourly(it, offerPay.currency) }
+                        ?: tr("Unavailable", "No disponible"),
+                    supportingText = tr(
+                        "Total ${formatMoneyCents(offerPay.total.payCents, offerPay.currency)}",
+                        "Total ${formatMoneyCents(offerPay.total.payCents, offerPay.currency)}",
+                    ),
+                    modifier = Modifier.weight(1f),
+                )
+                RideMetricWell(
+                    label = tr("Est. pay per mile", "Pago est. por milla"),
+                    value = offerPay.total.payPerMileCents?.let { driverPayPerMile(it, offerPay.currency) }
+                        ?: tr("Unavailable", "No disponible"),
+                    supportingText = tr(
+                        "To pickup ${offerPay.pickup.payPerMileCents?.let { driverPayPerMile(it, offerPay.currency) } ?: "—"} · Trip ${offerPay.trip.payPerMileCents?.let { driverPayPerMile(it, offerPay.currency) } ?: "—"}",
+                        "A recogida ${offerPay.pickup.payPerMileCents?.let { driverPayPerMile(it, offerPay.currency) } ?: "—"} · Viaje ${offerPay.trip.payPerMileCents?.let { driverPayPerMile(it, offerPay.currency) } ?: "—"}",
+                    ),
+                    modifier = Modifier.weight(1f),
+                )
+            }
+            if (offerPay.pickupFeeCents > 0 && !offerPay.pickupFeeApproved) {
+                Text(
+                    tr(
+                        "Total includes the ${formatMoneyCents(offerPay.pickupFeeCents, offerPay.currency)} pickup fee if the passenger approves it. Gross pay before tips.",
+                        "El total incluye el cargo de recogida de ${formatMoneyCents(offerPay.pickupFeeCents, offerPay.currency)} si el pasajero lo aprueba. Pago bruto antes de propinas.",
+                    ),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
 
         Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
             Text(tr("Pickup", "Recogida"), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -1100,7 +1207,7 @@ private suspend fun requestQueueLocation(context: Context): Location? = withTime
 }
 
 private object DriverOfferNotifications {
-    private const val CHANNEL_ID = "steadlane_driver_offers"
+    private const val CHANNEL_ID = "steadlane_driver_offers_v2"
 
     fun post(
         context: Context,
@@ -1114,7 +1221,7 @@ private object DriverOfferNotifications {
         val language = AppLanguageStore.load(context)
         fun loc(english: String, spanish: String): String = translate(language, english, spanish)
         manager.createNotificationChannel(
-            NotificationChannel(CHANNEL_ID, loc("New driver requests", "Nuevas solicitudes de conductor"), NotificationManager.IMPORTANCE_DEFAULT).apply {
+            NotificationChannel(CHANNEL_ID, loc("New driver requests", "Nuevas solicitudes de conductor"), NotificationManager.IMPORTANCE_HIGH).apply {
                 description = loc("Alerts you when a new ride request appears in the driver queue.", "Te avisa cuando aparece una nueva solicitud de viaje en la cola del conductor.")
                 setShowBadge(true)
             },
@@ -1129,16 +1236,53 @@ private object DriverOfferNotifications {
             },
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
+        val offerPay = pickupRoute?.offer
         val approach = pickupRoute?.let { loc("Pickup ${formatDistance(it.distanceMeters)} · ${formatEta(it.durationSeconds)}", "Recogida ${formatDistance(it.distanceMeters)} · ${formatEta(it.durationSeconds)}") }
         val trip = booking.distanceMiles?.let { loc("Trip %.1f mi".format(Locale.US, it), "Viaje %.1f mi".format(Locale.US, it)) }
         val fare = booking.fareTotalCents?.let { formatMoneyCents(it, booking.currency) }
-        val detail = listOfNotNull(approach, trip, fare, formatRideTime(booking.pickupAt)).joinToString(" · ")
+        val payHeadline = offerPay?.total?.payCents?.let { formatMoneyCents(it, offerPay.currency) } ?: fare
+        val hourly = offerPay?.total?.payPerHourCents?.let { driverPayHourly(it, offerPay.currency) }
+        val perMile = offerPay?.total?.payPerMileCents?.let { driverPayPerMile(it, offerPay.currency) }
+        val pickupRate = offerPay?.let { pay ->
+            pay.pickup.payPerMileCents?.let {
+                loc("${driverPayPerMile(it, pay.currency)} to pickup", "${driverPayPerMile(it, pay.currency)} a la recogida")
+            }
+        }
+        val tripRate = offerPay?.let { pay ->
+            pay.trip.payPerMileCents?.let {
+                loc("${driverPayPerMile(it, pay.currency)} trip", "${driverPayPerMile(it, pay.currency)} viaje")
+            }
+        }
+        val pickupFeeNote = offerPay?.takeIf { it.pickupFeeCents > 0 && !it.pickupFeeApproved }?.let { pay ->
+            loc(
+                "Includes ${formatMoneyCents(pay.pickupFeeCents, pay.currency)} pickup fee if approved.",
+                "Incluye ${formatMoneyCents(pay.pickupFeeCents, pay.currency)} de cargo de recogida si se aprueba.",
+            )
+        }
+        val detail = listOfNotNull(hourly, perMile, approach, trip, formatRideTime(booking.pickupAt)).joinToString(" · ")
+        val detailLong = listOfNotNull(
+            payHeadline?.let { loc("Est. pay $it", "Pago est. $it") },
+            hourly,
+            perMile?.let { loc("$it total", "$it total") },
+            pickupRate,
+            tripRate,
+            approach,
+            trip,
+            formatRideTime(booking.pickupAt),
+            pickupFeeNote,
+        ).joinToString(" · ")
+        val title = if (payHeadline != null) {
+            loc("New ride request · $payHeadline", "Nueva solicitud de viaje · $payHeadline")
+        } else {
+            loc("New ride request", "Nueva solicitud de viaje")
+        }
         val notification = NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_steadlane)
-            .setContentTitle(loc("New ride request", "Nueva solicitud de viaje"))
+            .setContentTitle(title)
             .setContentText(detail)
-            .setStyle(NotificationCompat.BigTextStyle().bigText(loc("$detail. Open Steadlane to review and respond.", "$detail. Abre Steadlane para revisar y responder.")))
+            .setStyle(NotificationCompat.BigTextStyle().bigText(loc("$detailLong. Open Steadlane to review and respond.", "$detailLong. Abre Steadlane para revisar y responder.")))
             .setCategory(NotificationCompat.CATEGORY_EVENT)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
             .setOnlyAlertOnce(onlyAlertOnce)
             .setAutoCancel(true)
