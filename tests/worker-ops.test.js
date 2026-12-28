@@ -23,7 +23,7 @@ function makeEnv(overrides = {}) {
     SUPABASE_URL,
     SUPABASE_PUBLISHABLE_KEY: PUBLISHABLE_KEY,
     SUPABASE_SECRET_KEY,
-    GEOAPIFY_API_KEY: "geoapify_test_server_key",
+    GOOGLE_MAPS_API_KEY: "test_google_maps_server_key",
     RESEND_API_KEY: "re_test_steadlane_receipt_key_001",
     ADDRESS_RATE_LIMITER: { limit: async () => ({ success: true }) },
     ROUTE_RATE_LIMITER: { limit: async () => ({ success: true }) },
@@ -700,38 +700,37 @@ function installFakeCaches(t) {
   return store;
 }
 
-function geoapifyCincinnatiMock(t) {
+function googleCincinnatiMock(t) {
   let upstreamCalls = 0;
-  const geo = (city, state, lat, lon) => ({
-    features: [{ properties: { place_id: `${state.toLowerCase()}-${city.toLowerCase()}-001`, formatted: `${city}, ${state}`, lat, lon, country_code: "us", state_code: state, result_type: "city" } }],
-  });
-  installFetchMock(t, async (url) => {
+  installFetchMock(t, async (url, init = {}) => {
     upstreamCalls += 1;
-    assert.equal(url.origin, "https://api.geoapify.com");
-    if (url.pathname === "/v1/geocode/autocomplete") {
-      const text = url.searchParams.get("text") || "";
-      if (/louisville/i.test(text)) return jsonResponse(geo("Louisville", "KY", 38.25, -85.75));
-      return jsonResponse(geo("Cincinnati", "OH", 39.1, -84.5));
-    }
-    assert.fail(`Unexpected Geoapify request: ${url.href}`);
+    assert.equal(url.origin, "https://places.googleapis.com");
+    assert.equal(url.pathname, "/v1/places:autocomplete");
+    assert.equal(init.method, "POST");
+    assert.equal(new Headers(init.headers).get("X-Goog-Api-Key"), "test_google_maps_server_key");
+    const input = JSON.parse(init.body).input || "";
+    const suggestion = /louisville/i.test(input)
+      ? { placeId: "kentucky_louisville_001", text: { text: "Louisville, KY" } }
+      : { placeId: "ohio_cincinnati_001", text: { text: "Cincinnati, OH" } };
+    return jsonResponse({ suggestions: [{ placePrediction: suggestion }] });
   });
   return () => upstreamCalls;
 }
 
 test("address search cache skips upstream calls and cache hits do not use the daily budget", async (t) => {
   installFakeCaches(t);
-  const upstreamCalls = geoapifyCincinnatiMock(t);
+  const upstreamCalls = googleCincinnatiMock(t);
   const env = makeEnv({ ADDRESS_DAILY_LIMIT: "1" });
 
   const first = await worker.fetch(apiRequest("/api/address?q=Cincinnati"), env);
   assert.equal(first.status, 200);
   const firstPayload = await first.json();
-  assert.deepEqual(firstPayload.suggestions.map(({ placeId }) => placeId), ["oh-cincinnati-001"]);
+  assert.deepEqual(firstPayload.suggestions.map(({ placeId }) => placeId), ["gp_ohio_cincinnati_001"]);
   assert.equal(upstreamCalls(), 1);
 
   const cached = await worker.fetch(apiRequest("/api/address?q=cincinnati"), env);
   assert.equal(cached.status, 200);
-  assert.deepEqual((await cached.json()).suggestions.map(({ placeId }) => placeId), ["oh-cincinnati-001"]);
+  assert.deepEqual((await cached.json()).suggestions.map(({ placeId }) => placeId), ["gp_ohio_cincinnati_001"]);
   assert.equal(upstreamCalls(), 1);
 
   const overBudget = await worker.fetch(apiRequest("/api/address?q=Louisville"), env);
@@ -744,7 +743,7 @@ test("address search cache skips upstream calls and cache hits do not use the da
 
 test("address budget can be disabled and the limiter is configured for production and preview", async (t) => {
   installFakeCaches(t);
-  const upstreamCalls = geoapifyCincinnatiMock(t);
+  const upstreamCalls = googleCincinnatiMock(t);
   const env = makeEnv({ ADDRESS_DAILY_LIMIT: "0" });
   assert.equal((await worker.fetch(apiRequest("/api/address?q=Cincinnati"), env)).status, 200);
   assert.equal((await worker.fetch(apiRequest("/api/address?q=Louisville"), env)).status, 200);

@@ -93,6 +93,11 @@ test.describe("guest planner", () => {
     });
 
     await expect(page.locator("#quote-details")).toBeVisible();
+    await expect(page.locator("#route-map .route-map__controls")).toBeVisible();
+    await expect(page.locator('#route-map button[aria-label="Zoom in"]')).toBeVisible();
+    await expect(page.locator('#route-map button[aria-label="Zoom out"]')).toBeVisible();
+    await expect(page.locator('#route-map button[aria-label="Fit route"]')).toBeVisible();
+    await expect(page.locator('#route-map button[aria-label="Expand map"]')).toBeVisible();
     await expect(page.locator("#estimate-total")).toHaveText("$19.90");
     await expect(page.locator("#route-distance")).toHaveText("13.9 mi");
     await expect(page.locator("#route-duration")).toHaveText("20 min");
@@ -124,6 +129,12 @@ test.describe("guest planner", () => {
     const savedItem = page.locator("#saved-places-list .saved-place").filter({ hasText: "Home" });
     await expect(savedItem).toBeVisible();
     await expect(savedItem).toContainText("Cincinnati Union Terminal");
+
+    await expect(page.locator("#saved-place-shortcuts")).toBeVisible();
+    const quickChip = page.locator("#saved-place-shortcuts-list .saved-place-shortcut").filter({ hasText: "Home" });
+    await expect(quickChip).toHaveAttribute("aria-label", /Use saved place as destination: Home/);
+    await quickChip.click();
+    await expect(page.locator("#destination")).toHaveValue(pickupLabel);
 
     await savedItem.locator("[data-saved-place-action='destination']").click();
     await expect(page.locator("#destination")).toHaveValue(pickupLabel);
@@ -262,6 +273,82 @@ test.describe("signed-in passenger and owner", () => {
 
     const unexpectedErrors = errors.filter((message) => !/Failed to load resource.*503/.test(message));
     expect(unexpectedErrors).toEqual([]);
+  });
+
+  test("shows live ride map controls, expands the map, and saves a completed ride destination", async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await seedSession(page);
+    const errors = collectErrors(page);
+    await page.goto("/");
+    await expect(page.locator("#app-shell")).toHaveAttribute("data-auth-state", "signed-in");
+    await page.locator("#nav-history").click();
+    await expect(page.locator("#history-list .history-item")).toHaveCount(2);
+    await expect(page.locator("#ride-tracking-content")).toBeVisible();
+    await expect(page.locator(".ride-tracking-map-summary #ride-tracking-eta")).toBeVisible();
+
+    const map = page.locator("#ride-tracking-map");
+    await expect(map.locator(".route-map__controls")).toBeVisible();
+    await expect(map.locator('button[aria-label="Zoom in"]')).toBeVisible();
+    await expect(map.locator('button[aria-label="Zoom out"]')).toBeVisible();
+    await expect(map.locator('button[aria-label="Fit route"]')).toBeVisible();
+    await expect(map.locator('button[aria-label="Center on driver"]')).toBeVisible();
+    await map.locator('button[aria-label="Zoom in"]').click();
+    await map.locator('button[aria-label="Zoom out"]').click();
+    await map.locator('button[aria-label="Center on driver"]').click();
+    await map.locator('button[aria-label="Fit route"]').click();
+
+    const expandButton = map.locator('button[aria-label="Expand map"]');
+    await expandButton.click();
+    const expandedCanvas = map.locator(".route-map__canvas");
+    await expect(expandedCanvas).toHaveClass(/route-map--expanded/);
+    await expect(page.locator("body")).toHaveClass(/map-expanded/);
+    const expandedBox = await expandedCanvas.boundingBox();
+    expect(expandedBox?.width).toBeGreaterThan(1000);
+    const closeExpanded = map.locator('button[aria-label="Close expanded map"]');
+    await expect(closeExpanded).toBeFocused();
+    await page.keyboard.press("Tab");
+    await expect(map.locator('button[aria-label="Zoom in"]')).toBeFocused();
+    await page.keyboard.press("Shift+Tab");
+    await expect(closeExpanded).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(expandedCanvas).not.toHaveClass(/route-map--expanded/);
+    await expect(page.locator("body")).not.toHaveClass(/map-expanded/);
+    await expect(map.locator('button[aria-label="Expand map"]')).toBeFocused();
+
+    const completedItem = page.locator("#history-list .history-item").filter({ hasText: "Ride completed" });
+    await expect(completedItem.locator("[data-history-save-pickup]")).toBeVisible();
+    const saveDestination = completedItem.locator("[data-history-save-destination]");
+    await expect(saveDestination).toBeVisible();
+    await saveDestination.click();
+    const dialog = page.locator("#save-history-place-dialog");
+    await expect(dialog).toBeVisible();
+    await expect(page.locator("#save-history-place-address")).toContainText("Destination: Cincinnati/Northern Kentucky International Airport");
+    await page.locator("#save-history-place-label").fill("Work");
+    await page.locator("#save-history-place-save").click();
+    await expect(dialog).toBeHidden();
+    await expect(completedItem.locator("[data-history-place-status]")).toContainText("Saved “Work” as a destination.");
+
+    await completedItem.locator("[data-history-save-pickup]").click();
+    await expect(dialog).toBeVisible();
+    await expect(page.locator("#save-history-place-address")).toContainText("Pickup: Cincinnati Union Terminal");
+    await page.locator("#save-history-place-label").fill("Home");
+    await page.locator("#save-history-place-save").click();
+    await expect(dialog).toBeHidden();
+    await expect(completedItem.locator("[data-history-place-status]")).toContainText("Saved “Home” as a pickup.");
+
+    const stored = await page.evaluate(() => JSON.parse(localStorage.getItem("steadlane.savedPlaces.v1") || "[]"));
+    expect(stored).toEqual([
+      expect.objectContaining({ name: "Work", placeId: "gp_e2e_cvg" }),
+      expect.objectContaining({ name: "Home", placeId: "gp_e2e_union" }),
+    ]);
+
+    await page.locator("#nav-booking").click();
+    await expect(page.locator("#saved-place-shortcuts")).toBeVisible();
+    const workChip = page.locator("#saved-place-shortcuts-list .saved-place-shortcut").filter({ hasText: "Work" });
+    await workChip.click();
+    await expect(page.locator("#destination")).toHaveValue("Cincinnati/Northern Kentucky International Airport (CVG), 2939 Terminal Dr, Hebron, KY 41048, USA");
+    await expectNoHorizontalOverflow(page);
+    expect(errors).toEqual([]);
   });
 
   test("driver sees quick messages for an assigned ride and can reply", async ({ page }) => {

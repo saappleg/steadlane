@@ -23,7 +23,6 @@ function makeEnv(overrides = {}) {
     SUPABASE_URL,
     SUPABASE_PUBLISHABLE_KEY: PUBLISHABLE_KEY,
     SUPABASE_SECRET_KEY,
-    GEOAPIFY_API_KEY: "geoapify_test_server_key",
     ADDRESS_RATE_LIMITER: { limit: async () => ({ success: true }) },
     ROUTE_RATE_LIMITER: { limit: async () => ({ success: true }) },
     MAP_TILE_RATE_LIMITER: { limit: async () => ({ success: true }) },

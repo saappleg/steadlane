@@ -10,10 +10,15 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -65,6 +70,8 @@ import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import androidx.lifecycle.Lifecycle
@@ -164,6 +171,13 @@ internal fun RideDetailScreen(
     var ratingBusy by rememberSaveable(bookingId) { mutableStateOf(false) }
     var ratingError by rememberSaveable(bookingId) { mutableStateOf<String?>(null) }
     var rideDetailsExpanded by rememberSaveable(bookingId) { mutableStateOf(false) }
+    var mapExpanded by rememberSaveable(bookingId) { mutableStateOf(false) }
+    val savedPlacesStore = remember(context) { SavedPlacesStore(context) }
+    var savedPlaceTarget by rememberSaveable(bookingId) { mutableStateOf<String?>(null) }
+    var savedPlaceLabel by rememberSaveable(bookingId) { mutableStateOf("") }
+    var savedPlaceDialogError by remember { mutableStateOf<String?>(null) }
+    var savedPlaceBusy by remember(bookingId) { mutableStateOf(false) }
+    var savedPlaceMessage by rememberSaveable(bookingId) { mutableStateOf<String?>(null) }
 
     fun refreshRide() {
         loading = true
@@ -331,10 +345,16 @@ internal fun RideDetailScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text(translate(language, "ACTIVE RIDE", "VIAJE ACTIVO"), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
                         Text(statusLabel(ride.status, ride.driverOnOtherRideAt), style = MaterialTheme.typography.headlineSmall)
                     }
+                    TextButton(
+                        onClick = { mapExpanded = true },
+                        modifier = Modifier.height(48.dp).semantics {
+                            contentDescription = translate(language, "Open large map", "Abrir mapa grande")
+                        },
+                    ) { Text(translate(language, "Large map", "Mapa grande")) }
                 }
             } else {
                 ScreenHeading(translate(language, "Ride", "Viaje"), translate(language, "Ride details", "Detalles del viaje"), translate(language, "Review the status, route, and payment record for this ride.", "Revisa el estado, la ruta y el registro de pago de este viaje."))
@@ -392,39 +412,79 @@ internal fun RideDetailScreen(
                     driverLocation = tracking?.location?.let { now.steadlane.app.data.MapLocation(it.latitude, it.longitude) },
                     mapDescription = translate(language, "Map showing the ride route${if (tracking?.location != null) " and the driver's latest shared location" else ""}.", "Mapa que muestra la ruta del viaje${if (tracking?.location != null) " y la última ubicación compartida del conductor" else ""}."),
                     heightDp = responsiveMapHeightDp(maxDp = if (mapLedActiveRide) 400 else 360),
+                    showControls = mapLedActiveRide,
                     overlay = if (liveTrackActive && graph.config.driverTrackingEnabled) {
                         {
-                            tracking?.let { liveTracking ->
-                                FrostedOverlayPanel(
-                                    blurEnabled = backdropBlurEnabled,
-                                    modifier = Modifier.align(Alignment.BottomStart).padding(12.dp).widthIn(max = 300.dp),
-                                ) {
-                                    Text(
-                                        liveTracking.driverName?.takeIf(String::isNotBlank)?.let { translate(language, "Driver · $it", "Conductor · $it") } ?: translate(language, "Driver assigned", "Conductor asignado"),
-                                        style = MaterialTheme.typography.titleMedium,
-                                    )
-                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        RideMetricWell(
-                                            label = translate(language, "To pickup", "A la recogida"),
-                                            value = formatDistance(liveTracking.distanceMeters),
-                                            modifier = Modifier.weight(1f),
-                                        )
-                                        RideMetricWell(
-                                            label = translate(language, "Arrival estimate", "Llegada estimada"),
-                                            value = formatEta(liveTracking.etaSeconds),
-                                            modifier = Modifier.weight(1f),
-                                        )
-                                    }
-                                    Text(
-                                        liveTracking.location?.let { translate(language, "Location updated ${formatRideTime(it.recordedAt)}", "Ubicación actualizada ${formatRideTime(it.recordedAt)}") } ?: translate(language, "Waiting for the driver to share a location.", "Esperando a que el conductor comparta su ubicación."),
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                }
-                            }
+                            LiveRideMapOverlay(
+                                tracking = tracking,
+                                language = language,
+                                blurEnabled = backdropBlurEnabled,
+                                modifier = Modifier.align(Alignment.BottomStart).padding(12.dp).widthIn(max = 300.dp),
+                            )
                         }
                     } else null,
                 )
+            }
+            val activeMapGeometry = ride.routeGeometry
+            if (mapExpanded && activeMapGeometry != null) {
+                Dialog(
+                    onDismissRequest = { mapExpanded = false },
+                    properties = DialogProperties(usePlatformDefaultWidth = false),
+                ) {
+                    Surface(
+                        modifier = Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing),
+                        color = MaterialTheme.colorScheme.background,
+                    ) {
+                        Column(modifier = Modifier.fillMaxSize()) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, top = 8.dp, bottom = 4.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text(
+                                        translate(language, "Live map", "Mapa en vivo"),
+                                        style = MaterialTheme.typography.titleLarge,
+                                        modifier = Modifier.semantics { heading() },
+                                    )
+                                    tracking?.let { liveTracking ->
+                                        Text(
+                                            statusLabel(liveTracking.status),
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                }
+                                TextButton(
+                                    onClick = { mapExpanded = false },
+                                    modifier = Modifier.height(48.dp),
+                                ) { Text(translate(language, "Close", "Cerrar")) }
+                            }
+                            Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                                RouteMapPanel(
+                                    graph = graph,
+                                    geometry = activeMapGeometry,
+                                    stops = ride.stops,
+                                    driverLocation = tracking?.location?.let { now.steadlane.app.data.MapLocation(it.latitude, it.longitude) },
+                                    mapDescription = translate(language, "Map showing the ride route${if (tracking?.location != null) " and the driver's latest shared location" else ""}.", "Mapa que muestra la ruta del viaje${if (tracking?.location != null) " y la última ubicación compartida del conductor" else ""}."),
+                                    fillHeight = true,
+                                    showControls = true,
+                                    modifier = Modifier.fillMaxSize(),
+                                    overlay = if (liveTrackActive && graph.config.driverTrackingEnabled) {
+                                        {
+                                            LiveRideMapOverlay(
+                                                tracking = tracking,
+                                                language = language,
+                                                blurEnabled = backdropBlurEnabled,
+                                                modifier = Modifier.align(Alignment.BottomStart).padding(12.dp).widthIn(max = 300.dp),
+                                            )
+                                        }
+                                    } else null,
+                                )
+                            }
+                        }
+                    }
+                }
             }
             SolidPanel {
                 if (!mapLedActiveRide) {
@@ -1099,11 +1159,182 @@ internal fun RideDetailScreen(
                     )
                 }
             }
+            val ownCompletedRide = !driverMode && ride.isOwnRequest == true && ride.status == "completed"
+            if (ownCompletedRide) {
+                SolidPanel {
+                    Text(
+                        translate(language, "Saved places", "Lugares guardados"),
+                        style = MaterialTheme.typography.titleLarge,
+                        modifier = Modifier.semantics { heading() },
+                    )
+                    Text(
+                        translate(language, "Save a pickup or destination from this ride for faster booking.", "Guarda una recogida o un destino de este viaje para reservar más rápido."),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    savedPlaceMessage?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary) }
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(
+                            onClick = {
+                                savedPlaceTarget = "pickup"
+                                savedPlaceLabel = ""
+                                savedPlaceDialogError = null
+                                savedPlaceMessage = null
+                            },
+                            modifier = Modifier.weight(1f).height(48.dp),
+                        ) { Text(translate(language, "Save pickup", "Guardar recogida")) }
+                        OutlinedButton(
+                            onClick = {
+                                savedPlaceTarget = "destination"
+                                savedPlaceLabel = ""
+                                savedPlaceDialogError = null
+                                savedPlaceMessage = null
+                            },
+                            modifier = Modifier.weight(1f).height(48.dp),
+                        ) { Text(translate(language, "Save destination", "Guardar destino")) }
+                    }
+                }
+                savedPlaceTarget?.let { target ->
+                    val isPickup = target == "pickup"
+                    val address = if (isPickup) ride.pickupLabel else ride.destinationLabel
+                    val geometry = ride.routeGeometry
+                    AlertDialog(
+                        onDismissRequest = {
+                            if (!savedPlaceBusy) {
+                                savedPlaceTarget = null
+                                savedPlaceDialogError = null
+                            }
+                        },
+                        title = {
+                            Text(
+                                if (isPickup) translate(language, "Save pickup", "Guardar recogida")
+                                else translate(language, "Save destination", "Guardar destino")
+                            )
+                        },
+                        text = {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text(address, style = MaterialTheme.typography.bodyMedium)
+                                OutlinedTextField(
+                                    value = savedPlaceLabel,
+                                    onValueChange = {
+                                        savedPlaceLabel = it.take(MAX_SAVED_PLACE_LABEL_LENGTH + 8)
+                                        savedPlaceDialogError = null
+                                    },
+                                    label = { Text(translate(language, "Label", "Etiqueta")) },
+                                    singleLine = true,
+                                    enabled = !savedPlaceBusy,
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                                Text(
+                                    translate(language, "Use a short name like Home or Work. You can save up to $MAX_SAVED_PLACES places.", "Usa un nombre corto como Casa o Trabajo. Puedes guardar hasta $MAX_SAVED_PLACES lugares."),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                savedPlaceDialogError?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error) }
+                                if (savedPlaceBusy) {
+                                    Text(translate(language, "Saving place…", "Guardando lugar…"), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                            }
+                        },
+                        confirmButton = {
+                            TextButton(
+                                onClick = {
+                                    val rawLabel = savedPlaceLabel
+                                    val normalizedLabel = normalizeSavedPlaceLabel(rawLabel)
+                                    if (normalizedLabel == null) {
+                                        savedPlaceDialogError = savedPlaceFailureMessage(language, SavedPlaceFailure.InvalidLabel)
+                                    } else {
+                                        val endpoint = rideEndpoint(geometry, forPickup = isPickup)
+                                        if (endpoint == null) {
+                                            savedPlaceDialogError = translate(language, "This ride does not have saved route details. Search for the address instead.", "Este viaje no tiene los datos de ruta guardados. Busca la dirección en su lugar.")
+                                        } else {
+                                            savedPlaceBusy = true
+                                            savedPlaceDialogError = null
+                                            scope.launch {
+                                                try {
+                                                    val place = graph.api.lookupCoordinates(endpoint.latitude, endpoint.longitude)
+                                                    val existing = savedPlacesStore.load()
+                                                    val failure = savedPlaceFailure(existing, rawLabel, place)
+                                                    if (failure != null) {
+                                                        savedPlaceDialogError = savedPlaceFailureMessage(language, failure)
+                                                    } else {
+                                                        val updated = addOrReplaceSavedPlace(existing, rawLabel, place)
+                                                        if (updated == null) {
+                                                            savedPlaceDialogError = savedPlaceFailureMessage(language, SavedPlaceFailure.InvalidPlace)
+                                                        } else {
+                                                            savedPlacesStore.save(updated)
+                                                            savedPlaceTarget = null
+                                                            savedPlaceLabel = ""
+                                                            savedPlaceMessage = translate(language, "Saved “$normalizedLabel”.", "Se guardó “$normalizedLabel”.")
+                                                        }
+                                                    }
+                                                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                                                    throw cancelled
+                                                } catch (cause: Exception) {
+                                                    val fallback = translate(language, "We couldn’t look up that place. Check your connection and try again.", "No pudimos buscar ese lugar. Revisa tu conexión e inténtalo de nuevo.")
+                                                    savedPlaceDialogError = (cause as? ApiException)?.message ?: fallback
+                                                } finally {
+                                                    savedPlaceBusy = false
+                                                }
+                                            }
+                                        }
+                                    }
+                                },
+                                enabled = !savedPlaceBusy,
+                                modifier = Modifier.height(48.dp),
+                            ) { Text(if (savedPlaceBusy) translate(language, "Saving…", "Guardando…") else translate(language, "Save", "Guardar")) }
+                        },
+                        dismissButton = {
+                            TextButton(
+                                onClick = {
+                                    savedPlaceTarget = null
+                                    savedPlaceDialogError = null
+                                },
+                                enabled = !savedPlaceBusy,
+                                modifier = Modifier.height(48.dp),
+                            ) { Text(translate(language, "Cancel", "Cancelar")) }
+                        },
+                    )
+                }
+            }
             if (!driverMode && ride.isOwnRequest == true) {
                 RideCompletionActions(graph, ride) { updated -> booking = updated }
             }
             TextButton(onClick = ::refreshRide, enabled = !loading, modifier = Modifier.height(48.dp)) { Text(translate(language, "Refresh ride details", "Actualizar detalles del viaje")) }
         }
+    }
+}
+
+@Composable
+private fun LiveRideMapOverlay(
+    tracking: RideTracking?,
+    language: AppLanguage,
+    blurEnabled: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val liveTracking = tracking ?: return
+    FrostedOverlayPanel(blurEnabled = blurEnabled, modifier = modifier) {
+        Text(
+            liveTracking.driverName?.takeIf(String::isNotBlank)?.let { translate(language, "Driver · $it", "Conductor · $it") } ?: translate(language, "Driver assigned", "Conductor asignado"),
+            style = MaterialTheme.typography.titleMedium,
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            RideMetricWell(
+                label = translate(language, "To pickup", "A la recogida"),
+                value = formatDistance(liveTracking.distanceMeters),
+                modifier = Modifier.weight(1f),
+            )
+            RideMetricWell(
+                label = translate(language, "Arrival estimate", "Llegada estimada"),
+                value = formatEta(liveTracking.etaSeconds),
+                modifier = Modifier.weight(1f),
+            )
+        }
+        Text(
+            liveTracking.location?.let { translate(language, "Location updated ${formatRideTime(it.recordedAt)}", "Ubicación actualizada ${formatRideTime(it.recordedAt)}") } ?: translate(language, "Waiting for the driver to share a location.", "Esperando a que el conductor comparta su ubicación."),
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
     }
 }
 

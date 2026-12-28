@@ -9,7 +9,7 @@ import worker from "../src/worker.js";
 const SUPABASE_URL = "https://steadlane-test.supabase.co";
 const PUBLISHABLE_KEY = "sb_publishable_test_public_key";
 const SUPABASE_SECRET_KEY = "sb_secret_test_server_key";
-const GEOAPIFY_API_KEY = "geoapify_test_server_key";
+const GOOGLE_MAPS_API_KEY = "test_google_maps_server_key";
 const STRIPE_SECRET_KEY = "sk_test_steadlane_test_worker_key_001";
 const STRIPE_WEBHOOK_SECRET = "whsec_steadlane_test_worker_secret_001";
 const STRIPE_PUBLISHABLE_KEY = "pk_test_steadlane_test_worker_publishable_key_001";
@@ -24,7 +24,7 @@ function makeEnv(overrides = {}) {
     SUPABASE_URL,
     SUPABASE_PUBLISHABLE_KEY: PUBLISHABLE_KEY,
     SUPABASE_SECRET_KEY,
-    GEOAPIFY_API_KEY,
+    GOOGLE_MAPS_API_KEY,
     RESEND_API_KEY,
     SUPPORT_ALERT_TO,
     ADDRESS_RATE_LIMITER: { limit: async () => ({ success: true }) },
@@ -65,6 +65,27 @@ function jsonResponse(value, status = 200) {
   return new Response(JSON.stringify(value), {
     status,
     headers: { "content-type": "application/json" },
+  });
+}
+
+function googlePlaceDetailsResponse({ address, latitude, longitude, state = "OH", country = "US" }) {
+  return jsonResponse({
+    formattedAddress: address,
+    location: { latitude, longitude },
+    addressComponents: [
+      { types: ["country"], shortText: country },
+      { types: ["administrative_area_level_1"], shortText: state },
+    ],
+  });
+}
+
+function googleRouteResponse(distanceMeters, durationSeconds, coordinates) {
+  return jsonResponse({
+    routes: [{
+      distanceMeters: Math.round(distanceMeters),
+      duration: `${durationSeconds}s`,
+      polyline: { geoJsonLinestring: { type: "LineString", coordinates } },
+    }],
   });
 }
 
@@ -153,7 +174,7 @@ test("GET /api/config exposes only the public Supabase URL and publishable key",
     webPushPublicKey: null,
   });
   assert.equal(JSON.stringify(payload).includes(SUPABASE_SECRET_KEY), false);
-  assert.equal(JSON.stringify(payload).includes(GEOAPIFY_API_KEY), false);
+  assert.equal(JSON.stringify(payload).includes(GOOGLE_MAPS_API_KEY), false);
 
   const bookingReady = await worker.fetch(apiRequest("/api/config"), makeEnv({ BOOKING_ENABLED: "true" }));
   assert.equal((await bookingReady.json()).bookingRequestsEnabled, false);
@@ -1068,44 +1089,24 @@ test("route quotes use provider metrics and server rates, then store the trusted
       });
     }
 
-    if (url.origin === "https://api.geoapify.com" && url.pathname === "/v2/place-details") {
-      assert.equal(url.searchParams.get("apiKey"), GEOAPIFY_API_KEY);
+    if (url.hostname === "places.googleapis.com") {
+      assert.equal(method, "GET");
+      assert.equal(headers.get("X-Goog-Api-Key"), GOOGLE_MAPS_API_KEY);
       assert.equal(headers.has("authorization"), false);
-      const placeId = url.searchParams.get("id");
-      const pickup = placeId === "pickup-place-001";
-      return jsonResponse({
-        features: [
-          {
-            properties: {
-              feature_type: "drive_10",
-              place_id: "unrelated-route-feature-099",
-              formatted: "Do not use this route feature",
-              lat: 35,
-              lon: -80,
-            },
-          },
-          {
-            properties: pickup
-              ? { feature_type: "details", place_id: "canonical-pickup-001", formatted: "Canonical Pickup, Cincinnati", lat: 39.1, lon: -84.5, country_code: "us", state_code: "OH" }
-              : { feature_type: "details", place_id: "canonical-destination-002", formatted: "Canonical Destination, Cincinnati", lat: 39.2, lon: -84.4, country_code: "us", state_code: "OH" },
-          },
-        ],
-      });
+      const placeId = url.pathname.split("/").at(-1);
+      return placeId === "pickup_place_001"
+        ? googlePlaceDetailsResponse({ address: "Canonical Pickup, Cincinnati", latitude: 39.1, longitude: -84.5 })
+        : googlePlaceDetailsResponse({ address: "Canonical Destination, Cincinnati", latitude: 39.2, longitude: -84.4 });
     }
 
-    if (url.origin === "https://api.geoapify.com" && url.pathname === "/v1/routing") {
-      assert.equal(url.searchParams.get("apiKey"), GEOAPIFY_API_KEY);
-      assert.equal(url.searchParams.get("waypoints"), "39.1,-84.5|39.2,-84.4");
+    if (url.href === "https://routes.googleapis.com/directions/v2:computeRoutes") {
+      assert.equal(method, "POST");
+      assert.equal(headers.get("X-Goog-Api-Key"), GOOGLE_MAPS_API_KEY);
       assert.equal(headers.has("authorization"), false);
-      return jsonResponse({
-        features: [{
-          properties: { distance: 16_093.44, time: 1_200 },
-          geometry: {
-            type: "LineString",
-            coordinates: [[-84.5, 39.1], [-84.45, 39.15], [-84.4, 39.2]],
-          },
-        }],
-      });
+      const routeBody = JSON.parse(init.body);
+      assert.deepEqual(routeBody.origin, { placeId: "pickup_place_001" });
+      assert.deepEqual(routeBody.destination, { placeId: "destination_place_002" });
+      return googleRouteResponse(16_093.44, 1_200, [[-84.5, 39.1], [-84.45, 39.15], [-84.4, 39.2]]);
     }
 
     if (url.origin === SUPABASE_URL && url.pathname === "/rest/v1/ride_quotes") {
@@ -1123,13 +1124,13 @@ test("route quotes use provider metrics and server rates, then store the trusted
     headers: { authorization: `Bearer ${USER_TOKEN}` },
     body: {
       pickup: {
-        placeId: "pickup-place-001",
+        placeId: "gp_pickup_place_001",
         label: "Client supplied fake pickup",
         lat: 1,
         lon: 2,
       },
       destination: {
-        placeId: "destination-place-002",
+        placeId: "gp_destination_place_002",
         label: "Client supplied fake destination",
         lat: 3,
         lon: 4,
@@ -1148,7 +1149,7 @@ test("route quotes use provider metrics and server rates, then store the trusted
   const storedQuote = JSON.parse(quoteInsert.body);
 
   assert.equal(response.status, 201);
-  assert.equal(payload.quote.route.distanceMiles, 10);
+  assert.ok(Math.abs(payload.quote.route.distanceMiles - 16093 / 1609.344) < 1e-9);
   assert.equal(payload.quote.route.durationMinutes, 20);
   assert.deepEqual(payload.quote.route.geometry, {
     type: "LineString",
@@ -1171,12 +1172,12 @@ test("route quotes use provider metrics and server rates, then store the trusted
   assert.equal(storedQuote.pickup_label, "Canonical Pickup, Cincinnati");
   assert.equal(storedQuote.destination_label, "Canonical Destination, Cincinnati");
   assert.equal(storedQuote.fare_total_cents, 2_800);
-  assert.equal(storedQuote.distance_miles, 10);
+  assert.ok(Math.abs(storedQuote.distance_miles - 16093 / 1609.344) < 1e-9);
   assert.equal(storedQuote.duration_minutes, 20);
   assert.equal(storedQuote.provisional, true);
   assert.equal(storedQuote.pricing_version, "sample-v4");
   assert.equal(storedQuote.route_geometry.type, "LineString");
-  assert.equal(calls.filter((call) => call.url.origin === "https://api.geoapify.com").length, 3);
+  assert.equal(calls.filter((call) => call.url.hostname === "places.googleapis.com" || call.url.hostname === "routes.googleapis.com").length, 3);
   assert.equal(calls.filter((call) => call.url.pathname === "/rest/v1/ride_quotes").length, 1);
 });
 
@@ -1194,23 +1195,16 @@ test("driver profiles can get authenticated route estimates while booking is dis
     if (url.origin === SUPABASE_URL && url.pathname === "/rest/v1/profiles") {
       return jsonResponse([{ id: USER_ID, role: "driver" }]);
     }
-    if (url.origin === "https://api.geoapify.com" && url.pathname === "/v2/place-details") {
-      const pickup = url.searchParams.get("id") === "disabled-pickup-001";
-      return jsonResponse({
-        features: [{
-          properties: pickup
-            ? { feature_type: "details", place_id: "disabled-pickup-001", formatted: "Pickup, Cincinnati", lat: 39.1, lon: -84.5, country_code: "us", state_code: "OH" }
-            : { feature_type: "details", place_id: "disabled-destination-002", formatted: "Destination, Cincinnati", lat: 39.2, lon: -84.4, country_code: "us", state_code: "OH" },
-        }],
+    if (url.hostname === "places.googleapis.com") {
+      const pickup = url.pathname.endsWith("disabled_pickup_001");
+      return googlePlaceDetailsResponse({
+        address: pickup ? "Pickup, Cincinnati" : "Destination, Cincinnati",
+        latitude: pickup ? 39.1 : 39.2,
+        longitude: pickup ? -84.5 : -84.4,
       });
     }
-    if (url.origin === "https://api.geoapify.com" && url.pathname === "/v1/routing") {
-      return jsonResponse({
-        features: [{
-          properties: { distance: 16_093.44, time: 1_200 },
-          geometry: { type: "LineString", coordinates: [[-84.5, 39.1], [-84.4, 39.2]] },
-        }],
-      });
+    if (url.href === "https://routes.googleapis.com/directions/v2:computeRoutes") {
+      return googleRouteResponse(16_093.44, 1_200, [[-84.5, 39.1], [-84.4, 39.2]]);
     }
     if (url.origin === SUPABASE_URL && url.pathname === "/rest/v1/ride_quotes") {
       quoteWrites += 1;
@@ -1224,8 +1218,8 @@ test("driver profiles can get authenticated route estimates while booking is dis
       method: "POST",
       headers: { authorization: `Bearer ${USER_TOKEN}` },
       body: {
-        pickup: { placeId: "disabled-pickup-001" },
-        destination: { placeId: "disabled-destination-002" },
+        pickup: { placeId: "gp_disabled_pickup_001" },
+        destination: { placeId: "gp_disabled_destination_002" },
         pickupAt: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
         passengerCount: 1,
       },
@@ -1240,7 +1234,7 @@ test("driver profiles can get authenticated route estimates while booking is dis
   assert.equal(payload.quote.bookingEligible, false);
   assert.equal(payload.quote.fare.bookable, true);
   assert.equal(quoteWrites, 0);
-  assert.equal(calls.filter(({ url }) => url.origin === "https://api.geoapify.com").length, 3);
+  assert.equal(calls.filter(({ url }) => url.hostname === "places.googleapis.com" || url.hostname === "routes.googleapis.com").length, 3);
 });
 
 test("anonymous route estimates work without Supabase and never persist a quote", async (t) => {
@@ -1248,23 +1242,16 @@ test("anonymous route estimates work without Supabase and never persist a quote"
   installFetchMock(t, async (input) => {
     const url = new URL(input);
     calls.push(url);
-    if (url.origin === "https://api.geoapify.com" && url.pathname === "/v2/place-details") {
-      const pickup = url.searchParams.get("id") === "guest-pickup-001";
-      return jsonResponse({
-        features: [{
-          properties: pickup
-            ? { feature_type: "details", place_id: "guest-pickup-001", formatted: "Guest pickup, Cincinnati", lat: 39.1, lon: -84.5, country_code: "us", state_code: "OH" }
-            : { feature_type: "details", place_id: "guest-destination-002", formatted: "Guest destination, Cincinnati", lat: 39.2, lon: -84.4, country_code: "us", state_code: "OH" },
-        }],
+    if (url.hostname === "places.googleapis.com") {
+      const pickup = url.pathname.endsWith("guest_pickup_001");
+      return googlePlaceDetailsResponse({
+        address: pickup ? "Guest pickup, Cincinnati" : "Guest destination, Cincinnati",
+        latitude: pickup ? 39.1 : 39.2,
+        longitude: pickup ? -84.5 : -84.4,
       });
     }
-    if (url.origin === "https://api.geoapify.com" && url.pathname === "/v1/routing") {
-      return jsonResponse({
-        features: [{
-          properties: { distance: 1_609.344, time: 60 },
-          geometry: { type: "LineString", coordinates: [[-84.5, 39.1], [-84.4, 39.2]] },
-        }],
-      });
+    if (url.href === "https://routes.googleapis.com/directions/v2:computeRoutes") {
+      return googleRouteResponse(1_609.344, 60, [[-84.5, 39.1], [-84.4, 39.2]]);
     }
     assert.fail(`Anonymous estimates must not call Supabase: ${url.href}`);
   });
@@ -1273,8 +1260,8 @@ test("anonymous route estimates work without Supabase and never persist a quote"
     apiRequest("/api/route-quote", {
       method: "POST",
       body: {
-        pickup: { placeId: "guest-pickup-001" },
-        destination: { placeId: "guest-destination-002" },
+        pickup: { placeId: "gp_guest_pickup_001" },
+        destination: { placeId: "gp_guest_destination_002" },
         pickupAt: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
         passengerCount: 1,
       },
@@ -1293,7 +1280,7 @@ test("anonymous route estimates work without Supabase and never persist a quote"
   assert.equal(calls.some((url) => url.origin === SUPABASE_URL), false);
 });
 
-test("route quotes retry an unreachable named place with the exact in-area Geoapify result", async (t) => {
+test("route quotes retry with coordinates when Google Routes returns no route for place IDs", async (t) => {
   const calls = [];
   let storedQuote;
   let routeCalls = 0;
@@ -1309,93 +1296,24 @@ test("route quotes retry an unreachable named place with the exact in-area Geoap
     if (url.origin === SUPABASE_URL && url.pathname === "/rest/v1/profiles") {
       return jsonResponse([{ id: USER_ID, role: "passenger", full_name: "Passenger Example", phone: "+1 555 0100" }]);
     }
-    if (url.origin === "https://api.geoapify.com" && url.pathname === "/v2/place-details") {
-      const airport = url.searchParams.get("id") === "cvg-airport-place-id-001";
-      return jsonResponse({
-        features: [{
-          properties: airport
-            ? {
-                feature_type: "details",
-                place_id: "canonical-cvg-airport-place-id-001",
-                formatted: "Cincinnati/Northern Kentucky International Airport, Hebron, KY",
-                lat: 39.0499064,
-                lon: -84.6651575,
-                country_code: "us",
-                state_code: "KY",
-                name: "Cincinnati/Northern Kentucky International Airport",
-                datasource: { sourcename: "openstreetmap", raw: { osm_type: "r", osm_id: 9267410 } },
-              }
-            : {
-                feature_type: "details",
-                place_id: "canonical-union-terminal-place-id-002",
-                formatted: "Cincinnati Union Terminal, Cincinnati, OH",
-                lat: 39.1099541,
-                lon: -84.5374729,
-                country_code: "us",
-                state_code: "OH",
-              },
-        }],
-      });
+    if (url.hostname === "places.googleapis.com") {
+      const airport = url.pathname.endsWith("cvg_airport_place_001");
+      return googlePlaceDetailsResponse(airport
+        ? { address: "Cincinnati/Northern Kentucky International Airport, Hebron, KY", latitude: 39.0499064, longitude: -84.6651575, state: "KY" }
+        : { address: "Cincinnati Union Terminal, Cincinnati, OH", latitude: 39.1099541, longitude: -84.5374729 });
     }
-    if (url.origin === "https://api.geoapify.com" && url.pathname === "/v1/routing") {
+    if (url.href === "https://routes.googleapis.com/directions/v2:computeRoutes") {
       routeCalls += 1;
+      const routeBody = JSON.parse(init.body);
       if (routeCalls === 1) {
-        assert.equal(url.searchParams.get("waypoints"), "39.0499064,-84.6651575|39.1099541,-84.5374729");
-        return jsonResponse({ statusCode: 400, error: "Bad Request", message: "No suitable edges near location. Please check waypoint coordinate order (lat/lon)." }, 400);
+        assert.deepEqual(routeBody.origin, { placeId: "cvg_airport_place_001" });
+        assert.deepEqual(routeBody.destination, { placeId: "union_terminal_place_002" });
+        return jsonResponse({ routes: [] });
       }
       assert.equal(routeCalls, 2);
-      assert.equal(url.searchParams.get("waypoints"), "39.0552484,-84.6561674|39.1099541,-84.5374729");
-      return jsonResponse({
-        features: [{
-          properties: { distance: 8_046.72, time: 600 },
-          geometry: { type: "LineString", coordinates: [[-84.6561674, 39.0552484], [-84.5374729, 39.1099541]] },
-        }],
-      });
-    }
-    if (url.origin === "https://api.geoapify.com" && url.pathname === "/v1/geocode/search") {
-      assert.equal(url.searchParams.get("name"), "Cincinnati/Northern Kentucky International Airport");
-      assert.equal(url.searchParams.get("type"), "amenity");
-      assert.equal(url.searchParams.get("filter"), "rect:-90,36,-80,42.2|countrycode:us");
-      assert.equal(url.searchParams.get("apiKey"), GEOAPIFY_API_KEY);
-      return jsonResponse({
-        features: [
-          {
-            properties: {
-              place_id: "cvg-airport-place-id-001",
-              formatted: "Same airport outside the service area",
-              lat: 40.5,
-              lon: -80.2,
-              country_code: "us",
-              state_code: "PA",
-              result_type: "amenity",
-            },
-          },
-          {
-            properties: {
-              place_id: "different-airport-place-id-999",
-              formatted: "Cincinnati/Northern Kentucky International Airport, Hebron, KY",
-              lat: 39.04,
-              lon: -84.66,
-              country_code: "us",
-              state_code: "KY",
-              result_type: "amenity",
-              datasource: { sourcename: "openstreetmap" },
-            },
-          },
-          {
-            properties: {
-              place_id: "cvg-airport-place-id-001",
-              formatted: "Cincinnati/Northern Kentucky International Airport, Hebron, KY",
-              lat: 39.0552484,
-              lon: -84.6561674,
-              country_code: "us",
-              state_code: "KY",
-              result_type: "amenity",
-              datasource: { sourcename: "openstreetmap" },
-            },
-          },
-        ],
-      });
+      assert.deepEqual(routeBody.origin, { location: { latLng: { latitude: 39.0499064, longitude: -84.6651575 } } });
+      assert.deepEqual(routeBody.destination, { location: { latLng: { latitude: 39.1099541, longitude: -84.5374729 } } });
+      return googleRouteResponse(8_046.72, 600, [[-84.6651575, 39.0499064], [-84.5374729, 39.1099541]]);
     }
     if (url.origin === SUPABASE_URL && url.pathname === "/rest/v1/ride_quotes") {
       assert.equal(method, "POST");
@@ -1411,8 +1329,8 @@ test("route quotes retry an unreachable named place with the exact in-area Geoap
       method: "POST",
       headers: { authorization: `Bearer ${USER_TOKEN}` },
       body: {
-        pickup: { placeId: "cvg-airport-place-id-001" },
-        destination: { placeId: "union-terminal-place-id-002" },
+        pickup: { placeId: "gp_cvg_airport_place_001" },
+        destination: { placeId: "gp_union_terminal_place_002" },
         pickupAt: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
         passengerCount: 1,
       },
@@ -1423,37 +1341,28 @@ test("route quotes retry an unreachable named place with the exact in-area Geoap
 
   assert.equal(response.status, 201);
   assert.equal(payload.quote.bookingEligible, true);
-  assert.equal(payload.quote.route.distanceMiles, 5);
-  assert.equal(storedQuote.pickup_latitude, 39.0552484);
-  assert.equal(storedQuote.pickup_longitude, -84.6561674);
+  assert.ok(Math.abs(payload.quote.route.distanceMiles - 8047 / 1609.344) < 1e-9);
+  assert.equal(storedQuote.pickup_latitude, 39.0499064);
+  assert.equal(storedQuote.pickup_longitude, -84.6651575);
   assert.equal(storedQuote.destination_latitude, 39.1099541);
   assert.equal(storedQuote.destination_longitude, -84.5374729);
-  assert.equal(calls.filter(({ url }) => url.pathname === "/v1/routing").length, 2);
-  assert.equal(calls.filter(({ url }) => url.pathname === "/v1/geocode/search").length, 1);
+  assert.equal(calls.filter(({ url }) => url.href === "https://routes.googleapis.com/directions/v2:computeRoutes").length, 2);
+  assert.equal(calls.filter(({ url }) => url.hostname === "places.googleapis.com").length, 2);
 });
 
-test("route quotes do not retry non-placement Geoapify errors", async (t) => {
+test("route quotes do not retry coordinates when Google Routes returns an error", async (t) => {
   let routeCalls = 0;
-  let nameSearchCalls = 0;
   installFetchMock(t, async (input) => {
     const url = new URL(input);
-    if (url.origin === "https://api.geoapify.com" && url.pathname === "/v2/place-details") {
-      const airport = url.searchParams.get("id") === "no-path-airport-place-id-001";
-      return jsonResponse({
-        features: [{
-          properties: airport
-            ? { feature_type: "details", place_id: "no-path-airport-place-id-001", formatted: "Airport, Hebron, KY", lat: 39.0499, lon: -84.6651, country_code: "us", state_code: "KY", name: "Airport" }
-            : { feature_type: "details", place_id: "no-path-destination-place-id-002", formatted: "Cincinnati, OH", lat: 39.1099, lon: -84.5374, country_code: "us", state_code: "OH" },
-        }],
-      });
+    if (url.hostname === "places.googleapis.com") {
+      const airport = url.pathname.endsWith("no_path_airport_001");
+      return googlePlaceDetailsResponse(airport
+        ? { address: "Airport, Hebron, KY", latitude: 39.0499, longitude: -84.6651, state: "KY" }
+        : { address: "Cincinnati, OH", latitude: 39.1099, longitude: -84.5374 });
     }
-    if (url.origin === "https://api.geoapify.com" && url.pathname === "/v1/routing") {
+    if (url.href === "https://routes.googleapis.com/directions/v2:computeRoutes") {
       routeCalls += 1;
-      return jsonResponse({ statusCode: 400, error: "Bad Request", message: "No path could be found for input." }, 400);
-    }
-    if (url.origin === "https://api.geoapify.com" && url.pathname === "/v1/geocode/search") {
-      nameSearchCalls += 1;
-      return jsonResponse({ features: [] });
+      return jsonResponse({ error: { message: "No route could be found." } }, 400);
     }
     assert.fail(`Unexpected request: ${url.href}`);
   });
@@ -1462,8 +1371,8 @@ test("route quotes do not retry non-placement Geoapify errors", async (t) => {
     apiRequest("/api/route-quote", {
       method: "POST",
       body: {
-        pickup: { placeId: "no-path-airport-place-id-001" },
-        destination: { placeId: "no-path-destination-place-id-002" },
+        pickup: { placeId: "gp_no_path_airport_001" },
+        destination: { placeId: "gp_no_path_destination_002" },
         pickupAt: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
         passengerCount: 1,
       },
@@ -1475,39 +1384,28 @@ test("route quotes do not retry non-placement Geoapify errors", async (t) => {
   assert.equal(response.status, 502);
   assert.equal(payload.error.code, "maps_unavailable");
   assert.equal(routeCalls, 1);
-  assert.equal(nameSearchCalls, 0);
 });
 
 test("multi-stop route estimates preserve stops, flatten route legs, and include the stop fee without opening bookings", async (t) => {
   const calls = [];
-  installFetchMock(t, async (input) => {
+  installFetchMock(t, async (input, init = {}) => {
     const url = new URL(input);
     calls.push(url);
-    if (url.origin === "https://api.geoapify.com" && url.pathname === "/v2/place-details") {
-      const placeId = url.searchParams.get("id");
+    if (url.hostname === "places.googleapis.com") {
+      const placeId = url.pathname.split("/").at(-1);
       const places = {
-        "guest-pickup-001": { formatted: "Pickup, Cincinnati", lat: 39.1, lon: -84.5, country_code: "us", state_code: "OH" },
-        "middle-stop-002": { formatted: "Stop, Covington", lat: 39.09, lon: -84.51, country_code: "us", state_code: "US-KY" },
-        "guest-destination-003": { formatted: "Destination, Lawrenceburg", lat: 39.09, lon: -84.86, country_code: "us", state_code: "IN" },
+        guest_pickup_001: { address: "Pickup, Cincinnati", latitude: 39.1, longitude: -84.5, state: "OH" },
+        middle_stop_002: { address: "Stop, Covington", latitude: 39.09, longitude: -84.51, state: "KY" },
+        guest_destination_003: { address: "Destination, Lawrenceburg", latitude: 39.09, longitude: -84.86, state: "IN" },
       };
-      const returnedPlaceId = placeId === "middle-stop-002" ? "canonical-middle-stop-002" : placeId;
-      return jsonResponse({ features: [{ properties: { feature_type: "details", place_id: returnedPlaceId, ...places[placeId] } }] });
+      return googlePlaceDetailsResponse(places[placeId]);
     }
-    if (url.origin === "https://api.geoapify.com" && url.pathname === "/v1/routing") {
-      assert.equal(url.searchParams.get("waypoints"), "39.1,-84.5|39.09,-84.51|39.09,-84.86");
-      assert.equal(url.searchParams.get("intermediate_waypoint_mode"), "stopover");
-      return jsonResponse({
-        features: [{
-          properties: { distance: 16_093.44, time: 1_200 },
-          geometry: {
-            type: "MultiLineString",
-            coordinates: [
-              [[-84.5, 39.1], [-84.51, 39.09]],
-              [[-84.51, 39.09], [-84.86, 39.09]],
-            ],
-          },
-        }],
-      });
+    if (url.href === "https://routes.googleapis.com/directions/v2:computeRoutes") {
+      const routeBody = JSON.parse(init.body);
+      assert.deepEqual(routeBody.origin, { placeId: "guest_pickup_001" });
+      assert.deepEqual(routeBody.intermediates, [{ placeId: "middle_stop_002" }]);
+      assert.deepEqual(routeBody.destination, { placeId: "guest_destination_003" });
+      return googleRouteResponse(16_093.44, 1_200, [[-84.5, 39.1], [-84.51, 39.09], [-84.86, 39.09]]);
     }
     assert.fail(`Unpriced public stop estimates must not persist in Supabase: ${url.href}`);
   });
@@ -1516,9 +1414,9 @@ test("multi-stop route estimates preserve stops, flatten route legs, and include
     apiRequest("/api/route-quote", {
       method: "POST",
       body: {
-        pickup: { placeId: "guest-pickup-001" },
-        stops: [{ placeId: "middle-stop-002" }],
-        destination: { placeId: "guest-destination-003" },
+        pickup: { placeId: "gp_guest_pickup_001" },
+        stops: [{ placeId: "gp_middle_stop_002" }],
+        destination: { placeId: "gp_guest_destination_003" },
         pickupAt: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
         passengerCount: 1,
       },
@@ -1529,7 +1427,7 @@ test("multi-stop route estimates preserve stops, flatten route legs, and include
 
   assert.equal(response.status, 200);
   assert.equal(payload.quote.stops.length, 1);
-  assert.equal(payload.quote.stops[0].placeId, "canonical-middle-stop-002");
+  assert.equal(payload.quote.stops[0].placeId, "gp_middle_stop_002");
   assert.equal(payload.quote.route.geometry.type, "LineString");
   assert.deepEqual(payload.quote.route.geometry.coordinates, [
     [-84.5, 39.1],
@@ -1545,40 +1443,28 @@ test("multi-stop route estimates preserve stops, flatten route legs, and include
   assert.equal(calls.length, 4);
 });
 
-test("public address autocomplete filters to Ohio, Kentucky, and Indiana without Supabase config", async (t) => {
-  const requests = [];
+test("public address autocomplete uses Google Places without Supabase config and filters out-of-area labels", async (t) => {
+  let upstreamCalls = 0;
   installFetchMock(t, async (input, init = {}) => {
+    upstreamCalls += 1;
     const url = new URL(input);
     const headers = new Headers(init.headers);
-    if (url.origin === "https://api.geoapify.com" && url.pathname === "/v1/geocode/autocomplete") {
-      requests.push(url.pathname);
-      const filter = url.searchParams.get("filter") || "";
-      assert.equal(filter, "rect:-90,36,-80,42.2|countrycode:us");
-      assert.equal(url.searchParams.get("bias"), null);
-      assert.equal(url.searchParams.get("format"), "geojson");
-      assert.equal(url.searchParams.get("limit"), "20");
-      assert.equal(url.searchParams.get("type"), null);
-      assert.equal(url.searchParams.get("apiKey"), GEOAPIFY_API_KEY);
-      assert.equal(headers.has("authorization"), false);
-      return jsonResponse({
-        features: [
-          { properties: { place_id: "illinois-result-001", formatted: "Chicago, IL", lat: 41.88, lon: -87.63, country_code: "us", state_code: "IL" } },
-          { properties: { place_id: "west-virginia-result-002", formatted: "Wheeling, WV", lat: 40.064, lon: -80.721, country_code: "us", state_code: "WV" } },
-          { properties: { place_id: "tennessee-result-003", formatted: "Nashville, TN", lat: 36.163, lon: -86.782, country_code: "us", state_code: "TN" } },
-          { properties: { place_id: "michigan-result-004", formatted: "Detroit, MI", lat: 42.331, lon: -83.046, country_code: "us", state_code: "MI" } },
-          { properties: { place_id: "virginia-result-005", formatted: "Bristol, VA", lat: 36.596, lon: -82.188, country_code: "us", state_code: "VA" } },
-          { properties: { place_id: "pennsylvania-result-006", formatted: "Erie, PA", lat: 42.129, lon: -80.085, country_code: "us", state_code: "PA" } },
-          { properties: { place_id: "ohio-result-001", formatted: "Cincinnati, OH", lat: 39.1, lon: -84.5, country_code: "us", state_code: "OH", result_type: "city" } },
-          { properties: { place_id: "kentucky-result-002", formatted: "Louisville, KY", lat: 38.25, lon: -85.75, country_code: "us", state_code: "US-KY" } },
-          { properties: { place_id: "indiana-result-003", formatted: "Indianapolis, IN", lat: 39.77, lon: -86.16, country_code: "us", state_code: "Indiana" } },
-          { properties: { place_id: "western-kentucky-result-004", formatted: "Paducah, KY", lat: 37.083, lon: -88.6, country_code: "us", state_code: "KY" } },
-          { properties: { place_id: "southern-kentucky-result-005", formatted: "South Fulton, KY", lat: 36.50, lon: -88.87, country_code: "us", state_code: "KY" } },
-          { properties: { place_id: "eastern-ohio-result-006", formatted: "East Liverpool, OH", lat: 40.63, lon: -80.57, country_code: "us", state_code: "OH" } },
-          { properties: { place_id: "missing-state-result-007", formatted: "Unverified address", lat: 39.1, lon: -84.5, country_code: "us" } },
-        ],
-      });
-    }
-    assert.fail(`Unexpected mocked request: ${url.href}`);
+    assert.equal(url.href, "https://places.googleapis.com/v1/places:autocomplete");
+    assert.equal(init.method, "POST");
+    assert.equal(headers.get("X-Goog-Api-Key"), GOOGLE_MAPS_API_KEY);
+    assert.equal(headers.has("authorization"), false);
+    const body = JSON.parse(init.body);
+    assert.equal(body.input, "Cincinnati");
+    assert.equal(body.languageCode, "en");
+    assert.deepEqual(body.includedRegionCodes, ["us"]);
+    assert.equal(body.locationRestriction.rectangle.low.latitude, 36);
+    assert.equal(body.locationRestriction.rectangle.high.longitude, -80);
+    return jsonResponse({
+      suggestions: [
+        { placePrediction: { placeId: "chicago12345", text: { text: "Chicago, IL, USA" } } },
+        { placePrediction: { placeId: "cinci12345", text: { text: "Cincinnati, OH, USA" }, structuredFormat: { mainText: { text: "Cincinnati" }, secondaryText: { text: "OH, USA" } } } },
+      ],
+    });
   });
 
   const response = await worker.fetch(
@@ -1588,34 +1474,31 @@ test("public address autocomplete filters to Ohio, Kentucky, and Indiana without
   const payload = await response.json();
 
   assert.equal(response.status, 200);
-  assert.deepEqual(payload.suggestions.map(({ placeId }) => placeId), [
-    "ohio-result-001",
-    "kentucky-result-002",
-    "indiana-result-003",
-    "western-kentucky-result-004",
-    "southern-kentucky-result-005",
-    "eastern-ohio-result-006",
-  ]);
-  assert.deepEqual(requests, ["/v1/geocode/autocomplete"]);
-  for (const suggestion of payload.suggestions) {
-    assert.ok(suggestion.lat >= 36 && suggestion.lat <= 42.2);
-    assert.ok(suggestion.lon >= -90 && suggestion.lon <= -80);
-  }
+  assert.deepEqual(payload.suggestions, [{ placeId: "gp_cinci12345", label: "Cincinnati, OH, USA" }]);
+  assert.equal(upstreamCalls, 1);
 });
 
-test("reverse address lookup turns coordinates into a service-area place", async (t) => {
-  installFetchMock(t, async (input) => {
+test("reverse address lookup uses Google Geocoding and returns a prefixed service-area place", async (t) => {
+  installFetchMock(t, async (input, init = {}) => {
     const url = new URL(input);
-    assert.equal(url.origin, "https://api.geoapify.com");
-    assert.equal(url.pathname, "/v1/geocode/reverse");
-    assert.equal(url.searchParams.get("lat"), "39.109900");
-    assert.equal(url.searchParams.get("lon"), "-84.537100");
-    assert.equal(url.searchParams.get("limit"), "1");
-    assert.equal(url.searchParams.get("apiKey"), GEOAPIFY_API_KEY);
+    assert.equal(url.origin, "https://maps.googleapis.com");
+    assert.equal(url.pathname, "/maps/api/geocode/json");
+    assert.equal(url.searchParams.get("latlng"), "39.109900,-84.537100");
+    assert.equal(url.searchParams.get("language"), "en");
+    assert.equal(url.searchParams.get("region"), "us");
+    assert.equal(url.searchParams.get("key"), GOOGLE_MAPS_API_KEY);
+    assert.equal(new Headers(init.headers).has("authorization"), false);
     return jsonResponse({
-      features: [
-        { properties: { place_id: "reverse-ohio-001", formatted: "1301 Western Ave, Cincinnati, OH 45203, USA", lat: 39.1099, lon: -84.5371, country_code: "us", state_code: "OH" } },
-      ],
+      status: "OK",
+      results: [{
+        place_id: "reverse_ohio_001",
+        formatted_address: "1301 Western Ave, Cincinnati, OH 45203, USA",
+        geometry: { location: { lat: 39.1099, lng: -84.5371 } },
+        address_components: [
+          { types: ["country"], short_name: "US" },
+          { types: ["administrative_area_level_1"], short_name: "OH", long_name: "Ohio" },
+        ],
+      }],
     });
   });
   const response = await worker.fetch(apiRequest("/api/address/reverse?lat=39.1099&lon=-84.5371"), makeEnv());
@@ -1623,7 +1506,7 @@ test("reverse address lookup turns coordinates into a service-area place", async
   assert.equal(response.status, 200);
   assert.deepEqual(payload, {
     place: {
-      placeId: "reverse-ohio-001",
+      placeId: "gp_reverse_ohio_001",
       label: "1301 Western Ave, Cincinnati, OH 45203, USA",
       latitude: 39.1099,
       longitude: -84.5371,
@@ -1636,11 +1519,19 @@ test("reverse address lookup rejects bad coordinates and locations outside the s
   installFetchMock(t, async (input) => {
     calls += 1;
     const url = new URL(input);
-    assert.equal(url.pathname, "/v1/geocode/reverse");
+    assert.equal(url.hostname, "maps.googleapis.com");
+    assert.equal(url.pathname, "/maps/api/geocode/json");
     return jsonResponse({
-      features: [
-        { properties: { place_id: "reverse-illinois-001", formatted: "233 S Wacker Dr, Chicago, IL 60606, USA", lat: 41.8789, lon: -87.6359, country_code: "us", state_code: "IL" } },
-      ],
+      status: "OK",
+      results: [{
+        place_id: "reverse_illinois_001",
+        formatted_address: "233 S Wacker Dr, Chicago, IL 60606, USA",
+        geometry: { location: { lat: 41.8789, lng: -87.6359 } },
+        address_components: [
+          { types: ["country"], short_name: "US" },
+          { types: ["administrative_area_level_1"], short_name: "IL", long_name: "Illinois" },
+        ],
+      }],
     });
   });
   const bad = await worker.fetch(apiRequest("/api/address/reverse?lat=abc&lon=-84.5"), makeEnv());
@@ -1651,441 +1542,6 @@ test("reverse address lookup rejects bad coordinates and locations outside the s
   assert.equal(outside.status, 422);
   assert.equal((await outside.json()).error.code, "outside_service_area");
   assert.equal(calls, 1);
-});
-
-test("named-place search finds the Cincinnati airport and filters other states", async (t) => {
-  const requests = [];
-  installFetchMock(t, async (input) => {
-    const url = new URL(input);
-    requests.push({
-      pathname: url.pathname,
-      text: url.searchParams.get("text"),
-      name: url.searchParams.get("name"),
-      type: url.searchParams.get("type"),
-      limit: url.searchParams.get("limit"),
-      filter: url.searchParams.get("filter"),
-    });
-    assert.equal(url.searchParams.get("filter"), "rect:-90,36,-80,42.2|countrycode:us");
-    assert.equal(url.searchParams.get("format"), "geojson");
-    assert.equal(url.searchParams.get("apiKey"), GEOAPIFY_API_KEY);
-    if (requests.length === 1) {
-      assert.equal(url.pathname, "/v1/geocode/autocomplete");
-      assert.equal(url.searchParams.get("text"), "CVG airport in Cincinnati/Hebron KY");
-      assert.equal(url.searchParams.get("name"), null);
-      assert.equal(url.searchParams.get("type"), null);
-      assert.equal(url.searchParams.get("limit"), "20");
-      return jsonResponse({
-        features: [
-          {
-            properties: {
-              place_id: "cvg-fire-station-place-id",
-              formatted: "CVG Airport Fire Station #2, Clay Drive, Boone County, KY 41025, United States",
-              lat: 39.0623537,
-              lon: -84.6649254,
-              country_code: "us",
-              state_code: "KY",
-              result_type: "amenity",
-            },
-          },
-        ],
-      });
-    }
-    assert.equal(url.pathname, "/v1/geocode/search");
-    assert.equal(url.searchParams.get("text"), null);
-    assert.equal(url.searchParams.get("name"), "Cincinnati/Northern Kentucky International Airport");
-    assert.equal(url.searchParams.get("type"), "amenity");
-    assert.equal(url.searchParams.get("limit"), "10");
-    return jsonResponse({
-      features: [
-        {
-          properties: {
-            place_id: "cincinnati-nky-airport-place-id",
-            formatted: "Cincinnati/Northern Kentucky International Airport, Wendell Ford Boulevard, Boone County, KY 41025, United States of America",
-            lat: 39.0552484,
-            lon: -84.6561674,
-            country_code: "us",
-            state_code: "KY",
-          },
-        },
-        {
-          properties: {
-            place_id: "cvg-fire-station-place-id",
-            formatted: "CVG Airport Fire Station #2, Clay Drive, Boone County, KY 41025, United States",
-            lat: 39.0623537,
-            lon: -84.6649254,
-            country_code: "us",
-            state_code: "KY",
-          },
-        },
-        {
-          properties: {
-            place_id: "pittsburgh-airport-place-id",
-            formatted: "Pittsburgh International Airport, Pittsburgh, PA, United States",
-            lat: 40.4961,
-            lon: -80.2567,
-            country_code: "us",
-            state_code: "PA",
-          },
-        },
-      ],
-    });
-  });
-
-  const response = await worker.fetch(
-    apiRequest("/api/address?q=CVG%20airport%20in%20Cincinnati%2FHebron%20KY"),
-    makeEnv({ SUPABASE_URL: "", SUPABASE_PUBLISHABLE_KEY: "", SUPABASE_SECRET_KEY: undefined }),
-  );
-  const payload = await response.json();
-
-  assert.equal(response.status, 200);
-  assert.deepEqual(payload.suggestions, [
-    {
-      placeId: "cincinnati-nky-airport-place-id",
-      label: "Cincinnati/Northern Kentucky International Airport, Wendell Ford Boulevard, Boone County, KY 41025, United States of America",
-      lat: 39.0552484,
-      lon: -84.6561674,
-    },
-    {
-      placeId: "cvg-fire-station-place-id",
-      label: "CVG Airport Fire Station #2, Clay Drive, Boone County, KY 41025, United States",
-      lat: 39.0623537,
-      lon: -84.6649254,
-    },
-  ]);
-  assert.deepEqual(requests, [
-    {
-      pathname: "/v1/geocode/autocomplete",
-      text: "CVG airport in Cincinnati/Hebron KY",
-      name: null,
-      type: null,
-      limit: "20",
-      filter: "rect:-90,36,-80,42.2|countrycode:us",
-    },
-    {
-      pathname: "/v1/geocode/search",
-      text: null,
-      name: "Cincinnati/Northern Kentucky International Airport",
-      type: "amenity",
-      limit: "10",
-      filter: "rect:-90,36,-80,42.2|countrycode:us",
-    },
-  ]);
-});
-
-test("CVG alias prioritizes the airport and keeps other in-area suggestions", async (t) => {
-  const requests = [];
-  installFetchMock(t, async (input) => {
-    const url = new URL(input);
-    requests.push(url);
-    assert.equal(url.searchParams.get("filter"), "rect:-90,36,-80,42.2|countrycode:us");
-    assert.equal(url.searchParams.get("format"), "geojson");
-    assert.equal(url.searchParams.get("apiKey"), GEOAPIFY_API_KEY);
-    if (url.pathname === "/v1/geocode/autocomplete") {
-      assert.equal(url.searchParams.get("text"), "CVG");
-      assert.equal(url.searchParams.get("name"), null);
-      return jsonResponse({
-        features: [
-          {
-            properties: {
-              place_id: "cvg-terminal-road-place-id",
-              formatted: "CVG Terminal Road, Boone County, KY, United States",
-              lat: 39.058,
-              lon: -84.662,
-              country_code: "us",
-              state_code: "KY",
-              result_type: "building",
-            },
-          },
-        ],
-      });
-    }
-    assert.equal(url.pathname, "/v1/geocode/search");
-    assert.equal(url.searchParams.get("text"), null);
-    assert.equal(url.searchParams.get("name"), "Cincinnati/Northern Kentucky International Airport");
-    assert.equal(url.searchParams.get("type"), "amenity");
-    return jsonResponse({
-      features: [
-        {
-          properties: {
-            place_id: "cvg-fire-station-place-id",
-            formatted: "CVG Airport Fire Station #2, Clay Drive, Boone County, KY 41025, United States",
-            lat: 39.0623537,
-            lon: -84.6649254,
-            country_code: "us",
-            state_code: "KY",
-          },
-        },
-        {
-          properties: {
-            place_id: "cincinnati-nky-airport-place-id",
-            formatted: "Cincinnati/Northern Kentucky International Airport, Wendell Ford Boulevard, Boone County, KY 41025, United States of America",
-            lat: 39.0552484,
-            lon: -84.6561674,
-            country_code: "us",
-            state_code: "KY",
-          },
-        },
-        {
-          properties: {
-            place_id: "pittsburgh-airport-place-id",
-            formatted: "Pittsburgh International Airport, Pittsburgh, PA, United States",
-            lat: 40.4961,
-            lon: -80.2567,
-            country_code: "us",
-            state_code: "PA",
-          },
-        },
-      ],
-    });
-  });
-
-  const response = await worker.fetch(
-    apiRequest("/api/address?q=CVG"),
-    makeEnv({ SUPABASE_URL: "", SUPABASE_PUBLISHABLE_KEY: "", SUPABASE_SECRET_KEY: undefined }),
-  );
-  const payload = await response.json();
-
-  assert.equal(response.status, 200);
-  assert.deepEqual(payload.suggestions.map(({ placeId }) => placeId), [
-    "cincinnati-nky-airport-place-id",
-    "cvg-fire-station-place-id",
-    "cvg-terminal-road-place-id",
-  ]);
-  assert.match(payload.suggestions[0].label, /^Cincinnati\/Northern Kentucky International Airport,/);
-  assert.equal(payload.suggestions.some(({ placeId }) => placeId === "pittsburgh-airport-place-id"), false);
-  assert.deepEqual(requests.map((url) => url.pathname), [
-    "/v1/geocode/autocomplete",
-    "/v1/geocode/search",
-  ]);
-});
-
-test("CVG alias falls back to an exact official-name search and keeps other suggestions", async (t) => {
-  const requests = [];
-  installFetchMock(t, async (input) => {
-    const url = new URL(input);
-    requests.push({
-      pathname: url.pathname,
-      text: url.searchParams.get("text"),
-      name: url.searchParams.get("name"),
-      type: url.searchParams.get("type"),
-      limit: url.searchParams.get("limit"),
-    });
-    assert.equal(url.searchParams.get("filter"), "rect:-90,36,-80,42.2|countrycode:us");
-    assert.equal(url.searchParams.get("format"), "geojson");
-    assert.equal(url.searchParams.get("apiKey"), GEOAPIFY_API_KEY);
-
-    if (requests.length === 1) {
-      assert.equal(url.pathname, "/v1/geocode/autocomplete");
-      return jsonResponse({
-        features: [{
-          properties: {
-            place_id: "cvg-parking-place-id",
-            formatted: "CVG Parking Garage, Hebron, KY, United States",
-            lat: 39.055,
-            lon: -84.66,
-            country_code: "us",
-            state_code: "KY",
-          },
-        }],
-      });
-    }
-    if (requests.length === 2) {
-      assert.equal(url.pathname, "/v1/geocode/search");
-      assert.equal(url.searchParams.get("text"), null);
-      assert.equal(url.searchParams.get("name"), "Cincinnati/Northern Kentucky International Airport");
-      return jsonResponse({
-        features: [{
-          properties: {
-            place_id: "cvg-fire-station-place-id",
-            formatted: "CVG Airport Fire Station #2, Hebron, KY, United States",
-            lat: 39.062,
-            lon: -84.665,
-            country_code: "us",
-            state_code: "KY",
-          },
-        }],
-      });
-    }
-
-    assert.equal(requests.length, 3);
-    assert.equal(url.pathname, "/v1/geocode/search");
-    assert.equal(url.searchParams.get("text"), "Cincinnati/Northern Kentucky International Airport");
-    assert.equal(url.searchParams.get("name"), null);
-    assert.equal(url.searchParams.get("type"), null);
-    return jsonResponse({
-      features: [
-        {
-          properties: {
-            place_id: "cincinnati-nky-airport-place-id",
-            formatted: "Cincinnati/Northern Kentucky International Airport, Hebron, KY, United States",
-            lat: 39.0552,
-            lon: -84.6562,
-            country_code: "us",
-            state_code: "KY",
-          },
-        },
-        {
-          properties: {
-            place_id: "cvg-fire-station-place-id",
-            formatted: "CVG Airport Fire Station #2, Hebron, KY, United States",
-            lat: 39.062,
-            lon: -84.665,
-            country_code: "us",
-            state_code: "KY",
-          },
-        },
-        {
-          properties: {
-            place_id: "outside-service-area-airport",
-            formatted: "Pittsburgh International Airport, Pittsburgh, PA, United States",
-            lat: 40.4961,
-            lon: -80.2567,
-            country_code: "us",
-            state_code: "PA",
-          },
-        },
-      ],
-    });
-  });
-
-  const response = await worker.fetch(
-    apiRequest("/api/address?q=CVG"),
-    makeEnv({ SUPABASE_URL: "", SUPABASE_PUBLISHABLE_KEY: "", SUPABASE_SECRET_KEY: undefined }),
-  );
-  const payload = await response.json();
-
-  assert.equal(response.status, 200);
-  assert.deepEqual(payload.suggestions.map(({ placeId }) => placeId), [
-    "cincinnati-nky-airport-place-id",
-    "cvg-fire-station-place-id",
-    "cvg-parking-place-id",
-  ]);
-  assert.match(payload.suggestions[0].label, /^Cincinnati\/Northern Kentucky International Airport,/);
-  assert.equal(payload.suggestions.some(({ placeId }) => placeId === "outside-service-area-airport"), false);
-  assert.deepEqual(requests, [
-    {
-      pathname: "/v1/geocode/autocomplete",
-      text: "CVG",
-      name: null,
-      type: null,
-      limit: "20",
-    },
-    {
-      pathname: "/v1/geocode/search",
-      text: null,
-      name: "Cincinnati/Northern Kentucky International Airport",
-      type: "amenity",
-      limit: "10",
-    },
-    {
-      pathname: "/v1/geocode/search",
-      text: "Cincinnati/Northern Kentucky International Airport",
-      name: null,
-      type: null,
-      limit: "20",
-    },
-  ]);
-});
-
-test("named-place search removes only the trailing location qualifier", async (t) => {
-  const requests = [];
-  installFetchMock(t, async (input) => {
-    const url = new URL(input);
-    requests.push(url);
-    assert.equal(url.searchParams.get("filter"), "rect:-90,36,-80,42.2|countrycode:us");
-    assert.equal(url.searchParams.get("format"), "geojson");
-    assert.equal(url.searchParams.get("apiKey"), GEOAPIFY_API_KEY);
-    if (url.pathname === "/v1/geocode/autocomplete") {
-      assert.equal(url.searchParams.get("text"), "Hole in the Wall in Newport KY");
-      return jsonResponse({ features: [] });
-    }
-    assert.equal(url.pathname, "/v1/geocode/search");
-    assert.equal(url.searchParams.get("text"), null);
-    assert.equal(url.searchParams.get("name"), "Hole in the Wall");
-    assert.equal(url.searchParams.get("type"), "amenity");
-    return jsonResponse({
-      features: [
-        {
-          properties: {
-            place_id: "hole-in-the-wall-newport-place-id",
-            formatted: "Hole in the Wall, Newport, KY, United States",
-            lat: 38.9517,
-            lon: -84.3491,
-            country_code: "us",
-            state_code: "KY",
-          },
-        },
-      ],
-    });
-  });
-
-  const response = await worker.fetch(
-    apiRequest("/api/address?q=Hole%20in%20the%20Wall%20in%20Newport%20KY"),
-    makeEnv({ SUPABASE_URL: "", SUPABASE_PUBLISHABLE_KEY: "", SUPABASE_SECRET_KEY: undefined }),
-  );
-  const payload = await response.json();
-
-  assert.equal(response.status, 200);
-  assert.equal(payload.suggestions[0]?.label, "Hole in the Wall, Newport, KY, United States");
-  assert.deepEqual(requests.map((url) => url.pathname), ["/v1/geocode/autocomplete", "/v1/geocode/search"]);
-});
-
-test("explicit full address search uses Geoapify geocoding and keeps the state filter", async (t) => {
-  const requests = [];
-  installFetchMock(t, async (input) => {
-    const url = new URL(input);
-    requests.push(url);
-    assert.equal(url.origin, "https://api.geoapify.com");
-    assert.equal(url.searchParams.get("text"), "3214 Goodwin Schoolhouse");
-    assert.equal(url.pathname, "/v1/geocode/search");
-    assert.equal(url.searchParams.get("filter"), "rect:-90,36,-80,42.2|countrycode:us");
-    assert.equal(url.searchParams.get("format"), "geojson");
-    assert.equal(url.searchParams.get("limit"), "20");
-    assert.equal(url.searchParams.get("name"), null);
-    assert.equal(url.searchParams.get("type"), null);
-    assert.equal(url.searchParams.get("apiKey"), GEOAPIFY_API_KEY);
-    return jsonResponse({
-      features: [
-        {
-          properties: {
-            place_id: "goodwin-schoolhouse-result-001",
-            formatted: "3214 Goodwin Schoolhouse Road, Ohio, United States",
-            lat: 39.1,
-            lon: -84.5,
-            country_code: "us",
-            state: "Ohio",
-          },
-        },
-        {
-          properties: {
-            place_id: "outside-service-area-result-001",
-            formatted: "3214 Goodwin Schoolhouse Road, Pennsylvania, United States",
-            lat: 41.9,
-            lon: -77.7,
-            country_code: "us",
-            state_code: "PA",
-          },
-        },
-      ],
-    });
-  });
-
-  const response = await worker.fetch(
-    apiRequest("/api/address?q=3214%20Goodwin%20Schoolhouse&mode=full"),
-    makeEnv({ SUPABASE_URL: "", SUPABASE_PUBLISHABLE_KEY: "", SUPABASE_SECRET_KEY: undefined }),
-  );
-  const payload = await response.json();
-
-  assert.equal(response.status, 200);
-  assert.deepEqual(payload.suggestions, [
-    {
-      placeId: "goodwin-schoolhouse-result-001",
-      label: "3214 Goodwin Schoolhouse Road, Ohio, United States",
-      lat: 39.1,
-      lon: -84.5,
-    },
-  ]);
-  assert.deepEqual(requests.map((url) => url.pathname), ["/v1/geocode/search"]);
 });
 
 test("driver availability reads and saves normalized weekly windows through the caller token", async (t) => {
@@ -2240,7 +1696,7 @@ test("public address, route, and map endpoints enforce their IP limiters", async
   const requests = [
     apiRequest("/api/address?q=Cincinnati", { headers: { "cf-connecting-ip": "203.0.113.8" } }),
     apiRequest("/api/route-quote", { method: "POST", headers: { "cf-connecting-ip": "203.0.113.8" }, body: {} }),
-    apiRequest("/api/map/10/1/1.png", { headers: { "cf-connecting-ip": "203.0.113.8" } }),
+    apiRequest("/api/map/static?lat=39.1&lng=-84.5&zoom=13&width=400&height=240", { headers: { "cf-connecting-ip": "203.0.113.8" } }),
   ];
 
   for (const request of requests) {
@@ -2273,19 +1729,15 @@ test("route quotes reject canonical addresses outside Ohio, Kentucky, and Indian
         phone: "+1 555 0100",
       }]);
     }
-    if (url.origin === "https://api.geoapify.com" && url.pathname === "/v2/place-details") {
-      const pickup = url.searchParams.get("id") === "outside-place-001";
-      return jsonResponse({
-        features: [{
-          properties: pickup
-            ? { feature_type: "details", place_id: "outside-place-001", formatted: "Chicago, IL", lat: 41.88, lon: -87.63, country_code: "us", state_code: "IL" }
-            : { feature_type: "details", place_id: "inside-place-002", formatted: "Cincinnati, OH", lat: 39.2, lon: -84.4, country_code: "us", state_code: "OH" },
-        }],
-      });
+    if (url.hostname === "places.googleapis.com") {
+      const pickup = url.pathname.endsWith("outside_place_001");
+      return googlePlaceDetailsResponse(pickup
+        ? { address: "Chicago, IL", latitude: 41.88, longitude: -87.63, state: "IL" }
+        : { address: "Cincinnati, OH", latitude: 39.2, longitude: -84.4 });
     }
-    if (url.origin === "https://api.geoapify.com" && url.pathname === "/v1/routing") {
+    if (url.href === "https://routes.googleapis.com/directions/v2:computeRoutes") {
       routeCalls += 1;
-      return jsonResponse({ features: [] });
+      return jsonResponse({ routes: [] });
     }
     if (url.origin === SUPABASE_URL && url.pathname === "/rest/v1/ride_quotes") {
       quoteWrites += 1;
@@ -2299,8 +1751,8 @@ test("route quotes reject canonical addresses outside Ohio, Kentucky, and Indian
       method: "POST",
       headers: { authorization: `Bearer ${USER_TOKEN}` },
       body: {
-        pickup: { placeId: "outside-place-001" },
-        destination: { placeId: "inside-place-002" },
+        pickup: { placeId: "gp_outside_place_001" },
+        destination: { placeId: "gp_inside_place_002" },
         pickupAt: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
         passengerCount: 1,
       },
@@ -4568,7 +4020,7 @@ test("driver-access migration keeps submissions private and approval owner-attes
   assert.match(sql, /grant execute on function public\.admin_review_driver_access_application\(uuid, text, boolean\)\s+to authenticated/);
 });
 
-test("driver pickup road estimates use the submitted point only for Geoapify and never persist it", async (t) => {
+test("driver pickup road estimates use the submitted point only for Google Routes and never persist it", async (t) => {
   const bookingId = "22222222-2222-4222-8222-222222222222";
   const calls = [];
   installFetchMock(t, async (input, init = {}) => {
@@ -4589,12 +4041,12 @@ test("driver pickup road estimates use the submitted point only for Geoapify and
         pickup_distance_miles: null, pickup_rate_per_mile: 0.25, pickup_fee_cents: 0, pickup_fee_approved_at: null,
       }]);
     }
-    if (url.origin === "https://api.geoapify.com" && url.pathname === "/v1/routing") {
-      assert.equal(url.searchParams.get("waypoints"), "39.1,-84.5|39.2,-84.4");
-      return jsonResponse({ features: [{
-        properties: { distance: 4_800, time: 420.1 },
-        geometry: { type: "LineString", coordinates: [[-84.5, 39.1], [-84.4, 39.2]] },
-      }] });
+    if (url.href === "https://routes.googleapis.com/directions/v2:computeRoutes") {
+      assert.equal(new Headers(init.headers).get("X-Goog-Api-Key"), GOOGLE_MAPS_API_KEY);
+      const routeBody = JSON.parse(init.body);
+      assert.deepEqual(routeBody.origin, { location: { latLng: { latitude: 39.1, longitude: -84.5 } } });
+      assert.deepEqual(routeBody.destination, { location: { latLng: { latitude: 39.2, longitude: -84.4 } } });
+      return googleRouteResponse(4_800, 420.1, [[-84.5, 39.1], [-84.4, 39.2]]);
     }
     assert.fail(`Unexpected request: ${url.href}`);
   });
@@ -5582,7 +5034,8 @@ test("PWA service worker and app include opt-in driver-status notifications", as
   assert.match(html, /id="ride-tracking-alerts"/);
   assert.match(app, /maybeNotifyRideStatus/);
   assert.match(app, /webPushSavedSignature/);
-  assert.match(app, /if \(\$\("#passenger-history-panel"\)\.hidden && !areRideAlertsEnabled\(\)\) return;/);
+  assert.match(app, /if \(document\.hidden \|\| !navigator\.onLine \|\| passengerView\.hidden \|\| !driverTrackingEnabled \|\| !selectedTrackingBookingId\) return;\s*if \(\$\("#passenger-history-panel"\)\.hidden\) return;/);
+  assert.match(app, /if \(!\$\("#passenger-history-panel"\)\.hidden \|\| !areRideAlertsEnabled\(\)\) return;/);
   assert.match(app, /Your driver is on the way/);
   assert.match(app, /Your driver has arrived/);
   assert.doesNotMatch(app, /resetOwnerSupportState/);
@@ -5648,9 +5101,9 @@ test("driver wait timer endpoint validates action and seconds and calls RPC", as
   });
 });
 
-const googleEnv = () => makeBookingEnabledTestEnv({ GOOGLE_MAPS_API_KEY: "test_google_maps_server_key", GEOAPIFY_API_KEY: undefined });
+const googleEnv = () => makeBookingEnabledTestEnv({ GOOGLE_MAPS_API_KEY: "test_google_maps_server_key" });
 
-test("Google prediction, details and traffic-aware multi-stop quote work without Geoapify", async t => {
+test("Google prediction, details and traffic-aware multi-stop quote work", async t => {
   const env = googleEnv();
   let sent;
   installFetchMock(t, async (input, init) => {
@@ -5700,7 +5153,10 @@ test("Google map proxy bounds requests, hides credentials and disables caching",
     return new Response("image", { headers: { "content-type": "image/png" } });
   });
   assert.equal((await worker.fetch(apiRequest(path.replace("400", "700")), env)).status, 400);
-  assert.equal((await worker.fetch(apiRequest(path), makeEnv())).status, 204);
+  assert.equal((await worker.fetch(apiRequest(path), makeEnv({ GOOGLE_MAPS_API_KEY: undefined }))).status, 204);
+  const tile = await worker.fetch(apiRequest("/api/map/10/1/1.png"), env);
+  assert.equal(tile.status, 404);
+  assert.equal((await tile.json()).error.code, "not_found");
   const result = await worker.fetch(apiRequest(path), env);
   assert.match(result.headers.get("cache-control"), /no-store/);
   assert.equal(await result.text(), "image");
@@ -6272,7 +5728,7 @@ test("rebook quote rejects missing bookings, bad saved routes and invalid input"
 
   const disabled = await worker.fetch(apiRequest(`/api/bookings/${bookingId}/rebook-quote`, {
     method: "POST", headers: { authorization: `Bearer ${USER_TOKEN}` }, body: { pickupAt, passengerCount: 1 },
-  }), makeBookingEnabledTestEnv({ GOOGLE_MAPS_API_KEY: "test_google_maps_server_key", GEOAPIFY_API_KEY: undefined, BOOKING_ENABLED: "false" }));
+  }), makeBookingEnabledTestEnv({ GOOGLE_MAPS_API_KEY: "test_google_maps_server_key", BOOKING_ENABLED: "false" }));
   await expectError(disabled, 503, "booking_not_enabled");
 });
 

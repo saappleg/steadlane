@@ -19,21 +19,22 @@ test("every precached shell script has one matching version in the service worke
   const expected = {
     "auth.js": "32",
     "booking-api.js": "28",
-    "map.js": "32",
+    "map.js": "34",
     "travel-time.js": "32",
     "pricing.js": "33",
   };
   for (const [file, version] of Object.entries(expected)) {
     assert.ok(sw.includes(`"/src/${file}?v=${version}"`), `cache stores /src/${file}?v=${version}`);
   }
-  for (const file of ["auth.js", "map.js", "travel-time.js"]) {
+  for (const file of ["auth.js", "travel-time.js"]) {
     assert.ok(app.includes(`from "./${file}?v=32"`), `app.js imports versioned ${file}`);
   }
+  assert.ok(app.includes('from "./map.js?v=34"'), "app.js imports versioned map.js");
   assert.ok(app.includes('from "./booking-api.js?v=28"'));
   assert.ok(app.includes('from "./i18n.js"'));
-  assert.ok(sw.includes('const CACHE_NAME = "steadlane-shell-v39";'));
-  assert.ok(sw.includes('"/src/app.js?v=39"'));
-  assert.ok(sw.includes('"/src/styles.css?v=26"'));
+  assert.ok(sw.includes('const CACHE_NAME = "steadlane-shell-v41";'));
+  assert.ok(sw.includes('"/src/app.js?v=41"'));
+  assert.ok(sw.includes('"/src/styles.css?v=27"'));
 });
 
 test("quote and panel navigation expose visible targets and one live error region", async () => {
@@ -354,6 +355,77 @@ test("quick messages are preset-only, versioned, and wired for passenger and dri
   assert.match(api, /async getQuickMessages\(\{ bookingId \}\)/);
   assert.match(api, /async sendQuickMessage\(\{ bookingId, templateKey, clientMessageId \}\)/);
   assert.match(api, /if \(Object\.keys\(entry\)\.some\(\(key\) => !\["id", "templateKey", "senderRole", "createdAt"\]\.includes\(key\)\)\) return null;/);
+});
+
+test("live ride map controls, saved destinations, and history place saving are wired", async () => {
+  const [html, app, css, map] = await Promise.all([
+    source("index.html"), source("src/app.js"), source("src/styles.css"), source("src/map.js"),
+  ]);
+  for (const id of [
+    "saved-place-shortcuts", "saved-place-shortcuts-list", "save-history-place-dialog",
+    "save-history-place-label", "save-history-place-address", "save-history-place-error",
+    "save-history-place-status", "save-history-place-save", "save-history-place-cancel",
+  ]) {
+    assert.match(html, new RegExp(`id="${id}"`), `page has ${id}`);
+  }
+  assert.match(html, /id="save-history-place-label"[^>]*maxlength="30"/);
+  assert.match(html, /<datalist id="save-history-place-label-suggestions">[\s\S]*?value="Home"[\s\S]*?value="Work"/);
+  assert.match(html, /data-history-save-pickup/);
+  assert.match(html, /data-history-save-destination/);
+  assert.match(html, /data-history-place-status/);
+  assert.match(html, /id="saved-place-shortcuts"[^>]*hidden>/);
+  const trackingStart = html.indexOf('id="ride-tracking-content"');
+  const mapIndex = html.indexOf('id="ride-tracking-map"');
+  const meterIndex = html.indexOf('id="tracking-meter"');
+  assert.ok(trackingStart >= 0 && mapIndex > trackingStart && mapIndex < meterIndex, "the active ride map appears before ride details and billing");
+  const summary = html.slice(html.indexOf('class="ride-tracking-map-summary"'), html.indexOf('</div>', html.indexOf('class="ride-tracking-map-summary"')));
+  assert.match(summary, /aria-label="Live ride summary"/);
+  assert.match(summary, /id="ride-tracking-status"/);
+  assert.match(summary, /id="ride-tracking-eta"/);
+  const details = html.slice(html.indexOf('id="ride-tracking-details"'), html.indexOf('</dl>', html.indexOf('id="ride-tracking-details"')));
+  assert.doesNotMatch(details, /Estimated arrival/);
+  assert.match(html, /Map unavailable\. Ride status and estimated arrival are still shown below\./);
+
+  assert.match(app, /createRouteMap\(routeMapElement, \{ controls: true, fullscreen: true, labels: mapLabels \}\)/);
+  assert.match(app, /createRouteMap\(trackingMapElement, \{ controls: true, fullscreen: true, labels: mapLabels \}\)/);
+  assert.match(app, /zoomIn: t\("Zoom in", "Acercar"\)/);
+  assert.match(app, /centerOnDriver: t\("Center on driver", "Centrar en el conductor"\)/);
+  assert.match(app, /expandMap: t\("Expand map", "Ampliar mapa"\)/);
+  assert.match(app, /function validateSavedPlaceLabel\(/);
+  assert.match(app, /function saveNamedSavedPlace\(/);
+  assert.match(app, /function bookingRouteEndpoints\(/);
+  assert.match(app, /function openHistoryPlaceDialog\(/);
+  assert.match(app, /async function saveHistoryPlace\(/);
+  assert.match(app, /data-saved-place-shortcut/);
+  assert.match(app, /savedPlaceShortcutsList\?\.addEventListener\("click"/);
+  assert.match(app, /bookingApi\.lookupCoordinates\(request\.point\.latitude, request\.point\.longitude\)/);
+  assert.match(app, /historyPlaceSave\?\.returnFocus/);
+  assert.match(app, /historyPlaceSaveBusy/);
+  assert.match(app, /if \(document\.hidden \|\| !navigator\.onLine \|\| passengerView\.hidden \|\| !driverTrackingEnabled \|\| !selectedTrackingBookingId\) return;\s*if \(\$\("#passenger-history-panel"\)\.hidden\) return;\s*void loadSelectedRideTracking\(\{ quiet: true \}\);\s*\}, 5_000\);/);
+  assert.match(app, /if \(!\$\("#passenger-history-panel"\)\.hidden \|\| !areRideAlertsEnabled\(\)\) return;\s*void loadSelectedRideTracking\(\{ quiet: true \}\);\s*\}, 15_000\);/);
+
+  assert.match(map, /route-map__controls/);
+  assert.match(map, /route-map--expanded/);
+  assert.match(map, /pointerType === "touch" && !expanded/);
+  assert.match(map, /if \(event\.key === "Escape"\)/);
+  assert.match(map, /event\.key !== "Tab" \|\| !controls/);
+  assert.match(map, /restoreFocus = true/);
+  assert.match(map, /textContent = "A"/);
+  assert.match(map, /textContent = "B"/);
+  assert.match(map, /carBody/);
+  assert.match(map, /addControl\("zoomIn", "route-map__control--symbol", "\+", labels\.zoomIn/);
+  assert.match(map, /addControl\("center", "route-map__control--text", labels\.centerShort, labels\.centerOnDriver/);
+  assert.match(map, /addControl\("expand", "route-map__control--text", labels\.expandShort, labels\.expandMap/);
+  assert.match(map, /if \(!showControls \|\| !route \|\| dragState\) return;/);
+
+  assert.match(css, /\.ride-tracking-controls \{[^}]*z-index: 3;[^}]*\}/s);
+  assert.match(css, /\.route-map__controls \{[^}]*z-index: 2;/s);
+  assert.match(css, /\.route-map__control \{[^}]*min-width: 44px;[^}]*min-height: 44px;/s);
+  assert.match(css, /\.route-map__canvas\.route-map--expanded \{[^}]*position: fixed !important;/s);
+  assert.match(css, /body\.map-expanded \{ overflow: hidden; \}/);
+  assert.match(css, /\.ride-tracking-map-summary \{/);
+  assert.match(css, /\.saved-place-shortcuts__list \{/);
+  assert.match(css, /\.history-save-dialog \{/);
 });
 
 test("dynamic UI strings are translated through the shared Spanish helpers", async () => {

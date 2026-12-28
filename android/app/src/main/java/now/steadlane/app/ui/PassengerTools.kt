@@ -11,6 +11,9 @@ import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.put
 import now.steadlane.app.data.PlaceSuggestion
+import now.steadlane.app.data.RouteGeometry
+import now.steadlane.app.ui.i18n.AppLanguage
+import now.steadlane.app.ui.i18n.translate
 import now.steadlane.app.ui.i18n.trNow
 import java.time.Instant
 
@@ -53,6 +56,19 @@ internal fun isAirportLabel(label: String?): Boolean {
 
 internal data class SavedPlace(val label: String, val place: PlaceSuggestion)
 
+internal data class RideEndpoint(val latitude: Double, val longitude: Double)
+
+internal enum class SavedPlaceFailure { InvalidLabel, InvalidPlace, LimitReached }
+
+internal fun rideEndpoint(geometry: RouteGeometry?, forPickup: Boolean): RideEndpoint? {
+    val points = geometry?.points ?: return null
+    if (points.size < 2) return null
+    val point = if (forPickup) points.first() else points.last()
+    if (!point.latitude.isFinite() || !point.longitude.isFinite()) return null
+    if (point.latitude !in -90.0..90.0 || point.longitude !in -180.0..180.0) return null
+    return RideEndpoint(point.latitude, point.longitude)
+}
+
 internal fun normalizeSavedPlaceLabel(raw: String): String? {
     val label = raw.trim().replace(Regex("\\s+"), " ")
     if (label.isEmpty() || label.length > MAX_SAVED_PLACE_LABEL_LENGTH) return null
@@ -66,6 +82,32 @@ internal fun validSavedPlace(place: PlaceSuggestion?): Boolean {
         place.label.isNotBlank() && place.label.length <= 320 &&
         place.latitude.isFinite() && place.longitude.isFinite() &&
         place.latitude in -90.0..90.0 && place.longitude in -180.0..180.0
+}
+
+internal fun savedPlaceFailure(existing: List<SavedPlace>, rawLabel: String, place: PlaceSuggestion?): SavedPlaceFailure? {
+    val label = normalizeSavedPlaceLabel(rawLabel) ?: return SavedPlaceFailure.InvalidLabel
+    if (!validSavedPlace(place)) return SavedPlaceFailure.InvalidPlace
+    val replacing = existing.any { it.label.equals(label, ignoreCase = true) }
+    if (!replacing && existing.size >= MAX_SAVED_PLACES) return SavedPlaceFailure.LimitReached
+    return null
+}
+
+internal fun savedPlaceFailureMessage(language: AppLanguage, failure: SavedPlaceFailure): String = when (failure) {
+    SavedPlaceFailure.InvalidLabel -> translate(
+        language,
+        "Enter a label from 1 to $MAX_SAVED_PLACE_LABEL_LENGTH characters.",
+        "Escribe una etiqueta de 1 a $MAX_SAVED_PLACE_LABEL_LENGTH caracteres.",
+    )
+    SavedPlaceFailure.LimitReached -> translate(
+        language,
+        "You can save up to $MAX_SAVED_PLACES places. Remove one first.",
+        "Puedes guardar hasta $MAX_SAVED_PLACES lugares. Elimina uno primero.",
+    )
+    SavedPlaceFailure.InvalidPlace -> translate(
+        language,
+        "This place could not be saved.",
+        "No se pudo guardar este lugar.",
+    )
 }
 
 internal fun addOrReplaceSavedPlace(existing: List<SavedPlace>, rawLabel: String, place: PlaceSuggestion): List<SavedPlace>? {

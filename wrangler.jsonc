@@ -13,7 +13,7 @@
     "STRIPE_PAYMENTS_ENABLED": "true",
     "STRIPE_REFUNDS_ENABLED": "true",
     "RIDE_LIFECYCLE_ENABLED": "true",
-    "RIDE_MESSAGES_ENABLED": "false",
+    "RIDE_MESSAGES_ENABLED": "true",
     "DRIVER_TRACKING_ENABLED": "true",
     "DRIVER_EARNINGS_ENABLED": "true",
     "SUPPORT_TICKETS_ENABLED": "false",
@@ -25,7 +25,7 @@
     "WEEKLY_BOOKINGS_ENABLED": "false",
     "SUPPORT_AI_ENABLED": "false",
     "VAPID_PUBLIC_KEY": "BJWWRXn6rvQnLFbcvbICuxlN74GnXDZHAQl80Ya9FY69cwVPqWk7d9Ukk2Iw92OO9s3klOASFdqKsv_gtGArV1s",
-    "ANDROID_LATEST_TAG": "v0.1.0-beta.30"
+    "ANDROID_LATEST_TAG": "v0.1.0-beta.31"
   },
   "triggers": { "crons": ["*/5 * * * *"] },
   "ai": { "binding": "AI" },
@@ -77,7 +77,7 @@
       "STRIPE_TIP_SETTLEMENT_ENABLED": "false",
       "WEEKLY_BOOKINGS_ENABLED": "false",
       "SUPPORT_AI_ENABLED": "false",
-      "ANDROID_LATEST_TAG": "v0.1.0-beta.30"
+      "ANDROID_LATEST_TAG": "v0.1.0-beta.31"
     },
     "ratelimits": [
       {
