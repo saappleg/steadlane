@@ -7164,9 +7164,14 @@ body.map-expanded { overflow: hidden; }
   }
 
   @media (max-width: 380px) {
-    .local-nav__button {
+    .local-nav {
       padding-inline: 2px;
-      font-size: 0.72rem;
+    }
+
+    .local-nav__button {
+      padding-inline: 1px;
+      font-size: 0.65rem;
+      letter-spacing: -0.01em;
     }
   }
 
