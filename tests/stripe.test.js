@@ -6,6 +6,7 @@ import {
   createStripeRidePaymentIntent,
   createStripeTipPaymentIntent,
   createStripeTipTransfer,
+  createStripeWalletTopupIntent,
   retrieveStripePaymentIntentFee,
   retrieveStripeRidePaymentIntent,
 } from "../src/stripe.js";
@@ -47,6 +48,13 @@ test("ride PaymentIntents use test-mode manual card authorization and idempotenc
     assert.equal(form.has("payment_method_types[0]"), false);
     assert.equal(form.get("metadata[steadlane_booking_id]"), BOOKING_ID);
     assert.equal(form.get("metadata[steadlane_payment_attempt_id]"), PAYMENT_ATTEMPT_ID);
+    assert.equal(form.get("description"), "Steadlane ride: Findlay Market to CVG");
+    assert.equal(form.get("statement_descriptor_suffix"), "RIDE");
+    assert.equal(form.get("metadata[steadlane_user_id]"), DRIVER_ID);
+    assert.equal(form.get("metadata[steadlane_rider_email]"), "rider@example.test");
+    assert.equal(form.get("metadata[steadlane_rider_ip]"), "203.0.113.9");
+    assert.equal(form.get("metadata[steadlane_pickup_at]"), "2026-12-31T18:00:00.000Z");
+    assert.equal(form.get("receipt_email"), "rider@example.test");
     assert.equal(form.has("application_fee_amount"), false);
     assert.equal(headers.get("idempotency-key"), `steadlane-ride-${PAYMENT_ATTEMPT_ID}`);
     return stripeResponse({
@@ -56,6 +64,8 @@ test("ride PaymentIntents use test-mode manual card authorization and idempotenc
   });
   const payment = await createStripeRidePaymentIntent({ STRIPE_SECRET_KEY: SECRET_KEY }, {
     paymentAttemptId: PAYMENT_ATTEMPT_ID, bookingId: BOOKING_ID, amountCents: 2_800,
+    receiptEmail: "rider@example.test", accountId: DRIVER_ID, riderIp: "203.0.113.9",
+    description: "Steadlane ride: Findlay Market to CVG", pickupAt: "2026-12-31T18:00:00.000Z",
   });
   assert.deepEqual(payment, {
     paymentIntentId: "pi_steadlaneride001", clientSecret: "pi_steadlaneride001_secret_test001",
@@ -77,6 +87,7 @@ test("tip PaymentIntents automatically charge one optional card tip with no plat
     assert.equal(form.has("payment_method_types[0]"), false);
     assert.equal(form.get("metadata[steadlane_tip_id]"), TIP_ID);
     assert.equal(form.get("metadata[steadlane_booking_id]"), BOOKING_ID);
+    assert.equal(form.get("description"), "Steadlane driver tip");
     assert.equal(form.has("application_fee_amount"), false);
     assert.equal(headers.get("idempotency-key"), `steadlane-tip-${PAYMENT_ATTEMPT_ID}`);
     return stripeResponse({
@@ -89,6 +100,28 @@ test("tip PaymentIntents automatically charge one optional card tip with no plat
   });
   assert.equal(payment.paymentIntentId, "pi_steadlanetip001");
   assert.equal(payment.amountCents, 500);
+});
+
+test("wallet top-up intents include the rider receipt email and account metadata", async (t) => {
+  installStripeFetch(t, async (input, init = {}) => {
+    const url = new URL(input);
+    assert.equal(url.pathname, "/v1/payment_intents");
+    const form = new URLSearchParams(init.body);
+    assert.equal(form.get("description"), "Steadlane Wallet top-up");
+    assert.equal(form.get("receipt_email"), "rider@example.test");
+    assert.equal(form.get("metadata[steadlane_rider_email]"), "rider@example.test");
+    assert.equal(form.get("metadata[steadlane_user_id]"), DRIVER_ID);
+    return stripeResponse({
+      id: "pi_steadlanetopup001", client_secret: "pi_steadlanetopup001_secret_test001",
+      livemode: false, currency: "usd", amount: 2500, capture_method: "automatic", status: "requires_payment_method",
+      metadata: { steadlane_wallet_topup_id: "99999999-9999-4999-8999-999999999999" },
+    });
+  });
+  const payment = await createStripeWalletTopupIntent({ STRIPE_SECRET_KEY: SECRET_KEY }, {
+    topupId: "99999999-9999-4999-8999-999999999999", userId: DRIVER_ID, amountCents: 2500, receiptEmail: "rider@example.test",
+  });
+  assert.equal(payment.paymentIntentId, "pi_steadlanetopup001");
+  assert.equal(payment.amountCents, 2500);
 });
 
 test("tip transfers send the full tip to Connect with no application fee", async (t) => {

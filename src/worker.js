@@ -86,6 +86,7 @@ const ADDRESS_CACHE_TTL_SECONDS = 12 * 60 * 60;
 const DEFAULT_ADDRESS_DAILY_LIMIT = 5000;
 const MAX_CLIENT_EVENTS = 10;
 const MAX_CLIENT_EVENT_FIELD_LENGTH = 300;
+const TERMS_VERSION = "2026-12-28";
 const MAX_ADDRESS_BUDGET_TEXT_BYTES = 32;
 const RIDE_LIFECYCLE_STATUSES = new Set(["driver_en_route", "arrived", "in_progress", "completed"]);
 const SUPPORT_CATEGORIES = new Set(["safety", "ride", "payment", "account", "other"]);
@@ -890,6 +891,8 @@ async function supabaseRequest(env, path, { method = "GET", accessToken, secretK
     "/rest/v1/rpc/retry_booking_payment_release",
     "/rest/v1/rpc/review_booking_payment_release",
     "/rest/v1/rpc/process_stripe_webhook_event",
+    "/rest/v1/rpc/record_stripe_payment_risk_event",
+    "/rest/v1/rpc/list_payment_risk_events",
     "/rest/v1/rpc/record_booking_stripe_fee",
     "/rest/v1/rpc/record_booking_eta",
     "/rest/v1/rpc/record_booking_payment_intent",
@@ -941,9 +944,14 @@ async function supabaseRequest(env, path, { method = "GET", accessToken, secretK
     "/rest/v1/rpc/admin_create_loyalty_coupon",
     "/rest/v1/rpc/admin_revoke_loyalty_coupon",
   ]);
+  // Owner operations reads run only after the Worker's pricing-admin check.
+  // RLS on public.bookings exposes just a user's own or assigned rides, so
+  // these bounded owner queues must read with the server key.
+  const ownerOperationsRead = method === "GET" && path.startsWith("/rest/v1/bookings?");
   const allowedSecretOperation =
     (path === "/rest/v1/ride_quotes" && method === "POST") ||
-    (serverOnlyPostPaths.has(path) && method === "POST");
+    (serverOnlyPostPaths.has(path) && method === "POST") ||
+    ownerOperationsRead;
   if (secretKey && (!allowedSecretOperation || accessToken)) {
     fail(500, "invalid_server_database_operation", "The server database operation is not allowed.");
   }
@@ -1912,11 +1920,12 @@ async function createDriverRouteEstimate(request, env, user) {
   }
   const bookingRows = await supabaseRequest(
     env,
-    `/rest/v1/bookings?select=id,fare_total_cents,currency,distance_miles,duration_minutes,pickup_distance_miles,pickup_rate_per_mile,pickup_fee_cents,pickup_fee_approved_at&id=eq.${encodeURIComponent(body.bookingId)}&limit=1`,
+    `/rest/v1/bookings?select=id,fare_total_cents,amount_due_cents,currency,distance_miles,duration_minutes,pickup_distance_miles,pickup_rate_per_mile,pickup_fee_cents,pickup_fee_approved_at&id=eq.${encodeURIComponent(body.bookingId)}&limit=1`,
     { accessToken: user.token },
   );
   const bookingRow = Array.isArray(bookingRows) ? bookingRows[0] : null;
-  const fareCents = Number(bookingRow?.fare_total_cents);
+  const hasAmountDueCents = bookingRow?.amount_due_cents !== undefined && bookingRow?.amount_due_cents !== null;
+  const fareCents = hasAmountDueCents ? bookingRow.amount_due_cents : Number(bookingRow?.fare_total_cents);
   const tripDistanceMiles = Number(bookingRow?.distance_miles);
   const tripDurationMinutes = Number(bookingRow?.duration_minutes);
   const pickupRatePerMile = Number(bookingRow?.pickup_rate_per_mile ?? 0.25);
@@ -2057,7 +2066,7 @@ async function requireSoloReadiness(env) {
   if (ready !== true) fail(503, "solo_service_closed", "Ride requests are closed.");
 }
 
-async function createBookingPaymentIntent(env, user, bookingId) {
+async function createBookingPaymentIntent(env, user, bookingId, request) {
   requireBookingRequestsEnabled(env);
   await requireSoloReadiness(env);
   requireStripeKey(env);
@@ -2070,6 +2079,26 @@ async function createBookingPaymentIntent(env, user, bookingId) {
   if (!["pending", "failed", "authorization_failed", "authorization_expired"].includes(prepared.payment_status)) {
     fail(409, "payment_already_processed", "This ride payment is already processing. Refresh your rides to check its status.");
   }
+  let ride = null;
+  if (!prepared.payment_intent_id) {
+    // Send the product description, account ID, email, and rider IP with the
+    // payment so Stripe Radar and dispute deflection can match the purchase.
+    const rideQuery = new URLSearchParams({
+      select: "pickup_label,destination_label,pickup_at",
+      id: `eq.${bookingId}`,
+      limit: "1",
+    });
+    const rideRows = await supabaseRequest(env, `/rest/v1/bookings?${rideQuery}`, { accessToken: user.token });
+    if (!Array.isArray(rideRows) || !isPlainObject(rideRows[0])) {
+      fail(409, "ride_unavailable", "This ride request is no longer available.");
+    }
+    ride = rideRows[0];
+  }
+  const pickupLabel = typeof ride?.pickup_label === "string" ? ride.pickup_label.trim() : "";
+  const destinationLabel = typeof ride?.destination_label === "string" ? ride.destination_label.trim() : "";
+  const description = ride
+    ? `Steadlane ride: ${pickupLabel || "Pickup"} to ${destinationLabel || "Destination"}`
+    : null;
   let payment;
   try {
     payment = prepared.payment_intent_id
@@ -2079,6 +2108,10 @@ async function createBookingPaymentIntent(env, user, bookingId) {
         bookingId,
         amountCents: prepared.amount_cents,
         receiptEmail: user.email,
+        accountId: user.id,
+        riderIp: request?.headers?.get("cf-connecting-ip")?.trim() || null,
+        description,
+        pickupAt: typeof ride?.pickup_at === "string" ? ride.pickup_at : null,
       });
   } catch (cause) {
     if (!prepared.payment_intent_id) {
@@ -2235,6 +2268,8 @@ async function createTipPaymentIntent(env, user, bookingId, request) {
         bookingId,
         amountCents: prepared.amountCents,
         receiptEmail: user.email,
+        accountId: user.id,
+        riderIp: request?.headers?.get("cf-connecting-ip")?.trim() || null,
       });
   } catch {
     fail(502, "stripe_unavailable", "The test-mode tip payment could not be prepared.");
@@ -3906,12 +3941,15 @@ async function createBooking(request, env, user) {
   const body = await readJson(request);
   const hasRequestedDriver = Object.hasOwn(body, "requestedDriverId");
   if (
-    Object.keys(body).some((key) => !["quoteId", "idempotencyKey", "paymentMethod", "requestedDriverId", "loyaltyBucksCents", "couponCode"].includes(key)) ||
+    Object.keys(body).some((key) => !["quoteId", "idempotencyKey", "paymentMethod", "requestedDriverId", "loyaltyBucksCents", "couponCode", "termsAccepted", "termsVersion"].includes(key)) ||
     !validUuid(body.quoteId) || !validUuid(body.idempotencyKey) ||
     (hasRequestedDriver && body.requestedDriverId !== null && !validUuid(body.requestedDriverId)) ||
     (validUuid(body.requestedDriverId) && body.requestedDriverId === user.id)
   ) {
     fail(400, "invalid_booking", "Check the ride request details and try again.");
+  }
+  if (body.termsAccepted !== true || body.termsVersion !== TERMS_VERSION) {
+    fail(400, "terms_not_accepted", "Agree to the Service terms before requesting this ride.");
   }
   requirePaymentMethodEnabled(env, body.paymentMethod);
   if (body.paymentMethod === "card") requireStripeKey(env);
@@ -3948,13 +3986,34 @@ async function createBooking(request, env, user) {
   if (!isPlainObject(result?.booking) || !validUuid(result.booking.id)) {
     fail(502, "booking_invalid_response", "The booking service returned an invalid response.");
   }
+  if (result.booking.status === "pending") {
+    let recorded;
+    try {
+      recorded = await supabaseRequest(env, "/rest/v1/rpc/record_booking_terms_consent", {
+        method: "POST",
+        accessToken: user.token,
+        body: {
+          p_booking_id: result.booking.id,
+          p_terms_version: body.termsVersion,
+          p_ip: request.headers.get("cf-connecting-ip")?.trim().slice(0, 64) || null,
+          p_email: typeof user.email === "string" ? user.email.trim().slice(0, 254) || null : null,
+        },
+      });
+    } catch (error) {
+      if (!(error instanceof HttpError)) throw error;
+      fail(502, "terms_storage_unavailable", "The ride request details could not be saved. Try again.");
+    }
+    if (!isPlainObject(recorded) || recorded.recorded !== true) {
+      fail(502, "terms_storage_unavailable", "The ride request details could not be saved. Try again.");
+    }
+  }
   if (result.booking.status === "cancelled" && result.booking.payment_method === "card") {
     await processPendingCardReleases(env, [result.booking.id]);
   } else if (result.booking.status === "pending" && ["cash", "wallet"].includes(result.booking.payment_method)) {
     // Card and direct-account rides become ready for drivers only after payment is authorized.
     // Cash rides need a verified backup card (checked in the database) and wallet funds are held now.
     await sendBookingPush(env, result.booking.id, "ride_requested", {
-      fareCents: result.booking.fare_total_cents,
+      fareCents: Number.isSafeInteger(result.booking.amount_due_cents) ? result.booking.amount_due_cents : result.booking.fare_total_cents,
       amountDueCents: result.booking.amount_due_cents,
       paymentMethod: result.booking.payment_method,
       bookingFeeCents: result.booking.fare_booking_fee_cents,
@@ -3970,6 +4029,8 @@ async function createBooking(request, env, user) {
 
 function driverOfferBaseForBooking(row, bookingFeeCents) {
   const fareCents = Number(row?.fare_total_cents);
+  const hasAmountDueCents = row?.amount_due_cents !== undefined && row?.amount_due_cents !== null;
+  const payFareCents = hasAmountDueCents ? row.amount_due_cents : fareCents;
   const tripDistanceMiles = Number(row?.distance_miles);
   const tripDurationMinutes = Number(row?.duration_minutes);
   const currency = typeof row?.currency === "string" && /^[A-Za-z]{3}$/.test(row.currency)
@@ -3977,6 +4038,7 @@ function driverOfferBaseForBooking(row, bookingFeeCents) {
     : null;
   if (
     !currency || !Number.isSafeInteger(fareCents) || fareCents < 0 || fareCents > 100_000_000 ||
+    !Number.isSafeInteger(payFareCents) || payFareCents < 0 || payFareCents > 100_000_000 ||
     !Number.isSafeInteger(bookingFeeCents) || bookingFeeCents < 0 ||
     !Number.isFinite(tripDistanceMiles) || tripDistanceMiles < 0 || tripDistanceMiles > 5_000 ||
     !Number.isFinite(tripDurationMinutes) || tripDurationMinutes < 0 || tripDurationMinutes > 100_000
@@ -3985,7 +4047,7 @@ function driverOfferBaseForBooking(row, bookingFeeCents) {
     return {
       currency,
       ...calculateDriverOfferPay({
-        fareTotalCents: fareCents,
+        fareTotalCents: payFareCents,
         bookingFeeCents,
         pickupFeeCents: 0,
         pickupFeeApproved: false,
@@ -4012,7 +4074,7 @@ async function listBookings(request, env, user) {
   });
   const rows = await supabaseRequest(env, `/rest/v1/bookings?${query}`, { accessToken: user.token });
   if (!Array.isArray(rows)) fail(502, "booking_invalid_response", "The booking service returned an invalid response.");
-  const bookings = await attachDispatchMetadata(env, user, await attachContacts(env, user, await attachRideRatingStatus(env, user, rows)));
+  const bookings = await attachDirectPaymentStatus(env, user, await attachDispatchMetadata(env, user, await attachContacts(env, user, await attachRideRatingStatus(env, user, rows))));
   const bookingFeeCents = profile.role === "driver" ? await currentBookingFeeCents(env) : 0;
   const withOfferBase = profile.role === "driver"
     ? bookings.map((row) => ({ ...row, offerBase: driverOfferBaseForBooking(row, bookingFeeCents) }))
@@ -5519,7 +5581,7 @@ async function createWalletTopup(request, env, user) {
   if (provider === "stripe") {
     let payment;
     try {
-      payment = await createStripeWalletTopupIntent(env, { topupId: topup.topupId, userId: user.id, amountCents });
+      payment = await createStripeWalletTopupIntent(env, { topupId: topup.topupId, userId: user.id, amountCents, receiptEmail: user.email });
     } catch (cause) {
       await failWalletTopupQuietly(env, topup.topupId, provider);
       failProvider("create_wallet_topup_intent_failed", cause, "stripe_unavailable", "The card top-up could not be prepared. Try again shortly.");
@@ -5698,6 +5760,28 @@ async function getBookingDirectPayment(env, user, bookingId) {
     fail(502, "direct_payment_invalid_response", "The direct payment status could not be loaded.");
   }
   return directPaymentSummary(raw.found, raw);
+}
+
+async function attachDirectPaymentStatus(env, user, rows) {
+  const candidates = rows.filter((row) =>
+    row?.isOwnRequest === true && row.payment_method === "cash_app" &&
+    row.status === "pending" && row.payment_status === "authorization_pending"
+  );
+  if (candidates.length === 0) return rows;
+  const pendingIds = new Set();
+  await Promise.all(candidates.map(async (row) => {
+    try {
+      const raw = await supabaseRequest(env, "/rest/v1/rpc/get_direct_payment_for_booking", {
+        method: "POST", accessToken: user.token, body: { p_booking_id: row.id },
+      });
+      if (isPlainObject(raw) && raw.found === true && raw.status === "pending_verification") pendingIds.add(row.id);
+    } catch (error) {
+      if (!(error instanceof HttpError)) throw error;
+      console.error(JSON.stringify({ event: "booking_direct_payment_status_failed", bookingId: row.id, code: error.code }));
+    }
+  }));
+  if (pendingIds.size === 0) return rows;
+  return rows.map((row) => pendingIds.has(row.id) ? { ...row, directPaymentStatus: "pending_verification" } : row);
 }
 
 async function startDirectPayment(request, env, user, bookingId) {
@@ -6527,6 +6611,142 @@ async function getDriverLedger(env, user) {
   return { ledger: { balanceOwedCents: result.balanceOwedCents, entries: result.entries } };
 }
 
+const STRIPE_DISPUTE_STATUSES = new Set([
+  "warning_needs_response", "warning_under_review", "warning_closed",
+  "needs_response", "under_review", "won", "lost", "charge_refunded",
+]);
+
+function stripeUnixSeconds(value) {
+  if (!Number.isSafeInteger(value) || value <= 0 || value > 8_640_000_000) return null;
+  const date = new Date(value * 1000);
+  return Number.isFinite(date.getTime()) ? date.toISOString() : null;
+}
+
+function stripeChargeId(object) {
+  if (typeof object?.charge === "string" && /^(ch|py)_[A-Za-z0-9]+$/.test(object.charge)) return object.charge;
+  if (isPlainObject(object?.charge) && typeof object.charge.id === "string" && /^(ch|py)_[A-Za-z0-9]+$/.test(object.charge.id)) {
+    return object.charge.id;
+  }
+  return null;
+}
+
+async function recordPaymentRiskEvent(env, payload) {
+  const result = await supabaseRequest(env, "/rest/v1/rpc/record_stripe_payment_risk_event", {
+    method: "POST", secretKey: requireSupabaseSecretKey(env), body: payload,
+  });
+  if (!isPlainObject(result) || result.recorded !== true ||
+    typeof result.duplicate !== "boolean" || typeof result.applied !== "boolean") {
+    fail(502, "payment_risk_invalid_response", "The payment alert could not be recorded.");
+  }
+  return result;
+}
+
+async function notifyOwnerPaymentRisk(env, kind, subject, details, instruction) {
+  const safeDetails = String(details).replace(/\s+/g, " ").trim().slice(0, 600);
+  await logOperationalAlert(env, "payment_risk", `${kind}: ${safeDetails}`);
+  const settings = supportAlertSettings(env);
+  if (!settings) return;
+  try {
+    const response = await fetch("https://api.resend.com/emails", {
+      method: "POST",
+      headers: { authorization: `Bearer ${settings.apiKey}`, "content-type": "application/json" },
+      body: JSON.stringify({
+        from: SUPPORT_ALERT_FROM,
+        to: [settings.recipient],
+        subject,
+        text: ["Steadlane payment alert", "", safeDetails, "", String(instruction).slice(0, 300)].join("\n"),
+      }),
+      signal: AbortSignal.timeout(10_000),
+      cache: "no-store",
+    });
+    if (!response.ok) console.error(JSON.stringify({ event: "steadlane_payment_risk_alert_failed", kind }));
+  } catch {
+    console.error(JSON.stringify({ event: "steadlane_payment_risk_alert_failed", kind }));
+  }
+}
+
+async function handleDisputeStripeEvent(env, event, object) {
+  const disputeId = typeof object.id === "string" && /^dp_[A-Za-z0-9]+$/.test(object.id) ? object.id : null;
+  const status = typeof object.status === "string" && STRIPE_DISPUTE_STATUSES.has(object.status) ? object.status : null;
+  const paymentIntentId = stripeEventId(object.payment_intent);
+  const amountCents = Number.isSafeInteger(object.amount) && object.amount >= 0 && object.amount <= 100_000_000 ? object.amount : null;
+  const currency = typeof object.currency === "string" && /^[a-z]{3}$/.test(object.currency) ? object.currency : null;
+  const reason = typeof object.reason === "string" && object.reason.length <= 100 ? object.reason : null;
+  const evidenceDueBy = stripeUnixSeconds(object.evidence_details?.due_by);
+  const openedAt = stripeUnixSeconds(object.created);
+  const eventStage = event.type.slice("charge.dispute.".length);
+  if (!disputeId || !status || amountCents === null || !currency || !["created", "updated", "closed"].includes(eventStage)) {
+    return { received: true, ignored: true };
+  }
+  const result = await recordPaymentRiskEvent(env, {
+    p_event_id: event.id,
+    p_event_type: event.type,
+    p_kind: "dispute",
+    p_source_id: disputeId,
+    p_payment_intent_id: paymentIntentId,
+    p_charge_id: stripeChargeId(object),
+    p_amount_cents: amountCents,
+    p_currency: currency,
+    p_reason: reason,
+    p_status: status,
+    p_evidence_due_by: evidenceDueBy,
+    p_opened_at: openedAt,
+    p_livemode: event.livemode,
+    p_event_created_at: new Date(event.created * 1000).toISOString(),
+  });
+  const closed = ["won", "lost", "warning_closed", "charge_refunded"].includes(status);
+  const shouldAlert = result.applied === true && (
+    eventStage !== "updated" ||
+    (status === "needs_response" && typeof result.previousStatus === "string" && result.previousStatus !== status)
+  );
+  if (shouldAlert) {
+    const due = evidenceDueBy && !closed ? ` Evidence is due ${evidenceDueBy.slice(0, 10)}.` : "";
+    const booking = validUuid(result.bookingId) ? ` Booking ${result.bookingId}.` : " No booking matched this payment.";
+    await notifyOwnerPaymentRisk(
+      env,
+      "dispute",
+      closed ? `Steadlane Stripe dispute closed: ${status}` : "Steadlane Stripe dispute needs a response",
+      `${disputeId} is ${status} for ${(amountCents / 100).toFixed(2)} ${currency.toUpperCase()} (${reason || "unknown reason"}).${due}${booking}`,
+      closed ? "Review the outcome and fees in the Stripe Dashboard under Disputes." : "Respond in the Stripe Dashboard under Disputes.",
+    );
+  }
+  return { received: true, duplicate: result.duplicate, applied: result.applied };
+}
+
+async function handleEarlyFraudWarningStripeEvent(env, event, object) {
+  const sourceId = typeof object.id === "string" && /^issfr_[A-Za-z0-9]+$/.test(object.id) ? object.id : null;
+  const fraudType = typeof object.fraud_type === "string" && object.fraud_type.length <= 80 ? object.fraud_type : null;
+  const openedAt = stripeUnixSeconds(object.created);
+  if (!sourceId || !fraudType || !openedAt) return { received: true, ignored: true };
+  const chargeId = stripeChargeId(object);
+  const result = await recordPaymentRiskEvent(env, {
+    p_event_id: event.id,
+    p_event_type: event.type,
+    p_kind: "early_fraud_warning",
+    p_source_id: sourceId,
+    p_payment_intent_id: null,
+    p_charge_id: chargeId,
+    p_amount_cents: null,
+    p_currency: null,
+    p_reason: fraudType,
+    p_status: "open",
+    p_evidence_due_by: null,
+    p_opened_at: openedAt,
+    p_livemode: event.livemode,
+    p_event_created_at: new Date(event.created * 1000).toISOString(),
+  });
+  if (result.applied === true) {
+    await notifyOwnerPaymentRisk(
+      env,
+      "early_fraud_warning",
+      "Steadlane Stripe early fraud warning",
+      `${sourceId} reports ${fraudType} on charge ${chargeId || "unknown"}.`,
+      "Refund the charge if it is still open to prevent a dispute. Review it in the Stripe Dashboard under Radar.",
+    );
+  }
+  return { received: true, duplicate: result.duplicate, applied: result.applied };
+}
+
 async function handleStripeWebhook(request, env) {
   if (typeof env.STRIPE_WEBHOOK_SECRET !== "string" || !/^whsec_[A-Za-z0-9_]{20,}$/.test(env.STRIPE_WEBHOOK_SECRET.trim())) {
     fail(503, "stripe_webhook_not_configured", "The payment notification endpoint is not configured yet.");
@@ -6560,6 +6780,10 @@ async function handleStripeWebhook(request, env) {
     "payment_intent.payment_failed",
     "payment_intent.canceled",
     "charge.refunded",
+    "charge.dispute.created",
+    "charge.dispute.updated",
+    "charge.dispute.closed",
+    "radar.early_fraud_warning.created",
     "account.updated",
   ]);
   if (!supportedEvents.has(event.type)) return { received: true, ignored: true };
@@ -6668,6 +6892,8 @@ async function handleStripeWebhook(request, env) {
       if (context.found) return handleTipStripeEvent(env, event, object, context);
     }
   }
+  if (event.type.startsWith("charge.dispute.")) return handleDisputeStripeEvent(env, event, object);
+  if (event.type === "radar.early_fraud_warning.created") return handleEarlyFraudWarningStripeEvent(env, event, object);
   const fields = {
     p_event_id: event.id,
     p_event_type: event.type,
@@ -7143,7 +7369,7 @@ function tripShareUnavailableHtml(message) {
 async function loadAccessibleBooking(env, user, bookingId, { ownerOnly = false } = {}) {
   if (!validUuid(bookingId)) fail(400, "invalid_booking_id", "The ride request ID is invalid.");
   const query = new URLSearchParams({
-    select: "id,assigned_driver_id,pickup_label,destination_label,pickup_at,status,payment_status,payment_method,fare_total_cents,currency,created_at,completed_at,extra_time_cents,extra_time_paid_at,extra_time_failed,wait_fee_cents,pickup_fee_cents,duration_minutes,distance_miles,stop_count,dispatch_status",
+    select: "id,assigned_driver_id,pickup_label,destination_label,pickup_at,status,payment_status,payment_method,fare_total_cents,amount_due_cents,loyalty_discount_cents,loyalty_coupon_discount_cents,loyalty_bucks_applied_cents,currency,created_at,completed_at,extra_time_cents,extra_time_paid_at,extra_time_failed,wait_fee_cents,pickup_fee_cents,duration_minutes,distance_miles,stop_count,dispatch_status",
     id: `eq.${bookingId}`,
     limit: "1",
   });
@@ -7301,7 +7527,13 @@ function receiptMoneyField(value) {
 
 function buildReceiptEmail(booking) {
   const currency = booking.currency;
-  const fareCents = receiptMoneyField(booking.fare_total_cents);
+  const grossFareCents = receiptMoneyField(booking.fare_total_cents);
+  const fareCents = Number.isSafeInteger(booking.amount_due_cents) && booking.amount_due_cents >= 0
+    ? booking.amount_due_cents
+    : grossFareCents;
+  const discountCents = receiptMoneyField(booking.loyalty_discount_cents);
+  const couponDiscountCents = receiptMoneyField(booking.loyalty_coupon_discount_cents);
+  const bucksAppliedCents = receiptMoneyField(booking.loyalty_bucks_applied_cents);
   const extraCents = receiptMoneyField(booking.extra_time_cents);
   const waitCents = receiptMoneyField(booking.wait_fee_cents);
   const pickupCents = receiptMoneyField(booking.pickup_fee_cents);
@@ -7314,8 +7546,15 @@ function buildReceiptEmail(booking) {
     ["Pickup", String(booking.pickup_label || "")],
     ["Pickup time", formatEasternDateTime(booking.pickup_at)],
     ["Destination", String(booking.destination_label || "")],
-    ["Fare", formatReceiptMoney(fareCents, currency)],
+    ["Fare", formatReceiptMoney(discountCents > 0 ? grossFareCents : fareCents, currency)],
   ];
+  if (discountCents > 0) {
+    const parts = [];
+    if (couponDiscountCents > 0) parts.push(`coupon ${formatReceiptMoney(couponDiscountCents, currency)}`);
+    if (bucksAppliedCents > 0) parts.push(`Steadlane Bucks ${formatReceiptMoney(bucksAppliedCents, currency)}`);
+    const breakdown = parts.length ? ` (${parts.join("; ")})` : "";
+    rows.push(["Steadlane Rewards discount", `-${formatReceiptMoney(discountCents, currency)}${breakdown}`]);
+  }
   if (extraCents > 0) {
     const status = extraPaid ? "paid" : booking.extra_time_failed === true ? "payment failed; not paid" : "not paid";
     rows.push(["Extra time charge", `${formatReceiptMoney(extraCents, currency)} (${status})`]);
@@ -7324,7 +7563,7 @@ function buildReceiptEmail(booking) {
   if (pickupCents > 0) rows.push(["Pickup distance fee recorded", formatReceiptMoney(pickupCents, currency)]);
   rows.push(["Total charged", formatReceiptMoney(fareCents + (extraPaid ? extraCents : 0), currency)]);
   rows.push(["Payment", payment]);
-  const note = "Total charged is the ride fare plus any paid extra-time charge. Tips are handled separately. Recorded wait or pickup distance fees are shown for reference and are not added here.";
+  const note = "Fare is the fare before Steadlane Rewards. Total charged is the amount due after rewards plus any paid extra-time charge. Tips are handled separately. Recorded wait or pickup distance fees are shown for reference and are not added here.";
   const text = [
     "Steadlane ride receipt",
     "",
@@ -7416,14 +7655,14 @@ function operationCents(value) {
   return Number.isSafeInteger(value) && value >= 0 ? value : 0;
 }
 
-async function ownerBookingsQuery(env, user, params, source) {
+async function ownerBookingsQuery(env, params, source) {
   try {
     const query = new URLSearchParams({
       select: "id,status,pickup_label,destination_label,pickup_at,payment_status,payment_method,dispatch_status,fare_total_cents,amount_due_cents,currency,extra_time_cents,extra_time_failed,created_at",
       limit: "50",
       ...params,
     });
-    const rows = await supabaseRequest(env, `/rest/v1/bookings?${query}`, { accessToken: user.token });
+    const rows = await supabaseRequest(env, `/rest/v1/bookings?${query}`, { secretKey: requireSupabaseSecretKey(env) });
     return Array.isArray(rows) ? rows.filter(isPlainObject) : [];
   } catch (error) {
     if (!(error instanceof HttpError)) throw error;
@@ -7434,12 +7673,27 @@ async function ownerBookingsQuery(env, user, params, source) {
 
 async function getOwnerOperations(env, user) {
   await requireOwnerAccess(env, user);
-  const [activeRows, pendingRows, reviewRows, failedRows] = await Promise.all([
-    ownerBookingsQuery(env, user, { status: "in.(assigned,driver_en_route,arrived,in_progress)", order: "pickup_at.asc" }, "active_rides"),
-    ownerBookingsQuery(env, user, { status: "eq.pending", order: "pickup_at.asc" }, "pending_requests"),
-    ownerBookingsQuery(env, user, { payment_status: "eq.reconciliation_required", order: "created_at.desc" }, "payment_review"),
-    ownerBookingsQuery(env, user, { extra_time_failed: "eq.true", order: "created_at.desc" }, "failed_extra_time"),
+  const [activeRows, pendingRows, reviewRows, failedRows, cashAppReviewRows] = await Promise.all([
+    ownerBookingsQuery(env, { status: "in.(assigned,driver_en_route,arrived,in_progress)", order: "pickup_at.asc" }, "active_rides"),
+    ownerBookingsQuery(env, { status: "eq.pending", order: "pickup_at.asc" }, "pending_requests"),
+    ownerBookingsQuery(env, { payment_status: "eq.reconciliation_required", order: "created_at.desc" }, "payment_review"),
+    ownerBookingsQuery(env, { extra_time_failed: "eq.true", order: "created_at.desc" }, "failed_extra_time"),
+    // Both Cash App manual-review reasons stored by cancel_accepted_ride include "refund":
+    // "No fee. Cash App refund review required." and "Cancellation fee retained from Cash App payment. Review any remaining balance for refund."
+    ownerBookingsQuery(env, { status: "eq.cancelled", payment_method: "eq.cash_app", cancellation_reason: "ilike.*refund*", order: "created_at.desc" }, "cash_app_refund_review"),
   ]);
+  let riskItems = null;
+  try {
+    const risk = await supabaseRequest(env, "/rest/v1/rpc/list_payment_risk_events", {
+      method: "POST", secretKey: requireSupabaseSecretKey(env), body: { p_limit: 20 },
+    });
+    if (Array.isArray(risk)) riskItems = risk.filter(isPlainObject);
+  } catch (error) {
+    if (!(error instanceof HttpError)) throw error;
+  }
+  if (riskItems === null) {
+    console.error(JSON.stringify({ event: "steadlane_operations_source_failed", source: "payment_risk" }));
+  }
   let tipItems = null;
   try {
     const result = await listAdminRideTipReconciliations(env, user);
@@ -7449,7 +7703,7 @@ async function getOwnerOperations(env, user) {
     console.error(JSON.stringify({ event: "steadlane_operations_source_failed", source: "tip_reconciliations" }));
     tipItems = null;
   }
-  if (activeRows === null && pendingRows === null && reviewRows === null && failedRows === null && tipItems === null) {
+  if (activeRows === null && pendingRows === null && reviewRows === null && failedRows === null && cashAppReviewRows === null && riskItems === null && tipItems === null) {
     fail(502, "operations_unavailable", "Ride operations data is unavailable right now.");
   }
   const activeRides = (activeRows || []).filter((row) => validUuid(row.id)).map((row) => ({
@@ -7469,15 +7723,19 @@ async function getOwnerOperations(env, user) {
     paymentStatus: operationText(row.payment_status),
     dispatchStatus: operationText(row.dispatch_status),
   }));
-  const paymentReview = (reviewRows || []).filter((row) => validUuid(row.id)).map((row) => ({
+  const paymentReviewRow = (kind) => (row) => ({
     id: row.id,
     bookingId: row.id,
-    kind: "card_payment",
+    kind,
     label: `${operationText(row.pickup_label)} to ${operationText(row.destination_label)}`.slice(0, 240),
     amountCents: operationCents(row.amount_due_cents ?? row.fare_total_cents),
     currency: operationText(row.currency, "USD").toUpperCase().slice(0, 3),
     createdAt: operationTimestamp(row.created_at),
-  }));
+  });
+  const paymentReview = [
+    ...(reviewRows || []).filter((row) => validUuid(row.id)).map(paymentReviewRow("card_payment")),
+    ...(cashAppReviewRows || []).filter((row) => validUuid(row.id)).map(paymentReviewRow("cash_app_refund_review")),
+  ];
   const failedExtraTime = (failedRows || []).filter((row) => validUuid(row.id)).map((row) => ({
     id: row.id,
     bookingId: row.id,
@@ -7494,6 +7752,17 @@ async function getOwnerOperations(env, user) {
     status: item.status,
     createdAt: item.updatedAt,
   }));
+  const paymentRiskEvents = (riskItems || []).filter((item) => typeof item.sourceId === "string").map((item) => ({
+    id: item.sourceId,
+    kind: item.kind === "early_fraud_warning" ? "early_fraud_warning" : "dispute",
+    bookingId: validUuid(item.bookingId) ? item.bookingId : null,
+    status: operationText(item.status),
+    reason: operationText(item.reason),
+    amountCents: operationCents(item.amountCents),
+    currency: operationText(item.currency, "USD").toUpperCase().slice(0, 3),
+    evidenceDueBy: operationTimestamp(item.evidenceDueBy),
+    updatedAt: operationTimestamp(item.updatedAt),
+  }));
   return {
     operations: {
       generatedAt: new Date().toISOString(),
@@ -7503,12 +7772,14 @@ async function getOwnerOperations(env, user) {
         paymentReview: paymentReview.length,
         failedExtraTime: failedExtraTime.length,
         tipReconciliations: tipReconciliations.length,
+        paymentRiskEvents: paymentRiskEvents.length,
       },
       activeRides,
       pendingRequests,
       paymentReview,
       failedExtraTime,
       tipReconciliations,
+      paymentRiskEvents,
     },
   };
 }
@@ -7960,6 +8231,7 @@ async function handleApiRequest(request, env) {
   }
 
   if (path === "/api/wallet/topups" && request.method === "POST") {
+    await enforceRateLimit(request, env, "BOOKING_RATE_LIMITER", "Wallet top-ups are temporarily limited. Try again shortly.");
     const user = await requireUser(request, env);
     await requireCustomer(user, env);
     return jsonResponse(await createWalletTopup(request, env, user), 201);
@@ -7990,6 +8262,7 @@ async function handleApiRequest(request, env) {
   }
 
   if (path === "/api/payment-methods/setup-intent" && request.method === "POST") {
+    await enforceRateLimit(request, env, "BOOKING_RATE_LIMITER", "Card setup requests are temporarily limited. Try again shortly.");
     const user = await requireUser(request, env);
     await requireCustomer(user, env);
     const body = await readJson(request);
@@ -8019,6 +8292,7 @@ async function handleApiRequest(request, env) {
     let bookingId;
     try { bookingId = decodeURIComponent(directPaymentMatch[1]); } catch { fail(400, "invalid_booking_id", "The ride request ID is invalid."); }
     if (request.method === "GET") return jsonResponse(await getBookingDirectPayment(env, user, bookingId));
+    await enforceRateLimit(request, env, "BOOKING_RATE_LIMITER", "Direct payment requests are temporarily limited. Try again shortly.");
     return jsonResponse(await startDirectPayment(request, env, user, bookingId), 201);
   }
 
@@ -8028,6 +8302,7 @@ async function handleApiRequest(request, env) {
     await requireCustomer(user, env);
     let bookingId;
     try { bookingId = decodeURIComponent(directConfirmMatch[1]); } catch { fail(400, "invalid_booking_id", "The ride request ID is invalid."); }
+    await enforceRateLimit(request, env, "BOOKING_RATE_LIMITER", "Direct payment requests are temporarily limited. Try again shortly.");
     return jsonResponse(await confirmDirectPayment(request, env, user, bookingId));
   }
 
@@ -8300,6 +8575,7 @@ async function handleApiRequest(request, env) {
 
   if (path === "/api/bookings" && request.method === "POST") {
     requireBookingRequestsEnabled(env);
+    await enforceRateLimit(request, env, "BOOKING_RATE_LIMITER", "Ride requests are temporarily limited. Try again shortly.");
     const user = await requireUser(request, env);
     await requireSoloReadiness(env);
     return jsonResponse(await createBooking(request, env, user), 201);
@@ -8373,12 +8649,14 @@ async function handleApiRequest(request, env) {
 
   const timePayment = /^\/api\/bookings\/([^/]+)\/extra-time-payment$/.exec(path);
   if (timePayment && request.method === "POST") {
+    await enforceRateLimit(request, env, "BOOKING_RATE_LIMITER", "Extra-time payment requests are temporarily limited. Try again shortly.");
     return jsonResponse(await openExtraTimePayment(request, env, timePayment[1]), 201);
   }
 
   const bookingTipPaymentMatch = /^\/api\/bookings\/([^/]+)\/tip-payment-intent$/.exec(path);
   if (bookingTipPaymentMatch && request.method === "POST") {
     requireTipCheckoutEnabled(env);
+    await enforceRateLimit(request, env, "BOOKING_RATE_LIMITER", "Tip payments are temporarily limited. Try again shortly.");
     const user = await requireUser(request, env);
     let bookingId;
     try { bookingId = decodeURIComponent(bookingTipPaymentMatch[1]); } catch {
@@ -8400,6 +8678,7 @@ async function handleApiRequest(request, env) {
 
   const bookingPaymentIntentMatch = /^\/api\/bookings\/([^/]+)\/payment-intent$/.exec(path);
   if (bookingPaymentIntentMatch && request.method === "POST") {
+    await enforceRateLimit(request, env, "BOOKING_RATE_LIMITER", "Card authorization requests are temporarily limited. Try again shortly.");
     const user = await requireUser(request, env);
     let bookingId;
     try { bookingId = decodeURIComponent(bookingPaymentIntentMatch[1]); } catch {
@@ -8409,7 +8688,7 @@ async function handleApiRequest(request, env) {
     if (Object.keys(body).length !== 0) {
       fail(400, "invalid_payment_intent_request", "A ride payment intent does not accept client supplied fare details.");
     }
-    return jsonResponse(await createBookingPaymentIntent(env, user, bookingId), 201);
+    return jsonResponse(await createBookingPaymentIntent(env, user, bookingId, request), 201);
   }
 
   if (path === "/api/support" && request.method === "GET") {

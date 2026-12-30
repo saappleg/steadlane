@@ -28,6 +28,7 @@ function makeEnv(overrides = {}) {
     MAP_TILE_RATE_LIMITER: { limit: async () => ({ success: true }) },
     SUPPORT_RATE_LIMITER: { limit: async () => ({ success: true }) },
     EVENT_RATE_LIMITER: { limit: async () => ({ success: true }) },
+    BOOKING_RATE_LIMITER: { limit: async () => ({ success: true }) },
     ASSETS: { fetch() { throw new Error("Unexpected static asset request in Worker test."); } },
     ...overrides,
   };

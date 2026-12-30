@@ -129,8 +129,27 @@ function validateStripeTestPublishableKey(value) {
   return key;
 }
 
+/** Add rider evidence fields that help Stripe Radar and dispute deflection match a payment. */
+function appendRiderEvidence(body, { accountId = null, receiptEmail = null, riderIp = null }) {
+  const safeEmail = typeof receiptEmail === "string" ? receiptEmail.trim() : "";
+  const validEmail = safeEmail.length <= 254 && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(safeEmail);
+  if (validEmail) {
+    body.set("receipt_email", safeEmail);
+    body.set("metadata[steadlane_rider_email]", safeEmail);
+  }
+  const safeIp = typeof riderIp === "string" ? riderIp.trim() : "";
+  if (safeIp && /^[0-9A-Fa-f:.]{2,64}$/.test(safeIp)) {
+    body.set("metadata[steadlane_rider_ip]", safeIp);
+  }
+  if (uuid(accountId)) body.set("metadata[steadlane_user_id]", accountId);
+  return validEmail;
+}
+
 /** Create a card-only manual authorization for an in-app ride payment sheet. */
-export async function createStripeRidePaymentIntent(env, { paymentAttemptId, bookingId, amountCents, receiptEmail = null }) {
+export async function createStripeRidePaymentIntent(env, {
+  paymentAttemptId, bookingId, amountCents, receiptEmail = null,
+  accountId = null, riderIp = null, description = null, pickupAt = null,
+}) {
   if (!uuid(paymentAttemptId) || !uuid(bookingId) || !Number.isSafeInteger(amountCents) || amountCents < 1 || amountCents > 500_000) {
     throw new Error("Ride payment details are invalid.");
   }
@@ -144,11 +163,14 @@ export async function createStripeRidePaymentIntent(env, { paymentAttemptId, boo
     "metadata[steadlane_booking_id]": bookingId,
     "metadata[payment_attempt_id]": paymentAttemptId,
     "metadata[booking_id]": bookingId,
+    statement_descriptor_suffix: "RIDE",
   });
-  const safeEmail = typeof receiptEmail === "string" ? receiptEmail.trim() : "";
-  if (safeEmail && safeEmail.length <= 254 && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(safeEmail)) {
-    body.set("receipt_email", safeEmail);
+  const safeDescription = typeof description === "string" ? description.replace(/\s+/g, " ").trim().slice(0, 300) : "";
+  if (safeDescription) body.set("description", safeDescription);
+  if (typeof pickupAt === "string" && Number.isFinite(Date.parse(pickupAt))) {
+    body.set("metadata[steadlane_pickup_at]", new Date(pickupAt).toISOString());
   }
+  appendRiderEvidence(body, { accountId, receiptEmail, riderIp });
   const paymentIntent = validatePaymentIntent(await stripeRequest(env, "/v1/payment_intents", {
     method: "POST",
     body,
@@ -185,7 +207,9 @@ export async function retrieveStripeRidePaymentIntent(env, paymentIntentId, amou
 }
 
 /** Create a card-only automatically captured post-ride tip intent. */
-export async function createStripeTipPaymentIntent(env, { tipId, paymentAttemptId, bookingId, amountCents, receiptEmail = null }) {
+export async function createStripeTipPaymentIntent(env, {
+  tipId, paymentAttemptId, bookingId, amountCents, receiptEmail = null, accountId = null, riderIp = null,
+}) {
   if (!uuid(tipId) || !uuid(paymentAttemptId) || !uuid(bookingId) || !Number.isSafeInteger(amountCents) || amountCents < 50 || amountCents > 10_000) {
     throw new Error("Tip payment details are invalid.");
   }
@@ -195,14 +219,12 @@ export async function createStripeTipPaymentIntent(env, { tipId, paymentAttemptI
     "automatic_payment_methods[enabled]": "true",
     "automatic_payment_methods[allow_redirects]": "never",
     capture_method: "automatic",
+    description: "Steadlane driver tip",
     "metadata[steadlane_tip_id]": tipId,
     "metadata[steadlane_tip_attempt_id]": paymentAttemptId,
     "metadata[steadlane_booking_id]": bookingId,
   });
-  const safeEmail = typeof receiptEmail === "string" ? receiptEmail.trim() : "";
-  if (safeEmail && safeEmail.length <= 254 && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(safeEmail)) {
-    body.set("receipt_email", safeEmail);
-  }
+  appendRiderEvidence(body, { accountId, receiptEmail, riderIp });
   const paymentIntent = validatePaymentIntent(await stripeRequest(env, "/v1/payment_intents", {
     method: "POST",
     body,
@@ -814,7 +836,7 @@ export async function retrieveStripePaymentMethod(env, paymentMethodId) {
 }
 
 /** Create an automatically captured PaymentIntent for a wallet top-up. */
-export async function createStripeWalletTopupIntent(env, { topupId, userId, amountCents }) {
+export async function createStripeWalletTopupIntent(env, { topupId, userId, amountCents, receiptEmail = null }) {
   if (!uuid(topupId) || !uuid(userId) || ![2500, 5000, 10000].includes(amountCents)) {
     throw new Error("Wallet top-up details are invalid.");
   }
@@ -828,6 +850,7 @@ export async function createStripeWalletTopupIntent(env, { topupId, userId, amou
     "metadata[steadlane_wallet_topup_id]": topupId,
     "metadata[steadlane_user_id]": userId,
   });
+  appendRiderEvidence(body, { accountId: userId, receiptEmail });
   const paymentIntent = validatePaymentIntent(await stripeRequest(env, "/v1/payment_intents", {
     method: "POST",
     body,

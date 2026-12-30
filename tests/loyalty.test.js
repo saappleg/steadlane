@@ -47,6 +47,7 @@ function makeEnv(overrides = {}) {
     LOYALTY_ENABLED: "true",
     CASH_RIDES_ENABLED: "true",
     ADDRESS_RATE_LIMITER: { limit: async () => ({ success: true }) },
+    BOOKING_RATE_LIMITER: { limit: async () => ({ success: true }) },
     ASSETS: { fetch() { throw new Error("No assets in test."); } },
     ...overrides,
   };
@@ -80,6 +81,13 @@ function workerHarness(t, { role = "passenger", pricingAdmin = false, supabase =
     }
     if (url.pathname === "/rest/v1/rpc/get_booking_dispatch_metadata") {
       return jsonResponse({ metadata: [] });
+    }
+    if (url.pathname === "/rest/v1/rpc/record_booking_terms_consent") {
+      const handler = supabase.record_booking_terms_consent;
+      if (handler !== undefined) {
+        return jsonResponse(typeof handler === "function" ? handler(body, calls) : handler);
+      }
+      return jsonResponse({ recorded: true, firstAcceptance: true });
     }
     if (url.pathname.startsWith("/rest/v1/rpc/")) {
       const name = url.pathname.slice("/rest/v1/rpc/".length);
@@ -212,12 +220,17 @@ test("booking requests forward Steadlane Bucks and coupon codes and map reward e
     body: {
       quoteId: QUOTE_ID, idempotencyKey: ENTRY_ID, paymentMethod: "wallet",
       loyaltyBucksCents: 500, couponCode: " steady-abc123 ",
+      termsAccepted: true, termsVersion: "2026-12-28",
     },
   }), makeEnv());
   assert.equal(created.status, 201);
   const rpc = calls.find((call) => call.url.pathname === "/rest/v1/rpc/create_booking_with_dispatch");
   assert.equal(rpc.body.p_loyalty_bucks_cents, 500);
   assert.equal(rpc.body.p_coupon_code, "STEADY-ABC123");
+  const consent = calls.find((call) => call.url.pathname === "/rest/v1/rpc/record_booking_terms_consent");
+  assert.deepEqual(consent.body, {
+    p_booking_id: BOOKING_ID, p_terms_version: "2026-12-28", p_ip: null, p_email: "rider@example.test",
+  });
   const createdBody = await created.json();
   assert.equal(createdBody.booking.amount_due_cents, 1100);
   assert.equal(createdBody.booking.loyalty_discount_cents, 900);
@@ -229,7 +242,7 @@ test("booking requests forward Steadlane Bucks and coupon codes and map reward e
   });
   const closed = await worker.fetch(apiRequest("/api/bookings", {
     method: "POST",
-    body: { quoteId: QUOTE_ID, idempotencyKey: ENTRY_ID, paymentMethod: "wallet", loyaltyBucksCents: 100 },
+    body: { quoteId: QUOTE_ID, idempotencyKey: ENTRY_ID, paymentMethod: "wallet", loyaltyBucksCents: 100, termsAccepted: true, termsVersion: "2026-12-28" },
   }), makeEnv({ LOYALTY_ENABLED: "false" }));
   assert.equal(closed.status, 503);
   assert.equal((await closed.json()).error.code, "loyalty_not_enabled");
@@ -237,13 +250,13 @@ test("booking requests forward Steadlane Bucks and coupon codes and map reward e
 
   const badBucks = await worker.fetch(apiRequest("/api/bookings", {
     method: "POST",
-    body: { quoteId: QUOTE_ID, idempotencyKey: ENTRY_ID, paymentMethod: "wallet", loyaltyBucksCents: -5 },
+    body: { quoteId: QUOTE_ID, idempotencyKey: ENTRY_ID, paymentMethod: "wallet", loyaltyBucksCents: -5, termsAccepted: true, termsVersion: "2026-12-28" },
   }), makeEnv());
   assert.equal(badBucks.status, 400);
   assert.equal((await badBucks.json()).error.code, "invalid_loyalty");
   const badCode = await worker.fetch(apiRequest("/api/bookings", {
     method: "POST",
-    body: { quoteId: QUOTE_ID, idempotencyKey: ENTRY_ID, paymentMethod: "wallet", couponCode: "bad code!" },
+    body: { quoteId: QUOTE_ID, idempotencyKey: ENTRY_ID, paymentMethod: "wallet", couponCode: "bad code!", termsAccepted: true, termsVersion: "2026-12-28" },
   }), makeEnv());
   assert.equal(badCode.status, 400);
   assert.equal((await badCode.json()).error.code, "invalid_coupon_code");
@@ -263,11 +276,38 @@ test("booking requests forward Steadlane Bucks and coupon codes and map reward e
     });
     const failure = await worker.fetch(apiRequest("/api/bookings", {
       method: "POST",
-      body: { quoteId: QUOTE_ID, idempotencyKey: ENTRY_ID, paymentMethod: "wallet", couponCode: "STEADY-ABC123" },
+      body: { quoteId: QUOTE_ID, idempotencyKey: ENTRY_ID, paymentMethod: "wallet", couponCode: "STEADY-ABC123", termsAccepted: true, termsVersion: "2026-12-28" },
     }), makeEnv());
     assert.equal(failure.status, status, message);
     assert.equal((await failure.json()).error.code, code, message);
   }
+
+  const missingTerms = await worker.fetch(apiRequest("/api/bookings", {
+    method: "POST",
+    body: { quoteId: QUOTE_ID, idempotencyKey: ENTRY_ID, paymentMethod: "wallet" },
+  }), makeEnv());
+  assert.equal(missingTerms.status, 400);
+  assert.equal((await missingTerms.json()).error.code, "terms_not_accepted");
+  const staleTerms = await worker.fetch(apiRequest("/api/bookings", {
+    method: "POST",
+    body: { quoteId: QUOTE_ID, idempotencyKey: ENTRY_ID, paymentMethod: "wallet", termsAccepted: true, termsVersion: "2025-01-01" },
+  }), makeEnv());
+  assert.equal(staleTerms.status, 400);
+  assert.equal((await staleTerms.json()).error.code, "terms_not_accepted");
+
+  const consentFailureCalls = workerHarness(t, {
+    supabase: {
+      create_booking_with_dispatch: { booking: { id: BOOKING_ID, status: "pending", payment_method: "wallet" } },
+      record_booking_terms_consent: () => jsonResponse({ message: "down" }, 500),
+    },
+  });
+  const consentFailure = await worker.fetch(apiRequest("/api/bookings", {
+    method: "POST",
+    body: { quoteId: QUOTE_ID, idempotencyKey: ENTRY_ID, paymentMethod: "wallet", termsAccepted: true, termsVersion: "2026-12-28" },
+  }), makeEnv());
+  assert.equal(consentFailure.status, 502);
+  assert.equal((await consentFailure.json()).error.code, "terms_storage_unavailable");
+  assert.equal(consentFailureCalls.some((call) => call.url.pathname === "/rest/v1/rpc/record_booking_terms_consent"), true);
 });
 
 test("owner loyalty endpoints require owner access and validate rewards management", async (t) => {
@@ -461,6 +501,7 @@ test("booking client normalizes rewards and calls the loyalty endpoints", async 
   const booking = await api.createBooking({
     quoteId: QUOTE_ID, idempotencyKey: ENTRY_ID, paymentMethod: "wallet",
     loyaltyBucksCents: 500, couponCode: " steady-abc123 ",
+    termsAccepted: true, termsVersion: "2026-12-28",
   });
   assert.equal(booking.booking.amountDueCents, 1100);
   assert.equal(booking.booking.amountDue, 11);
@@ -471,18 +512,25 @@ test("booking client normalizes rewards and calls the loyalty endpoints", async 
   assert.deepEqual(requests.at(-1).body, {
     quoteId: QUOTE_ID, idempotencyKey: ENTRY_ID, paymentMethod: "wallet",
     loyaltyBucksCents: 500, couponCode: "STEADY-ABC123",
+    termsAccepted: true, termsVersion: "2026-12-28",
   });
 
-  const plain = await api.createBooking({ quoteId: QUOTE_ID, idempotencyKey: ENTRY_ID, paymentMethod: "wallet" });
+  const plain = await api.createBooking({ quoteId: QUOTE_ID, idempotencyKey: ENTRY_ID, paymentMethod: "wallet", termsAccepted: true, termsVersion: "2026-12-28" });
   assert.equal(plain.booking.amountDueCents, 1100);
-  assert.deepEqual(requests.at(-1).body, { quoteId: QUOTE_ID, idempotencyKey: ENTRY_ID, paymentMethod: "wallet" });
+  assert.deepEqual(requests.at(-1).body, {
+    quoteId: QUOTE_ID, idempotencyKey: ENTRY_ID, paymentMethod: "wallet", termsAccepted: true, termsVersion: "2026-12-28",
+  });
   await assert.rejects(
-    api.createBooking({ quoteId: QUOTE_ID, idempotencyKey: ENTRY_ID, paymentMethod: "wallet", loyaltyBucksCents: -1 }),
+    api.createBooking({ quoteId: QUOTE_ID, idempotencyKey: ENTRY_ID, paymentMethod: "wallet", loyaltyBucksCents: -1, termsAccepted: true, termsVersion: "2026-12-28" }),
     TypeError,
   );
   await assert.rejects(
-    api.createBooking({ quoteId: QUOTE_ID, idempotencyKey: ENTRY_ID, paymentMethod: "wallet", couponCode: "x" }),
+    api.createBooking({ quoteId: QUOTE_ID, idempotencyKey: ENTRY_ID, paymentMethod: "wallet", couponCode: "x", termsAccepted: true, termsVersion: "2026-12-28" }),
     TypeError,
+  );
+  await assert.rejects(
+    api.createBooking({ quoteId: QUOTE_ID, idempotencyKey: ENTRY_ID, paymentMethod: "wallet" }),
+    /Agree to the Service terms/,
   );
 
   const loyalty = await api.getLoyalty();

@@ -47,6 +47,11 @@ function initialDirectPaymentVerifications() {
 
 let directPaymentVerifications = initialDirectPaymentVerifications();
 let walletBalanceCents = INITIAL_WALLET_BALANCE_CENTS;
+let createdBookings = [];
+let createdDirectPayments = [];
+let activeBookingVariant = null;
+let activeBookingCancelled = false;
+const E2E_STRIPE_PUBLISHABLE_KEY = "pk_test_steadlane_e2e_1234567890";
 
 function initialLoyaltyState() {
   return {
@@ -201,6 +206,9 @@ function profilePayload() {
 }
 
 function activeBooking() {
+  const discountedCard = activeBookingVariant === "paid_discounted_card";
+  const assignedCashApp = activeBookingVariant === "authorized_cash_app_assigned";
+  const rejectedCashApp = activeBookingVariant === "rejected_cash_app_request";
   return {
     id: ACTIVE_BOOKING_ID,
     pickup_label: "Cincinnati Union Terminal",
@@ -209,13 +217,28 @@ function activeBooking() {
     passenger_count: 1,
     distance_miles: 13.9,
     duration_minutes: 20,
-    fare_total_cents: 1990,
+    fare_total_cents: assignedCashApp ? 2000 : 1990,
+    ...(discountedCard ? {
+      amount_due_cents: 1291,
+      loyalty_discount_cents: 699,
+      loyalty_coupon_discount_cents: 199,
+      loyalty_bucks_applied_cents: 500,
+    } : {}),
+    ...(assignedCashApp ? {
+      amount_due_cents: 1100,
+      loyalty_discount_cents: 900,
+      loyalty_coupon_discount_cents: 400,
+      loyalty_bucks_applied_cents: 500,
+    } : {}),
     stop_count: 0,
     currency: "USD",
-    status: "driver_en_route",
-    payment_method: "card",
-    payment_status: "authorized",
-    assigned_driver_id: DRIVER_ID,
+    status: activeBookingCancelled ? "cancelled" : rejectedCashApp ? "pending" : assignedCashApp ? "assigned" : "driver_en_route",
+    payment_method: rejectedCashApp || assignedCashApp ? "cash_app" : "card",
+    payment_status: rejectedCashApp ? "authorization_failed" : activeBookingCancelled
+      ? (discountedCard ? "partially_refunded" : "paid")
+      : discountedCard ? "paid" : "authorized",
+    ...(assignedCashApp && activeBookingCancelled ? { cancellation_reason: "No fee. Cash App refund review required." } : {}),
+    assigned_driver_id: rejectedCashApp ? null : DRIVER_ID,
     route_geometry: ROUTE_GEOMETRY,
     stops: [],
     created_at: isoFromNow(-20),
@@ -314,6 +337,7 @@ function operationsPayload() {
         paymentReview: 1,
         failedExtraTime: 1,
         tipReconciliations: 1,
+        paymentRiskEvents: 1,
       },
       activeRides: [{
         id: ACTIVE_BOOKING_ID,
@@ -357,6 +381,17 @@ function operationsPayload() {
         status: "reconciliation_required",
         createdAt: isoFromNow(-60),
       }],
+      paymentRiskEvents: [{
+        id: "dp_e2edispute001",
+        kind: "dispute",
+        bookingId: COMPLETED_BOOKING_ID,
+        status: "needs_response",
+        reason: "fraudulent",
+        amountCents: 2590,
+        currency: "USD",
+        evidenceDueBy: isoFromNow(5 * 24 * 60),
+        updatedAt: isoFromNow(-30),
+      }],
     },
   };
 }
@@ -366,9 +401,9 @@ function configPayload() {
     supabaseUrl: "https://test.supabase.co",
     supabasePublishableKey: "sb_publishable_steadlane_e2e",
     bookingRequestsEnabled: true,
-    stripePaymentsEnabled: false,
+    stripePaymentsEnabled: true,
     stripeTestMode: true,
-    stripePublishableKey: "",
+    stripePublishableKey: E2E_STRIPE_PUBLISHABLE_KEY,
     rideLifecycleEnabled: true,
     driverTrackingEnabled: true,
     driverEarningsEnabled: true,
@@ -438,8 +473,21 @@ async function handleApi(req, res, url) {
   if (pathname === "/api/e2e/reset" && method === "POST") {
     directPaymentVerifications = initialDirectPaymentVerifications();
     walletBalanceCents = INITIAL_WALLET_BALANCE_CENTS;
+    createdBookings = [];
+    createdDirectPayments = [];
+    activeBookingVariant = null;
+    activeBookingCancelled = false;
     loyaltyState = initialLoyaltyState();
     return json(res, 200, { reset: true });
+  }
+  if (pathname === "/api/e2e/active-booking" && method === "POST") {
+    const body = await readJsonBody(req);
+    if (!body || typeof body !== "object" || Array.isArray(body) || !["paid_discounted_card", "authorized_cash_app_assigned", "rejected_cash_app_request"].includes(body.variant)) {
+      return json(res, 400, { error: { code: "invalid_variant", message: "Unknown active booking variant." } });
+    }
+    activeBookingVariant = body.variant;
+    activeBookingCancelled = false;
+    return json(res, 200, { variant: activeBookingVariant });
   }
   if (pathname === "/api/config" && method === "GET") {
     return json(res, 200, configPayload());
@@ -504,7 +552,88 @@ async function handleApi(req, res, url) {
     return json(res, 200, profilePayload());
   }
   if (pathname === "/api/bookings" && method === "GET") {
-    return json(res, 200, { bookings: [activeBooking(), completedBooking()] });
+    return json(res, 200, { bookings: [...createdBookings, activeBooking(), completedBooking()] });
+  }
+  const cancelBookingMatch = pathname.match(/^\/api\/bookings\/([^/]+)\/cancel$/);
+  if (cancelBookingMatch && method === "POST") {
+    if (!req.headers.authorization) {
+      return json(res, 401, { error: { code: "sign_in_required", message: "Sign in to continue." } });
+    }
+    const body = await readJsonBody(req);
+    const expected = cancelBookingMatch[1] !== ACTIVE_BOOKING_ID ? null
+      : activeBookingVariant === "paid_discounted_card" ? { expectedStatus: "driver_en_route", feeCents: 645 }
+        : activeBookingVariant === "authorized_cash_app_assigned" ? { expectedStatus: "assigned", feeCents: 0 }
+          : null;
+    if (expected) {
+      if (!body || body.expectedStatus !== expected.expectedStatus || body.feeCents !== expected.feeCents) {
+        return json(res, 400, { error: { code: "invalid_cancel", message: "Cancellation terms do not match this ride." } });
+      }
+      activeBookingCancelled = true;
+      return json(res, 200, { booking: activeBooking() });
+    }
+    return json(res, 404, { error: { code: "booking_not_found", message: "That ride could not be found." } });
+  }
+  const paymentIntentMatch = pathname.match(/^\/api\/bookings\/([^/]+)\/payment-intent$/);
+  if (paymentIntentMatch && method === "POST") {
+    if (!req.headers.authorization) {
+      return json(res, 401, { error: { code: "sign_in_required", message: "Sign in to continue." } });
+    }
+    const booking = createdBookings.find((item) => item.id === paymentIntentMatch[1]);
+    if (!booking) {
+      return json(res, 404, { error: { code: "booking_not_found", message: "That ride could not be found." } });
+    }
+    return json(res, 201, { payment: {
+      paymentIntentId: "pi_e2esteadlane123",
+      clientSecret: "pi_e2esteadlane123_secret_abcdef1234567890",
+      publishableKey: E2E_STRIPE_PUBLISHABLE_KEY,
+      amountCents: booking.amount_due_cents,
+      currency: "usd",
+      testMode: true,
+    } });
+  }
+  const directPaymentMatch = pathname.match(/^\/api\/bookings\/([^/]+)\/direct-payment$/);
+  if (directPaymentMatch && method === "POST") {
+    if (!req.headers.authorization) {
+      return json(res, 401, { error: { code: "sign_in_required", message: "Sign in to continue." } });
+    }
+    const booking = createdBookings.find((item) => item.id === directPaymentMatch[1]);
+    if (!booking) return json(res, 404, { error: { code: "booking_not_found", message: "That ride could not be found." } });
+    const body = await readJsonBody(req);
+    if (!body || !["paypal", "venmo", "cash_app"].includes(body.provider) || body.provider !== booking.payment_method) {
+      return json(res, 400, { error: { code: "invalid_direct_payment", message: "Choose PayPal, Venmo, or Cash App for this ride." } });
+    }
+    let payment = createdDirectPayments.find((item) => item.bookingId === booking.id);
+    if (!payment) {
+      payment = {
+        bookingId: booking.id, paymentId: randomUUID(), provider: body.provider, status: "pending",
+        amountCents: booking.amount_due_cents, receiptCode: "SL-ABCDEFGHIJ",
+        cashtag: "$steadlane", paymentLink: "https://cash.app/$steadlane",
+      };
+      createdDirectPayments.unshift(payment);
+    }
+    const { bookingId: _bookingId, ...publicPayment } = payment;
+    return json(res, 200, { payment: publicPayment });
+  }
+  const directPaymentConfirmMatch = pathname.match(/^\/api\/bookings\/([^/]+)\/direct-payment\/confirm$/);
+  if (directPaymentConfirmMatch && method === "POST") {
+    if (!req.headers.authorization) {
+      return json(res, 401, { error: { code: "sign_in_required", message: "Sign in to continue." } });
+    }
+    const payment = createdDirectPayments.find((item) => item.bookingId === directPaymentConfirmMatch[1]);
+    if (!payment) return json(res, 404, { error: { code: "booking_not_found", message: "That ride could not be found." } });
+    const body = await readJsonBody(req);
+    if (payment.provider === "cash_app") {
+      const reference = typeof body?.reference === "string" ? body.reference.trim() : "";
+      if (!/^[A-Za-z0-9._-]{4,80}$/.test(reference)) {
+        return json(res, 400, { error: { code: "invalid_reference", message: "Enter the payment reference from your Cash App receipt." } });
+      }
+      payment.providerReference = reference;
+      payment.status = "pending_verification";
+      const booking = createdBookings.find((item) => item.id === payment.bookingId);
+      if (booking) booking.directPaymentStatus = "pending_verification";
+    }
+    const { bookingId, ...publicPayment } = payment;
+    return json(res, 200, { bookingId, payment: publicPayment });
   }
   if (pathname === `/api/bookings/${ACTIVE_BOOKING_ID}/tracking` && method === "GET") {
     return json(res, 200, {
@@ -613,6 +742,9 @@ async function handleApi(req, res, url) {
       !["card", "cash", "wallet", "paypal", "venmo", "cash_app"].includes(body.paymentMethod)) {
       return json(res, 400, { error: { code: "invalid_booking", message: "Check the ride request details and try again." } });
     }
+    if (body.termsAccepted !== true || body.termsVersion !== "2026-12-28") {
+      return json(res, 400, { error: { code: "terms_not_accepted", message: "Agree to the Service terms before requesting this ride." } });
+    }
     const fareCents = 1990;
     const couponCode = typeof body.couponCode === "string" && body.couponCode ? body.couponCode : null;
     const bucksCents = Number.isInteger(body.loyaltyBucksCents) ? body.loyaltyBucksCents : 0;
@@ -648,8 +780,7 @@ async function handleApi(req, res, url) {
     }
     if (body.paymentMethod === "wallet") walletBalanceCents = Math.max(0, walletBalanceCents - preview.amountDueCents);
     const paymentStatus = body.paymentMethod === "wallet" ? "authorized" : body.paymentMethod === "cash" ? "due_on_arrival" : "authorization_pending";
-    return json(res, 201, {
-      booking: {
+    createdBookings.unshift({
         id: bookingId,
         pickup_label: "Cincinnati Union Terminal, 1301 Western Ave, Cincinnati, OH 45203, USA",
         destination_label: "Cincinnati/Northern Kentucky International Airport (CVG), 2939 Terminal Dr, Hebron, KY 41048, USA",
@@ -673,8 +804,8 @@ async function handleApi(req, res, url) {
         stops: [],
         created_at: now,
         isOwnRequest: true,
-      },
     });
+    return json(res, 201, { booking: createdBookings[0] });
   }
   if (pathname === "/api/loyalty" && method === "GET") {
     if (!req.headers.authorization) {

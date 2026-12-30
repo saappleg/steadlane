@@ -30,6 +30,7 @@ function makeEnv(overrides = {}) {
     MAP_TILE_RATE_LIMITER: { limit: async () => ({ success: true }) },
     SUPPORT_RATE_LIMITER: { limit: async () => ({ success: true }) },
     EVENT_RATE_LIMITER: { limit: async () => ({ success: true }) },
+    BOOKING_RATE_LIMITER: { limit: async () => ({ success: true }) },
     ASSETS: { fetch() { throw new Error("Unexpected static asset request in Worker test."); } },
     ...overrides,
   };
@@ -343,6 +344,56 @@ test("booking receipt is owner-only, gated, and sends a Resend receipt without l
   assert.equal(resendRequests.length, 1);
 });
 
+test("booking receipt shows the discounted amount due after Steadlane Rewards", async (t) => {
+  const resendRequests = [];
+  let receiptSelect = "";
+  const row = bookingRow({
+    status: "completed",
+    completed_at: new Date().toISOString(),
+    fare_total_cents: 2000,
+    amount_due_cents: 1100,
+    loyalty_discount_cents: 900,
+    loyalty_coupon_discount_cents: 400,
+    loyalty_bucks_applied_cents: 500,
+  });
+  installFetchMock(t, async (url, init = {}) => {
+    if (url.href === `${SUPABASE_URL}/auth/v1/user`) return jsonResponse({ id: USER_ID, email: "rider@example.test" });
+    if (url.origin === SUPABASE_URL && url.pathname === "/rest/v1/bookings") {
+      receiptSelect = url.searchParams.get("select") || "";
+      return jsonResponse([row]);
+    }
+    if (url.origin === SUPABASE_URL && url.pathname === "/rest/v1/rpc/get_booking_dispatch_metadata") {
+      return jsonResponse({ metadata: [{ bookingId: BOOKING_ID, isOwnRequest: true, requestedDriverName: null, driverName: null, dispatchEvents: [] }] });
+    }
+    if (url.origin === "https://api.resend.com" && url.pathname === "/emails") {
+      resendRequests.push({ headers: new Headers(init.headers), body: JSON.parse(init.body) });
+      return jsonResponse({ id: "email_test_002" });
+    }
+    assert.fail(`Unexpected mocked request: ${url.href}`);
+  });
+
+  const response = await worker.fetch(apiRequest(`/api/bookings/${BOOKING_ID}/receipt`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${USER_TOKEN}` },
+    body: {},
+  }), makeEnv());
+
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), { receipt: { sent: true } });
+  assert.equal(resendRequests.length, 1);
+  for (const column of ["amount_due_cents", "loyalty_discount_cents", "loyalty_coupon_discount_cents", "loyalty_bucks_applied_cents"]) {
+    assert.equal(receiptSelect.split(",").includes(column), true, `receipt select includes ${column}`);
+  }
+  const [email] = resendRequests;
+  assert.match(email.body.text, /Fare: \$20\.00/);
+  assert.match(email.body.text, /Steadlane Rewards discount: -\$9\.00 \(coupon \$4\.00; Steadlane Bucks \$5\.00\)/);
+  assert.doesNotMatch(email.body.text, /original fare/);
+  assert.match(email.body.text, /Total charged: \$11\.00/);
+  assert.doesNotMatch(email.body.text, /Total charged: \$20\.00/);
+  assert.match(email.body.text, /Fare is the fare before Steadlane Rewards\. Total charged is the amount due after rewards plus any paid extra-time charge\./);
+  assert.match(email.body.html, /Steadlane Rewards discount/);
+});
+
 test("client events validate input, rate limit, log one batch and alert on browser errors", async (t) => {
   const webhookRequests = [];
   const limiterKeys = [];
@@ -505,6 +556,9 @@ function operationsFetchMock(t, { ownerIsAdmin = false, failAll = false } = {}) 
     }
     if (url.origin === SUPABASE_URL && url.pathname === "/rest/v1/bookings") {
       if (failAll) return jsonResponse({ message: "down" }, 500);
+      const headers = new Headers(init.headers);
+      assert.equal(headers.get("authorization"), null, "owner operations must not read bookings with the owner's user token");
+      assert.equal(headers.get("apikey"), SUPABASE_SECRET_KEY, "owner operations read bookings with the server key");
       const status = url.searchParams.get("status") || "";
       if (status.startsWith("in.")) {
         return jsonResponse([{
@@ -530,7 +584,32 @@ function operationsFetchMock(t, { ownerIsAdmin = false, failAll = false } = {}) 
           currency: "USD", created_at: "2026-12-27T11:30:00.000Z",
         }]);
       }
+      if (url.searchParams.get("payment_method") === "eq.cash_app") {
+        assert.equal(url.searchParams.get("status"), "eq.cancelled");
+        const reasonFilter = /^ilike\.\*(.+)\*$/.exec(url.searchParams.get("cancellation_reason") || "");
+        assert.ok(reasonFilter, "Cash App refund review uses an ilike filter");
+        const needle = reasonFilter[1].toLowerCase();
+        const reviewReasons = [
+          "No fee. Cash App refund review required.",
+          "Cancellation fee retained from Cash App payment. Review any remaining balance for refund.",
+        ];
+        assert.ok(reviewReasons.every((reason) => reason.toLowerCase().includes(needle)), `filter ${reasonFilter[0]} must match every Cash App refund-review reason`);
+        return jsonResponse([{
+          id: ATTEMPT_ID, pickup_label: "Union Terminal", destination_label: "Findlay Market",
+          amount_due_cents: 1100, currency: "USD", created_at: "2026-12-27T13:00:00.000Z",
+          cancellation_reason: reviewReasons[1],
+        }]);
+      }
       return jsonResponse([]);
+    }
+    if (url.origin === SUPABASE_URL && url.pathname === "/rest/v1/rpc/list_payment_risk_events") {
+      if (failAll) return jsonResponse({ message: "down" }, 500);
+      return jsonResponse([{
+        kind: "dispute", sourceId: "dp_e2edispute001", bookingId: BOOKING_ID, paymentIntentId: "pi_steadlane001",
+        chargeId: "ch_steadlane001", amountCents: 2400, currency: "usd", status: "needs_response",
+        reason: "fraudulent", evidenceDueBy: "2027-01-05T12:00:00.000Z", openedAt: "2026-12-29T12:00:00.000Z",
+        updatedAt: "2026-12-29T12:05:00.000Z",
+      }]);
     }
     if (url.origin === SUPABASE_URL && url.pathname === "/rest/v1/rpc/admin_list_ride_tip_reconciliations") {
       if (failAll) return jsonResponse({ message: "down" }, 500);
@@ -574,7 +653,7 @@ test("owner operations returns bounded queues to the owner only", async (t) => {
   const { operations } = payload;
   assert.ok(Number.isFinite(Date.parse(operations.generatedAt)));
   assert.deepEqual(operations.counts, {
-    activeRides: 1, pendingRequests: 1, paymentReview: 1, failedExtraTime: 1, tipReconciliations: 1,
+    activeRides: 1, pendingRequests: 1, paymentReview: 2, failedExtraTime: 1, tipReconciliations: 1, paymentRiskEvents: 1,
   });
   assert.deepEqual(operations.activeRides, [{
     id: BOOKING_ID, status: "in_progress", pickupLabel: "CVG", destinationLabel: "Union Terminal",
@@ -587,6 +666,9 @@ test("owner operations returns bounded queues to the owner only", async (t) => {
   assert.deepEqual(operations.paymentReview, [{
     id: BOOKING_ID, bookingId: BOOKING_ID, kind: "card_payment", label: "CVG to Union Terminal",
     amountCents: 2400, currency: "USD", createdAt: "2026-12-27T11:00:00.000Z",
+  }, {
+    id: ATTEMPT_ID, bookingId: ATTEMPT_ID, kind: "cash_app_refund_review", label: "Union Terminal to Findlay Market",
+    amountCents: 1100, currency: "USD", createdAt: "2026-12-27T13:00:00.000Z",
   }]);
   assert.deepEqual(operations.failedExtraTime, [{
     id: ATTEMPT_ID, bookingId: ATTEMPT_ID, label: "Union Terminal to CVG",
@@ -595,6 +677,11 @@ test("owner operations returns bounded queues to the owner only", async (t) => {
   assert.deepEqual(operations.tipReconciliations, [{
     id: ATTEMPT_ID, bookingId: BOOKING_ID, amountCents: 500, currency: "USD",
     status: "reconciliation_required", createdAt: tipUpdatedAt,
+  }]);
+  assert.deepEqual(operations.paymentRiskEvents, [{
+    id: "dp_e2edispute001", kind: "dispute", bookingId: BOOKING_ID, status: "needs_response",
+    reason: "fraudulent", amountCents: 2400, currency: "USD",
+    evidenceDueBy: "2027-01-05T12:00:00.000Z", updatedAt: "2026-12-29T12:05:00.000Z",
   }]);
   assert.doesNotMatch(JSON.stringify(payload), /rider@example\.test|passenger@example\.test|Owner Name/);
 });

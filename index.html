@@ -29,7 +29,7 @@
     <link rel="icon" type="image/svg+xml" href="./assets/steadlane-icon.svg">
     <link rel="apple-touch-icon" href="./assets/steadlane-icon.svg">
     <link rel="stylesheet" href="./src/styles.css?v=35">
-    <script type="module" src="./src/app.js?v=48"></script>
+    <script type="module" src="./src/app.js?v=51"></script>
   </head>
   <body>
     <a class="skip-link" href="#main-content">Skip to main content</a>
@@ -211,6 +211,7 @@
               <div><dt>Payment review</dt><dd id="owner-ops-count-payment-review">0</dd></div>
               <div><dt>Failed extra time</dt><dd id="owner-ops-count-failed-extra-time">0</dd></div>
               <div><dt>Tip reconciliations</dt><dd id="owner-ops-count-tip-reconciliations">0</dd></div>
+              <div><dt>Payment risk alerts</dt><dd id="owner-ops-count-payment-risk">0</dd></div>
             </dl>
             <section class="owner-operations__section" aria-labelledby="owner-ops-active-heading">
               <h3 id="owner-ops-active-heading">Active rides</h3>
@@ -236,6 +237,11 @@
               <h3 id="owner-ops-tip-heading">Tip reconciliations</h3>
               <p id="owner-ops-tip-empty" class="input-hint" hidden>No tip transfers need review.</p>
               <ul id="owner-ops-tip-list" class="owner-operations__list" aria-label="Tip transfers needing review" hidden></ul>
+            </section>
+            <section class="owner-operations__section" aria-labelledby="owner-ops-risk-heading">
+              <h3 id="owner-ops-risk-heading">Payment disputes and fraud warnings</h3>
+              <p id="owner-ops-risk-empty" class="input-hint" hidden>No payment disputes or fraud alerts.</p>
+              <ul id="owner-ops-risk-list" class="owner-operations__list" aria-label="Payment disputes and fraud alerts" hidden></ul>
             </section>
             <section class="owner-operations__retry" aria-labelledby="owner-ops-retry-heading">
               <h3 id="owner-ops-retry-heading">Retry background jobs</h3>
@@ -988,6 +994,14 @@
                     </div>
                   </section>
                   <p id="unpriced-stop-note" class="state-message state-message--warning" hidden>Stop pricing is incomplete. This subtotal is for planning only, and this route cannot be requested yet.</p>
+                  <div id="booking-terms" class="form-field booking-terms">
+                    <label class="toggle-row" for="terms-agree">
+                      <input id="terms-agree" type="checkbox" autocomplete="off">
+                      <span>I agree to the Service terms and the cancellation and refund policy.</span>
+                    </label>
+                    <p class="input-hint">Late cancellation after a driver starts pickup costs 50% of the fare. A driver cancellation gives a full refund. Fares are in US dollars. <a href="/terms#cancellation-and-refunds" target="_blank" rel="noopener">Service terms</a> · <a href="/privacy" target="_blank" rel="noopener">Privacy Policy</a></p>
+                    <p id="terms-agree-error" class="form-error" role="alert" hidden></p>
+                  </div>
                   <button id="signin-to-request-button" class="button button--primary button--full" type="button" data-action="signin">Sign in to request this ride</button>
                   <button id="request-ride-button" class="button button--primary button--full" type="button" data-action="request-ride" disabled hidden>Request this ride</button>
                   <button id="request-recurring-button" class="button button--primary button--full" type="button" data-action="request-recurring" disabled hidden>Review weekly schedule</button>

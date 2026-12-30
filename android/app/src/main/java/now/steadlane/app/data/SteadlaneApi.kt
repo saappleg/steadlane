@@ -662,10 +662,15 @@ class SteadlaneApi internal constructor(
         idempotencyKey: String,
         paymentMethod: String,
         requestedDriverId: String?,
+        termsAccepted: Boolean,
+        termsVersion: String,
     ): Booking {
         requireUuid(quoteId)
         requireUuid(idempotencyKey)
         require(paymentMethod in PAYMENT_METHODS) { "Choose a supported payment method." }
+        require(termsAccepted && TERMS_VERSION_PATTERN.matches(termsVersion)) {
+            "Agree to the Service terms before requesting this ride."
+        }
         requestedDriverId?.let(::requireUuid)
         val payload = request(
             "/api/bookings",
@@ -674,6 +679,8 @@ class SteadlaneApi internal constructor(
                 put("idempotencyKey", idempotencyKey)
                 put("paymentMethod", paymentMethod)
                 put("requestedDriverId", requestedDriverId?.let { JsonPrimitive(it) } ?: JsonNull)
+                put("termsAccepted", true)
+                put("termsVersion", termsVersion)
             },
         )
         return booking(requiredObject(payload, "booking"))
@@ -1689,6 +1696,8 @@ class SteadlaneApi internal constructor(
         private val LIFECYCLE_STATUSES = setOf("driver_en_route", "arrived", "in_progress", "completed")
         private val SUPPORT_CATEGORIES = setOf("safety", "ride", "payment", "account", "other")
         private val PAYMENT_METHODS = setOf("card")
+        const val BOOKING_TERMS_VERSION = "2026-12-28"
+        private val TERMS_VERSION_PATTERN = Regex("^[0-9]{4}-[0-9]{2}-[0-9]{2}$")
         private val TIP_STATUSES = setOf("pending", "transfer_pending", "transferred", "failed", "refunded", "reconciliation_required")
         private val SUPPORT_STATUSES = setOf("open", "escalated", "resolved")
         private val SUPPORT_MESSAGE_ROLES = setOf("user", "assistant", "owner")

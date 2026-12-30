@@ -299,9 +299,13 @@ test.describe("signed-in passenger and owner", () => {
     await expect(page.locator("#owner-ops-count-payment-review")).toHaveText("1");
     await expect(page.locator("#owner-ops-count-failed-extra-time")).toHaveText("1");
     await expect(page.locator("#owner-ops-count-tip-reconciliations")).toHaveText("1");
+    await expect(page.locator("#owner-ops-count-payment-risk")).toHaveText("1");
     await expect(page.locator("#owner-ops-active-list")).toContainText("Cincinnati Union Terminal");
     await expect(page.locator("#owner-ops-payment-review-list")).toContainText("Card charge needs review");
     await expect(page.locator("#owner-ops-tip-list")).toContainText("reconciliation_required");
+    await expect(page.locator("#owner-ops-risk-list")).toContainText("dp_e2edispute001");
+    await expect(page.locator("#owner-ops-risk-list")).toContainText("needs_response");
+    await expect(page.locator("#owner-ops-risk-empty")).toBeHidden();
     await expect(page.locator("#owner-operations-generated")).not.toHaveText("not yet");
 
     const retryButton = page.locator("[data-owner-ops-retry='card_releases']");
@@ -785,6 +789,8 @@ test.describe("Spanish language", () => {
     await page.locator("#owner-operations-manager summary").click();
     await expect(page.locator("#owner-ops-active-list")).toContainText("Pago:");
     await expect(page.locator("#owner-ops-pending-list")).toContainText("Despacho:");
+    await expect(page.locator("#owner-ops-risk-list")).toContainText("Disputa");
+    await expect(page.locator("#owner-ops-risk-heading")).toHaveText("Disputas de pago y alertas de fraude");
     await expectNoHorizontalOverflow(page);
     expect(errors).toEqual([]);
   });
@@ -852,16 +858,203 @@ test.describe("Steadlane Rewards", () => {
     await expect(page.locator("#loyalty-remove-button")).toBeVisible();
 
     await page.locator("#payment-method").selectOption("wallet");
+    await expect(page.locator("#terms-agree")).not.toBeChecked();
+    await expect(page.locator("#terms-agree")).toBeVisible();
+    await expect(page.locator("#request-ride-button")).toBeDisabled();
+    await page.locator("#terms-agree").check();
+    await expect(page.locator("#request-ride-button")).toBeEnabled();
     const [bookingRequest, bookingResponse] = await Promise.all([
       page.waitForRequest((req) => req.url().endsWith("/api/bookings") && req.method() === "POST"),
       page.waitForResponse((res) => res.url().endsWith("/api/bookings") && res.request().method() === "POST"),
       page.locator("#request-ride-button").click(),
     ]);
-    expect(bookingRequest.postDataJSON()).toMatchObject({ paymentMethod: "wallet", loyaltyBucksCents: 500, couponCode: "SAVE10" });
+    expect(bookingRequest.postDataJSON()).toMatchObject({
+      paymentMethod: "wallet", loyaltyBucksCents: 500, couponCode: "SAVE10",
+      termsAccepted: true, termsVersion: "2026-12-28",
+    });
     expect(bookingResponse.status()).toBe(201);
     await expect(page.locator("#booking-status")).toBeVisible();
     await expect(page.locator("#booking-status-message")).toContainText("Rewards saved $6.99; amount due $12.91.");
     await expect(page.locator("#loyalty-booking-summary")).toBeHidden();
+    await expect(page.locator("#terms-agree")).not.toBeChecked();
+    await expectNoHorizontalOverflow(page);
+    expect(errors).toEqual([]);
+  });
+
+  test("rider authorizes the discounted card amount for a rewards ride", async ({ page, request }) => {
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await allowRideNotifications(page);
+    await seedSession(page);
+    const errors = collectErrors(page);
+    expect((await request.post("/api/e2e/reset")).ok()).toBe(true);
+    await page.addInitScript(() => {
+      window.Stripe = () => ({
+        elements: () => ({
+          create: () => ({
+            mount() {},
+            unmount() {},
+            destroy() {},
+            on(event, handler) { if (event === "ready") setTimeout(handler, 0); },
+          }),
+        }),
+        confirmPayment: async () => ({ error: { message: "Stripe confirmation is not part of this test." } }),
+      });
+    });
+    await page.goto("/");
+    await expect(page.locator("#app-shell")).toHaveAttribute("data-auth-state", "signed-in");
+    await openBookableQuote(page);
+    await page.locator("#loyalty-use-bucks").check();
+    await page.locator("#loyalty-coupon-code").fill("SAVE10");
+    await page.locator("#loyalty-apply-button").click();
+    await expect(page.locator("#loyalty-booking-summary")).toContainText("Due now: $12.91");
+    await page.locator("#payment-method").selectOption("card");
+    await page.locator("#terms-agree").check();
+    const [intentRequest, intentResponse] = await Promise.all([
+      page.waitForRequest((req) => /\/api\/bookings\/[^/]+\/payment-intent$/.test(req.url()) && req.method() === "POST"),
+      page.waitForResponse((res) => /\/api\/bookings\/[^/]+\/payment-intent$/.test(res.url()) && res.request().method() === "POST"),
+      page.locator("#request-ride-button").click(),
+    ]);
+    expect(intentRequest.postDataJSON()).toEqual({});
+    expect(intentResponse.status()).toBe(201);
+    await expect(page.locator("#payment-dialog")).toBeVisible();
+    await expect(page.locator("#payment-amount")).toContainText("$12.91");
+    await expect(page.locator("#payment-error")).toBeHidden();
+    await expect(page.locator("#payment-submit")).toBeEnabled();
+    await expect(page.locator("#booking-requested-heading")).toHaveText("Complete card authorization");
+    await page.locator("#payment-cancel").click();
+    await expect(page.locator("#payment-dialog")).toBeHidden();
+    await expect(page.locator("#pay-for-pending-ride-button")).toBeEnabled();
+    await expect(page.locator("#pay-for-pending-ride-button")).toHaveText("Continue card authorization");
+    await expect(page.locator("#booking-status-message")).toContainText("Rewards saved $6.99; amount due $12.91.");
+    await expectNoHorizontalOverflow(page);
+    expect(errors).toEqual([]);
+  });
+
+  test("rider reviews cancellation for an accepted discounted card ride using the amount due", async ({ page, request }) => {
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await allowRideNotifications(page);
+    await seedSession(page);
+    const errors = collectErrors(page);
+    expect((await request.post("/api/e2e/reset")).ok()).toBe(true);
+    expect((await request.post("/api/e2e/active-booking", { data: { variant: "paid_discounted_card" } })).ok()).toBe(true);
+    await page.goto("/");
+    await expect(page.locator("#app-shell")).toHaveAttribute("data-auth-state", "signed-in");
+    await page.locator(".local-nav [data-passenger-panel-target='history']").click();
+    const activeItem = page.locator("#history-list .history-item").first();
+    await expect(activeItem.locator("[data-history-total]")).toHaveText("$12.91 after rewards (fare $19.90)");
+    const reviewButton = activeItem.getByRole("button", { name: "Review cancellation" });
+    await expect(reviewButton).toBeVisible();
+    let dialogMessage = "";
+    page.once("dialog", (dialog) => { dialogMessage = dialog.message(); void dialog.accept(); });
+    const [cancelRequest, cancelResponse] = await Promise.all([
+      page.waitForRequest((req) => req.url().endsWith(`/api/bookings/${ACTIVE_BOOKING_ID}/cancel`) && req.method() === "POST"),
+      page.waitForResponse((res) => res.url().endsWith(`/api/bookings/${ACTIVE_BOOKING_ID}/cancel`) && res.request().method() === "POST"),
+      reviewButton.click(),
+    ]);
+    expect(cancelRequest.postDataJSON()).toEqual({ expectedStatus: "driver_en_route", feeCents: 645 });
+    expect(cancelResponse.status()).toBe(200);
+    expect(dialogMessage).toBe("Your driver has left for pickup. Cancel for a 50% fee of $6.45? Your refund will be $6.46. Applied Steadlane Bucks and any coupon will not be returned.");
+    await expect(page.locator("#booking-status-message")).toHaveText("Ride cancelled. Refund requested. Your bank may take time to post it.");
+    await expect(activeItem.locator("[data-history-status]")).toHaveText("Cancelled");
+    await expectNoHorizontalOverflow(page);
+    expect(errors).toEqual([]);
+  });
+
+  test("rider sees the Cash App refund review after a free accepted-ride cancellation", async ({ page, request }) => {
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await allowRideNotifications(page);
+    await seedSession(page);
+    const errors = collectErrors(page);
+    expect((await request.post("/api/e2e/reset")).ok()).toBe(true);
+    expect((await request.post("/api/e2e/active-booking", { data: { variant: "authorized_cash_app_assigned" } })).ok()).toBe(true);
+    await page.goto("/");
+    await expect(page.locator("#app-shell")).toHaveAttribute("data-auth-state", "signed-in");
+    await page.locator(".local-nav [data-passenger-panel-target='history']").click();
+    const activeItem = page.locator("#history-list .history-item").first();
+    await expect(activeItem.locator("[data-history-total]")).toHaveText("$11.00 after rewards (fare $20.00)");
+    const reviewButton = activeItem.getByRole("button", { name: "Review cancellation" });
+    await expect(reviewButton).toBeVisible();
+    let dialogMessage = "";
+    page.once("dialog", (dialog) => { dialogMessage = dialog.message(); void dialog.accept(); });
+    const [cancelRequest, cancelResponse] = await Promise.all([
+      page.waitForRequest((req) => req.url().endsWith(`/api/bookings/${ACTIVE_BOOKING_ID}/cancel`) && req.method() === "POST"),
+      page.waitForResponse((res) => res.url().endsWith(`/api/bookings/${ACTIVE_BOOKING_ID}/cancel`) && res.request().method() === "POST"),
+      reviewButton.click(),
+    ]);
+    expect(cancelRequest.postDataJSON()).toEqual({ expectedStatus: "assigned", feeCents: 0 });
+    expect(cancelResponse.status()).toBe(200);
+    expect(dialogMessage).toBe("Cancel for free? Steadlane will review your Cash App payment for a refund. Applied Steadlane Bucks and any coupon will not be returned.");
+    await expect(page.locator("#booking-status-message")).toHaveText("Ride cancelled. Steadlane will review your Cash App payment for a refund.");
+    await expect(activeItem.locator("[data-history-status]")).toHaveText("Cancelled");
+    await expectNoHorizontalOverflow(page);
+    expect(errors).toEqual([]);
+  });
+
+  test("rider sees a Cash App ride wait for verification after submitting the receipt reference", async ({ page, request }) => {
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await allowRideNotifications(page);
+    await seedSession(page);
+    const errors = collectErrors(page);
+    expect((await request.post("/api/e2e/reset")).ok()).toBe(true);
+    await page.goto("/");
+    await expect(page.locator("#app-shell")).toHaveAttribute("data-auth-state", "signed-in");
+    await openBookableQuote(page);
+    await page.locator("#loyalty-use-bucks").check();
+    await page.locator("#loyalty-coupon-code").fill("SAVE10");
+    await page.locator("#loyalty-apply-button").click();
+    await expect(page.locator("#loyalty-booking-summary")).toContainText("Due now: $12.91");
+    await page.locator("#payment-method").selectOption("cash_app");
+    await page.locator("#terms-agree").check();
+    const [startRequest, startResponse] = await Promise.all([
+      page.waitForRequest((req) => /\/api\/bookings\/[^/]+\/direct-payment$/.test(req.url()) && req.method() === "POST"),
+      page.waitForResponse((res) => /\/api\/bookings\/[^/]+\/direct-payment$/.test(res.url()) && res.request().method() === "POST"),
+      page.locator("#request-ride-button").click(),
+    ]);
+    expect(startRequest.postDataJSON()).toEqual({ provider: "cash_app" });
+    expect(startResponse.status()).toBe(200);
+    const dialog = page.locator("#external-payment-dialog");
+    await expect(dialog).toBeVisible();
+    await expect(page.locator("#external-payment-amount")).toHaveText("$12.91 · send this amount");
+    await expect(page.locator("#external-payment-instructions")).toContainText("Send $12.91 to $steadlane.");
+    await page.locator("#external-payment-reference").fill("CA-RIDE-5678");
+    const [confirmRequest, confirmResponse] = await Promise.all([
+      page.waitForRequest((req) => /\/api\/bookings\/[^/]+\/direct-payment\/confirm$/.test(req.url()) && req.method() === "POST"),
+      page.waitForResponse((res) => /\/api\/bookings\/[^/]+\/direct-payment\/confirm$/.test(res.url()) && res.request().method() === "POST"),
+      page.locator("#external-payment-confirm").click(),
+    ]);
+    expect(confirmRequest.postDataJSON()).toEqual({ reference: "CA-RIDE-5678" });
+    expect(confirmResponse.status()).toBe(200);
+    await expect(page.locator("#external-payment-status")).toHaveText("Cash App reference saved. Steadlane will verify the payment before drivers see the ride.");
+    await expect(page.locator("#external-payment-confirm")).toHaveText("Close");
+    await expect(page.locator("#booking-requested-step-label")).toHaveText("Payment");
+    await expect(page.locator("#booking-requested-heading")).toHaveText("Verification pending");
+    await expect(page.locator("#booking-requested-description")).toContainText("Payment is waiting for Steadlane to verify the receipt reference. The driver will see the request after Steadlane verifies it.");
+    await expect(page.locator("#pay-for-pending-ride-button")).toBeHidden();
+    await expect(page.locator("#booking-status-message")).toContainText("Payment is waiting for Steadlane to verify the receipt reference. Rewards saved $6.99; amount due $12.91.");
+    await page.locator("#external-payment-confirm").click();
+    await expect(dialog).toBeHidden();
+    await page.locator(".local-nav [data-passenger-panel-target='history']").click();
+    const historyItem = page.locator("#history-list .history-item").first();
+    await expect(historyItem.locator("[data-history-payment]")).toContainText("Cash App · Payment is waiting for Steadlane to verify the receipt reference.");
+    await expect(historyItem.locator("[data-history-pay]")).toBeHidden();
+    await expect(page.locator("#booking-requested-heading")).toHaveText("Verification pending");
+    await expectNoHorizontalOverflow(page);
+    expect(errors).toEqual([]);
+  });
+
+  test("rider sees that a rejected Cash App payment needs a new ride request", async ({ page, request }) => {
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await allowRideNotifications(page);
+    await seedSession(page);
+    const errors = collectErrors(page);
+    expect((await request.post("/api/e2e/reset")).ok()).toBe(true);
+    expect((await request.post("/api/e2e/active-booking", { data: { variant: "rejected_cash_app_request" } })).ok()).toBe(true);
+    await page.goto("/");
+    await expect(page.locator("#app-shell")).toHaveAttribute("data-auth-state", "signed-in");
+    await page.locator(".local-nav [data-passenger-panel-target='history']").click();
+    const activeItem = page.locator("#history-list .history-item").first();
+    await expect(activeItem.locator("[data-history-payment]")).toContainText("Cash App · Cash App did not approve this payment. Cancel this request and book a new ride to pay with Cash App.");
+    await expect(activeItem.locator("[data-history-pay]")).toBeHidden();
     await expectNoHorizontalOverflow(page);
     expect(errors).toEqual([]);
   });
@@ -983,6 +1176,7 @@ test.describe("Steadlane Rewards", () => {
     await expect(page.locator("#payment-method-note")).toContainText("Cash rides need a verified backup card for late cancellation fees.");
     await expect(page.locator("#payment-method-note")).toHaveClass(/payment-method-note--warning/);
     await expect(page.locator("#request-ride-note")).toContainText("Add a backup card below to request a cash ride.");
+    await page.locator("#terms-agree").check();
     await page.locator("#request-ride-button").click();
     await expect(page.locator("#ride-form-error")).toContainText("Add a verified backup card before requesting a cash ride.");
     expect(bookingPosts).toBe(0);
