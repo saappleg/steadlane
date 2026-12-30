@@ -18,7 +18,7 @@ test("every precached shell script has one matching version in the service worke
   }
   const expected = {
     "auth.js": "32",
-    "booking-api.js": "30",
+    "booking-api.js": "31",
     "map.js": "35",
     "travel-time.js": "32",
     "pricing.js": "33",
@@ -30,11 +30,23 @@ test("every precached shell script has one matching version in the service worke
     assert.ok(app.includes(`from "./${file}?v=32"`), `app.js imports versioned ${file}`);
   }
   assert.ok(app.includes('from "./map.js?v=35"'), "app.js imports versioned map.js");
-  assert.ok(app.includes('from "./booking-api.js?v=30"'));
+  assert.ok(app.includes('from "./booking-api.js?v=31"'));
   assert.ok(app.includes('from "./i18n.js"'));
-  assert.ok(sw.includes('const CACHE_NAME = "steadlane-shell-v46";'));
-  assert.ok(sw.includes('"/src/app.js?v=45"'));
-  assert.ok(sw.includes('"/src/styles.css?v=32"'));
+  assert.ok(sw.includes('const CACHE_NAME = "steadlane-shell-v49";'));
+  assert.ok(sw.includes('"/src/app.js?v=48"'));
+  assert.ok(sw.includes('"/src/styles.css?v=35"'));
+});
+
+test("driver payment copy covers every payment method and owner tools stay out of Driver mode", async () => {
+  const [app, css] = await Promise.all([source("src/app.js"), source("src/styles.css")]);
+  for (const method of ["cash", "wallet", "paypal", "venmo", "cash_app"]) {
+    assert.match(app, new RegExp(`if \\(method === "${method}"`), `${method} has driver payment copy`);
+  }
+  assert.match(app, /Collect \$\{dueLabel\} in cash from the passenger on arrival\./);
+  assert.match(css, /\.app-shell\[data-portal-mode="driver"\] #main-content > #owner-loyalty-manager/);
+  assert.match(css, /\[data-portal-mode="customer"\]\[data-owner="true"\] > #main-content > \.owner-account-manager/);
+  assert.match(app, /appShell\.dataset\.owner = pricingAdmin \? "true" : "false"/);
+  assert.match(app, /if \(useBucks\) useBucks\.checked = false;\s*const couponInput = \$\("#loyalty-coupon-code"\);\s*if \(couponInput\) couponInput\.value = "";\s*resetLoyaltyPreview\(\);/);
 });
 
 test("quote and panel navigation expose visible targets and one live error region", async () => {
@@ -148,7 +160,7 @@ test("saved places are local-only, labelled, capped, and have no prompt or inlin
   assert.match(app, /const SAVED_PLACES_STORAGE_KEY = "steadlane\.savedPlaces\.v1";/);
   assert.match(app, /const SAVED_PLACES_LIMIT = 6;/);
   assert.match(app, /function normalizeSavedPlaces\(/);
-  assert.match(app, /function openSavedPlaceForm\(/);
+  assert.match(app, /function openSavedPlaceForm\(\{ prefillLabel = "" \} = \{\}\)/);
   assert.match(app, /function savePlaceFromForm\(/);
   assert.match(app, /function applySavedPlace\(/);
   assert.match(app, /function clearSavedPlaces\(/);
@@ -446,7 +458,14 @@ test("live ride map controls, saved destinations, and history place saving are w
   assert.match(html, /data-history-save-pickup/);
   assert.match(html, /data-history-save-destination/);
   assert.match(html, /data-history-place-status/);
-  assert.match(html, /id="saved-place-shortcuts"[^>]*hidden>/);
+  assert.match(html, /id="saved-place-shortcuts"[^>]*>/);
+  assert.doesNotMatch(html, /id="saved-place-shortcuts"[^>]*\bhidden\b/);
+  assert.match(html, /id="saved-place-shortcuts-heading"[^>]*>Favorite places<\/h3>/);
+  assert.match(app, /const PINNED_FAVORITE_NAMES = Object\.freeze\(\["home", "work"\]\);/);
+  assert.match(app, /function sortedSavedPlaces\(\)/);
+  assert.match(app, /data-saved-place-add/);
+  assert.match(app, /function favoriteRank\(/);
+  assert.match(css, /\.saved-place__pin \{/);
   const trackingStart = html.indexOf('id="ride-tracking-content"');
   const mapIndex = html.indexOf('id="ride-tracking-map"');
   const meterIndex = html.indexOf('id="tracking-meter"');
@@ -517,4 +536,40 @@ test("dynamic UI strings are translated through the shared Spanish helpers", asy
   assert.match(api, /import \{ t \} from "\.\/i18n\.js";/);
   assert.match(api, /t\("Choose a preset quick message\.", "Elige un mensaje rápido predefinido\."\)/);
   assert.match(api, /t\("Please sign in again to continue\.", "Inicia sesión de nuevo para continuar\."\)/);
+});
+
+test("loyalty panels, booking rewards, and cash backup guidance are wired", async () => {
+  const [html, app, css] = await Promise.all([
+    source("index.html"), source("src/app.js"), source("src/styles.css"),
+  ]);
+  for (const id of [
+    "nav-rewards", "passenger-rewards-panel", "rewards-balance", "rewards-coupons-list", "rewards-ledger-list",
+    "loyalty-booking-panel", "loyalty-use-bucks", "loyalty-coupon-code", "loyalty-apply-button",
+    "loyalty-remove-button", "loyalty-booking-summary", "fare-rewards-row", "fare-due-row",
+  ]) {
+    assert.match(html, new RegExp(`id="${id}"`), `rewards UI has ${id}`);
+  }
+  for (const id of [
+    "owner-loyalty-manager", "owner-loyalty-refresh", "owner-loyalty-settings-form",
+    "owner-loyalty-bucks-form", "owner-loyalty-coupon-form", "owner-loyalty-coupons-list", "owner-loyalty-search-form",
+  ]) {
+    assert.match(html, new RegExp(`id="${id}"`), `owner loyalty UI has ${id}`);
+  }
+  assert.match(html, /id="owner-loyalty-manager"[^>]*hidden>/);
+  assert.match(html, /id="nav-rewards"[\s\S]*?hidden\s*>Rewards<\/button>/);
+  assert.match(app, /loyaltyEnabled = configuration\.loyaltyEnabled === true;/);
+  assert.match(app, /async function loadLoyalty\(/);
+  assert.match(app, /async function applyLoyaltyRewards\(/);
+  assert.match(app, /bookingApi\.previewLoyalty\(/);
+  assert.match(app, /async function loadOwnerLoyalty\(/);
+  assert.match(app, /bookingApi\.adminGrantLoyaltyBucks\(/);
+  assert.match(app, /bookingApi\.adminCreateLoyaltyCoupon\(/);
+  assert.match(app, /bookingApi\.adminRevokeLoyaltyCoupon\(/);
+  assert.match(app, /loyaltyBucksCents: appliedRewards\.preview\.bucksAppliedCents/);
+  assert.match(app, /couponCode: appliedRewards\.preview\.coupon\?\.code \|\| null/);
+  assert.match(app, /Cash rides need a verified backup card for late cancellation fees\./);
+  assert.match(app, /payment-method-note--warning/);
+  assert.match(css, /\.payment-method-note--warning\s*\{/);
+  assert.match(css, /\.owner-loyalty__section\s*\{/);
+  assert.match(css, /\.rewards-balance\s*\{/);
 });

@@ -147,6 +147,11 @@ const BOOKING_COLUMNS = [
   "distance_miles",
   "duration_minutes",
   "fare_total_cents",
+  "amount_due_cents",
+  "loyalty_discount_cents",
+  "loyalty_coupon_discount_cents",
+  "loyalty_bucks_applied_cents",
+  "loyalty_coupon_percent",
   "fare_stop_cents",
   "fare_known_subtotal_cents",
   "stop_count",
@@ -408,6 +413,10 @@ function walletIsEnabled(env) {
 
 function cashRidesAreEnabled(env) {
   return env.CASH_RIDES_ENABLED === "true" && stripePaymentsAreEnabled(env);
+}
+
+function loyaltyIsEnabled(env) {
+  return env.LOYALTY_ENABLED === "true";
 }
 
 function directPaymentsAreEnabled(env) {
@@ -786,6 +795,14 @@ async function readUpstreamJson(response, serviceName) {
     }
     if (serviceName === "database" && payload?.code === "P0001") {
       const message = String(payload.message || "").toLowerCase();
+      if (message.includes("coupon not found")) fail(409, "coupon_invalid", "That coupon code is not valid for this account.");
+      if (message.includes("coupon was already used")) fail(409, "coupon_already_used", "This coupon was already used.");
+      if (message.includes("coupon has expired")) fail(409, "coupon_expired", "This coupon has expired.");
+      if (message.includes("coupon requires a higher fare")) fail(409, "coupon_min_fare", "This coupon needs a higher ride fare.");
+      if (message.includes("steadlane bucks balance is too low")) fail(409, "loyalty_balance_low", "Your Steadlane Bucks balance is too low.");
+      if (message.includes("ride fare is too low to apply rewards")) fail(409, "loyalty_fare_too_low", "Rewards cannot be applied to this fare.");
+      if (message.includes("coupon code is already in use")) fail(409, "coupon_code_taken", "That coupon code is already in use.");
+      if (message.includes("coupon expiry must be in the future")) fail(400, "invalid_coupon_expiry", "Choose a future expiry date for this coupon.");
       if (message.includes("extra travel payment failed")) fail(409, "extra_payment_hold", "New rides are paused. Open ride history and pay any failed extra time balances to resume booking.");
       if (message.includes("review cancellation again")) fail(409, "ride_changed", "The ride or payment status changed. Refresh and review the cancellation fee again.");
       if (message.includes("administrators cannot grant themselves driver access")) {
@@ -824,6 +841,7 @@ async function readUpstreamJson(response, serviceName) {
       if (message.includes("payment method already selected")) fail(409, "payment_method_locked", "This ride already has a payment method. Cancel the pending request to choose another.");
       if (message.includes("wallet balance is too low")) fail(409, "wallet_balance_low", "Your Steadlane Wallet balance is too low. Add funds and try again.");
       if (message.includes("verified backup payment method is required")) fail(409, "backup_payment_method_required", "Add a verified backup card before requesting a cash ride.");
+      if (message.includes("backup card is in use by an active cash ride")) fail(409, "backup_method_in_use", "This backup card is linked to an active cash ride. Remove it after the ride ends.");
       if (message.includes("payment is not ready for driver acceptance")) fail(409, "payment_not_ready", "The ride payment is not ready for driver acceptance yet.");
       if (message.includes("payment method does not match") || message.includes("payment is already complete") || message.includes("not ready for direct payment")) fail(409, "direct_payment_conflict", "This ride payment changed. Refresh the ride and try again.");
       if (message.includes("cash app payment not found") || message.includes("cash app payment reference") || message.includes("cash app reference")) fail(409, "cash_app_reference_invalid", "Submit a valid Cash App payment reference for the pending ride payment.");
@@ -917,6 +935,11 @@ async function supabaseRequest(env, path, { method = "GET", accessToken, secretK
     "/rest/v1/rpc/complete_direct_settlement",
     "/rest/v1/rpc/fail_direct_settlement",
     "/rest/v1/rpc/set_cash_commission_rate",
+    "/rest/v1/rpc/admin_get_loyalty",
+    "/rest/v1/rpc/admin_grant_loyalty_bucks",
+    "/rest/v1/rpc/admin_set_loyalty_earn_rate",
+    "/rest/v1/rpc/admin_create_loyalty_coupon",
+    "/rest/v1/rpc/admin_revoke_loyalty_coupon",
   ]);
   const allowedSecretOperation =
     (path === "/rest/v1/ride_quotes" && method === "POST") ||
@@ -3883,7 +3906,7 @@ async function createBooking(request, env, user) {
   const body = await readJson(request);
   const hasRequestedDriver = Object.hasOwn(body, "requestedDriverId");
   if (
-    Object.keys(body).some((key) => !["quoteId", "idempotencyKey", "paymentMethod", "requestedDriverId"].includes(key)) ||
+    Object.keys(body).some((key) => !["quoteId", "idempotencyKey", "paymentMethod", "requestedDriverId", "loyaltyBucksCents", "couponCode"].includes(key)) ||
     !validUuid(body.quoteId) || !validUuid(body.idempotencyKey) ||
     (hasRequestedDriver && body.requestedDriverId !== null && !validUuid(body.requestedDriverId)) ||
     (validUuid(body.requestedDriverId) && body.requestedDriverId === user.id)
@@ -3892,6 +3915,24 @@ async function createBooking(request, env, user) {
   }
   requirePaymentMethodEnabled(env, body.paymentMethod);
   if (body.paymentMethod === "card") requireStripeKey(env);
+  const hasLoyaltyBucks = Object.hasOwn(body, "loyaltyBucksCents") && body.loyaltyBucksCents !== null;
+  const hasCouponCode = Object.hasOwn(body, "couponCode") && body.couponCode !== null && body.couponCode !== "";
+  if ((hasLoyaltyBucks && body.loyaltyBucksCents !== 0) || hasCouponCode) {
+    requireFeatureEnabled(env, "LOYALTY_ENABLED", "loyalty_not_enabled", "Steadlane Rewards is not available yet.");
+  }
+  let loyaltyBucksCents = 0;
+  if (hasLoyaltyBucks) {
+    if (!Number.isSafeInteger(body.loyaltyBucksCents) || body.loyaltyBucksCents < 0 || body.loyaltyBucksCents > 500000) {
+      fail(400, "invalid_loyalty", "Check the Steadlane Bucks amount and try again.");
+    }
+    loyaltyBucksCents = body.loyaltyBucksCents;
+  }
+  let couponCode = null;
+  if (hasCouponCode) {
+    if (typeof body.couponCode !== "string") fail(400, "invalid_coupon_code", "Enter a valid coupon code.");
+    couponCode = body.couponCode.trim().toUpperCase();
+    if (!LOYALTY_COUPON_CODE_PATTERN.test(couponCode)) fail(400, "invalid_coupon_code", "Enter a valid coupon code.");
+  }
   const result = await supabaseRequest(env, "/rest/v1/rpc/create_booking_with_dispatch", {
     method: "POST",
     accessToken: user.token,
@@ -3900,6 +3941,8 @@ async function createBooking(request, env, user) {
       p_idempotency_key: body.idempotencyKey,
       p_payment_method: body.paymentMethod,
       p_requested_driver_id: body.requestedDriverId ?? null,
+      p_loyalty_bucks_cents: loyaltyBucksCents,
+      p_coupon_code: couponCode,
     },
   });
   if (!isPlainObject(result?.booking) || !validUuid(result.booking.id)) {
@@ -3912,6 +3955,8 @@ async function createBooking(request, env, user) {
     // Cash rides need a verified backup card (checked in the database) and wallet funds are held now.
     await sendBookingPush(env, result.booking.id, "ride_requested", {
       fareCents: result.booking.fare_total_cents,
+      amountDueCents: result.booking.amount_due_cents,
+      paymentMethod: result.booking.payment_method,
       bookingFeeCents: result.booking.fare_booking_fee_cents,
       currency: result.booking.currency,
       distanceMiles: result.booking.distance_miles,
@@ -4261,6 +4306,10 @@ async function sendBookingPush(env, bookingId, kind, extra = {}) {
       }
       const takeHomeLabel = pay ? formatReceiptMoney(pay.total.payCents, currency) : "";
       const feeLabel = pay ? formatReceiptMoney(pay.feesCents, currency) : "";
+      const amountDueCents = Number(extra.amountDueCents);
+      const collectLabel = extra.paymentMethod === "cash" && Number.isSafeInteger(amountDueCents) && amountDueCents >= 0
+        ? formatReceiptMoney(amountDueCents, currency)
+        : "";
       const tripParts = [];
       if (typeof extra.distanceMiles === "number" && Number.isFinite(extra.distanceMiles) && extra.distanceMiles >= 0) {
         tripParts.push(`${extra.distanceMiles.toFixed(1)} mi`);
@@ -4269,6 +4318,7 @@ async function sendBookingPush(env, bookingId, kind, extra = {}) {
         tripParts.push(`${Math.round(extra.durationMinutes)} min`);
       }
       const summary = [
+        collectLabel ? `Collect ${collectLabel} in cash on arrival` : "",
         takeHomeLabel ? `Est. take-home ${takeHomeLabel}${feeLabel ? ` after ${feeLabel} fees` : ""}` : "",
         tripParts.length ? `${tripParts.join(" · ")} trip` : "",
       ].filter(Boolean).join(". ");
@@ -5105,6 +5155,304 @@ async function removeBackupPaymentMethod(env, user, methodId) {
     fail(502, "payment_method_invalid_response", "The backup card could not be removed.");
   }
   return { removed: true, id: methodId };
+}
+
+
+const LOYALTY_COUPON_CODE_PATTERN = /^[A-Z0-9][A-Z0-9_-]{3,23}$/;
+const LOYALTY_LEDGER_KINDS = new Set(["owner_grant", "owner_adjustment", "ride_reward", "ride_redemption", "redemption_refund"]);
+
+function loyaltyTimestamp(value) {
+  return typeof value === "string" && value.length <= 64 && Number.isFinite(Date.parse(value));
+}
+
+function loyaltyLedgerEntry(raw) {
+  if (!isPlainObject(raw)) return null;
+  const note = raw.note === null || raw.note === undefined ? null : raw.note;
+  const bookingId = raw.bookingId === null || raw.bookingId === undefined ? null : raw.bookingId;
+  if (!validUuid(raw.id) || !LOYALTY_LEDGER_KINDS.has(raw.kind) ||
+    !Number.isSafeInteger(raw.amountCents) || raw.amountCents === 0 || Math.abs(raw.amountCents) > 500000 ||
+    !Number.isSafeInteger(raw.balanceAfterCents) || raw.balanceAfterCents < 0 ||
+    !(bookingId === null || validUuid(bookingId)) ||
+    !(note === null || (typeof note === "string" && note.length <= 200)) ||
+    !loyaltyTimestamp(raw.createdAt)) return null;
+  return {
+    id: raw.id, kind: raw.kind, amountCents: raw.amountCents, balanceAfterCents: raw.balanceAfterCents,
+    note, bookingId, createdAt: raw.createdAt,
+  };
+}
+
+function loyaltyCouponFields(raw) {
+  if (!isPlainObject(raw)) return null;
+  const maxDiscountCents = raw.maxDiscountCents === null || raw.maxDiscountCents === undefined ? null : raw.maxDiscountCents;
+  const expiresAt = raw.expiresAt === null || raw.expiresAt === undefined ? null : raw.expiresAt;
+  if (!validUuid(raw.id) || typeof raw.code !== "string" || !LOYALTY_COUPON_CODE_PATTERN.test(raw.code) ||
+    typeof raw.title !== "string" || raw.title.length < 2 || raw.title.length > 80 ||
+    !Number.isInteger(raw.percentOff) || raw.percentOff < 1 || raw.percentOff > 100 ||
+    !(maxDiscountCents === null || (Number.isSafeInteger(maxDiscountCents) && maxDiscountCents >= 50 && maxDiscountCents <= 500000)) ||
+    !Number.isSafeInteger(raw.minFareCents) || raw.minFareCents < 0 || raw.minFareCents > 500000 ||
+    !(expiresAt === null || loyaltyTimestamp(expiresAt)) ||
+    !["active", "revoked"].includes(raw.status)) return null;
+  return {
+    id: raw.id, code: raw.code, title: raw.title, percentOff: raw.percentOff,
+    maxDiscountCents, minFareCents: raw.minFareCents, expiresAt, status: raw.status,
+  };
+}
+
+function loyaltyAdminCoupon(raw) {
+  const base = loyaltyCouponFields(raw);
+  if (!base) return null;
+  const riderId = raw.riderId === null || raw.riderId === undefined ? null : raw.riderId;
+  const riderName = raw.riderName === null || raw.riderName === undefined ? null : raw.riderName;
+  if (!(riderId === null || validUuid(riderId)) ||
+    !(riderName === null || (typeof riderName === "string" && riderName.length >= 1 && riderName.length <= 120)) ||
+    !Number.isSafeInteger(raw.redemptionCount) || raw.redemptionCount < 0 ||
+    !loyaltyTimestamp(raw.createdAt)) return null;
+  return { ...base, riderId, riderName, redemptionCount: raw.redemptionCount, createdAt: raw.createdAt };
+}
+
+function loyaltyAccountSummary(raw) {
+  if (!isPlainObject(raw)) return null;
+  const email = raw.email === null || raw.email === undefined ? null : raw.email;
+  if (!validUuid(raw.userId) ||
+    typeof raw.displayName !== "string" || raw.displayName.length < 1 || raw.displayName.length > 120 ||
+    !(email === null || (typeof email === "string" && email.length <= 320)) ||
+    !Number.isSafeInteger(raw.bucksBalanceCents) || raw.bucksBalanceCents < 0 ||
+    !Number.isSafeInteger(raw.lifetimeEarnedCents) || raw.lifetimeEarnedCents < 0 ||
+    !Number.isSafeInteger(raw.lifetimeRedeemedCents) || raw.lifetimeRedeemedCents < 0 ||
+    !loyaltyTimestamp(raw.updatedAt)) return null;
+  return {
+    userId: raw.userId, displayName: raw.displayName, email,
+    bucksBalanceCents: raw.bucksBalanceCents, lifetimeEarnedCents: raw.lifetimeEarnedCents,
+    lifetimeRedeemedCents: raw.lifetimeRedeemedCents, updatedAt: raw.updatedAt,
+  };
+}
+
+function loyaltyRiderContext(raw) {
+  if (!isPlainObject(raw)) return null;
+  const email = raw.email === null || raw.email === undefined ? null : raw.email;
+  if (!validUuid(raw.userId) ||
+    typeof raw.displayName !== "string" || raw.displayName.length < 1 || raw.displayName.length > 120 ||
+    !(email === null || (typeof email === "string" && email.length <= 320)) ||
+    !Number.isSafeInteger(raw.bucksBalanceCents) || raw.bucksBalanceCents < 0 ||
+    !Number.isSafeInteger(raw.lifetimeEarnedCents) || raw.lifetimeEarnedCents < 0 ||
+    !Number.isSafeInteger(raw.lifetimeRedeemedCents) || raw.lifetimeRedeemedCents < 0 ||
+    !Array.isArray(raw.ledger) || raw.ledger.length > 50) return null;
+  const ledger = raw.ledger.map(loyaltyLedgerEntry);
+  if (ledger.some((entry) => !entry)) return null;
+  return {
+    userId: raw.userId, displayName: raw.displayName, email,
+    bucksBalanceCents: raw.bucksBalanceCents, lifetimeEarnedCents: raw.lifetimeEarnedCents,
+    lifetimeRedeemedCents: raw.lifetimeRedeemedCents, ledger,
+  };
+}
+
+async function getMyLoyalty(env, user) {
+  const raw = await supabaseRequest(env, "/rest/v1/rpc/get_my_loyalty", {
+    method: "POST", accessToken: user.token, body: {},
+  });
+  const invalid = () => fail(502, "loyalty_invalid_response", "Your Steadlane Rewards details could not be loaded.");
+  if (!isPlainObject(raw) || !Number.isSafeInteger(raw.bucksBalanceCents) || raw.bucksBalanceCents < 0 ||
+    !Number.isSafeInteger(raw.lifetimeEarnedCents) || raw.lifetimeEarnedCents < 0 ||
+    !Number.isSafeInteger(raw.lifetimeRedeemedCents) || raw.lifetimeRedeemedCents < 0 ||
+    !Number.isInteger(raw.earnRateBps) || raw.earnRateBps < 0 || raw.earnRateBps > 2500 ||
+    !Array.isArray(raw.ledger) || raw.ledger.length > 50 ||
+    !Array.isArray(raw.coupons) || raw.coupons.length > 20) invalid();
+  const ledger = raw.ledger.map(loyaltyLedgerEntry);
+  const coupons = raw.coupons.map(loyaltyCouponFields);
+  if (ledger.some((entry) => !entry) || coupons.some((coupon) => !coupon)) invalid();
+  return {
+    loyalty: {
+      bucksBalanceCents: raw.bucksBalanceCents,
+      lifetimeEarnedCents: raw.lifetimeEarnedCents,
+      lifetimeRedeemedCents: raw.lifetimeRedeemedCents,
+      earnRateBps: raw.earnRateBps,
+      ledger,
+      coupons,
+    },
+  };
+}
+
+function normalizeLoyaltyPreview(raw, fareCents) {
+  if (!isPlainObject(raw) || raw.fareCents !== fareCents ||
+    !Number.isSafeInteger(raw.couponDiscountCents) || raw.couponDiscountCents < 0 ||
+    !Number.isInteger(raw.couponPercent) || raw.couponPercent < 0 || raw.couponPercent > 100 ||
+    !(raw.coupon === null || (isPlainObject(raw.coupon) && validUuid(raw.coupon.id) &&
+      typeof raw.coupon.code === "string" && LOYALTY_COUPON_CODE_PATTERN.test(raw.coupon.code) &&
+      typeof raw.coupon.title === "string" && raw.coupon.title.length >= 2 && raw.coupon.title.length <= 80)) ||
+    !Number.isSafeInteger(raw.bucksAppliedCents) || raw.bucksAppliedCents < 0 ||
+    !Number.isSafeInteger(raw.discountCents) || raw.discountCents < 0 ||
+    !Number.isSafeInteger(raw.amountDueCents) || raw.amountDueCents < 100 || raw.amountDueCents > 500000 ||
+    !Number.isSafeInteger(raw.bucksBalanceCents) || raw.bucksBalanceCents < 0 ||
+    raw.minimumDueCents !== 100 ||
+    raw.discountCents !== raw.couponDiscountCents + raw.bucksAppliedCents ||
+    raw.amountDueCents !== fareCents - raw.discountCents) return null;
+  return {
+    fareCents: raw.fareCents,
+    couponDiscountCents: raw.couponDiscountCents,
+    couponPercent: raw.couponPercent,
+    coupon: raw.coupon === null ? null : { id: raw.coupon.id, code: raw.coupon.code, title: raw.coupon.title },
+    bucksAppliedCents: raw.bucksAppliedCents,
+    discountCents: raw.discountCents,
+    amountDueCents: raw.amountDueCents,
+    bucksBalanceCents: raw.bucksBalanceCents,
+    minimumDueCents: 100,
+  };
+}
+
+async function previewBookingLoyalty(request, env, user) {
+  const body = await readJson(request);
+  if (!isPlainObject(body) ||
+    Object.keys(body).some((key) => !["fareCents", "bucksCents", "couponCode"].includes(key)) ||
+    !Number.isSafeInteger(body.fareCents) || body.fareCents < 100 || body.fareCents > 500000) {
+    fail(400, "invalid_loyalty_preview", "Check the fare and reward details and try again.");
+  }
+  let bucksCents = 0;
+  if (body.bucksCents !== undefined && body.bucksCents !== null) {
+    if (!Number.isSafeInteger(body.bucksCents) || body.bucksCents < 0 || body.bucksCents > 500000) {
+      fail(400, "invalid_loyalty_preview", "Check the Steadlane Bucks amount and try again.");
+    }
+    bucksCents = body.bucksCents;
+  }
+  let couponCode = null;
+  if (body.couponCode !== undefined && body.couponCode !== null && body.couponCode !== "") {
+    if (typeof body.couponCode !== "string") fail(400, "invalid_coupon_code", "Enter a valid coupon code.");
+    couponCode = body.couponCode.trim().toUpperCase();
+    if (!LOYALTY_COUPON_CODE_PATTERN.test(couponCode)) fail(400, "invalid_coupon_code", "Enter a valid coupon code.");
+  }
+  const raw = await supabaseRequest(env, "/rest/v1/rpc/preview_booking_loyalty", {
+    method: "POST", accessToken: user.token,
+    body: { p_fare_cents: body.fareCents, p_bucks_cents: bucksCents, p_coupon_code: couponCode },
+  });
+  const preview = normalizeLoyaltyPreview(raw, body.fareCents);
+  if (!preview) fail(502, "loyalty_invalid_response", "The reward preview could not be loaded.");
+  return { preview };
+}
+
+async function adminGetLoyalty(request, env) {
+  const params = new URL(request.url).searchParams;
+  if ([...params.keys()].some((key) => key !== "userId") || params.getAll("userId").length > 1) {
+    fail(400, "invalid_loyalty_query", "Check the loyalty request and try again.");
+  }
+  const userId = params.get("userId");
+  if (userId !== null && !validUuid(userId)) fail(400, "invalid_account_id", "The account ID is invalid.");
+  const raw = await supabaseRequest(env, "/rest/v1/rpc/admin_get_loyalty", {
+    method: "POST", secretKey: requireSupabaseSecretKey(env), body: { p_user_id: userId },
+  });
+  const invalid = () => fail(502, "loyalty_invalid_response", "The Steadlane Rewards details could not be loaded.");
+  if (!isPlainObject(raw) || !Number.isInteger(raw.earnRateBps) || raw.earnRateBps < 0 || raw.earnRateBps > 2500 ||
+    !Array.isArray(raw.accounts) || raw.accounts.length > 25 ||
+    !Array.isArray(raw.coupons) || raw.coupons.length > 50) invalid();
+  const accounts = raw.accounts.map(loyaltyAccountSummary);
+  const coupons = raw.coupons.map(loyaltyAdminCoupon);
+  const rider = raw.rider === null || raw.rider === undefined ? null : loyaltyRiderContext(raw.rider);
+  if (accounts.some((account) => !account) || coupons.some((coupon) => !coupon) ||
+    (raw.rider !== null && raw.rider !== undefined && !rider)) invalid();
+  return { earnRateBps: raw.earnRateBps, accounts, coupons, rider };
+}
+
+async function adminGrantLoyaltyBucks(request, env, user) {
+  const body = await readJson(request);
+  if (!isPlainObject(body) || Object.keys(body).some((key) => !["userId", "amountCents", "note"].includes(key)) ||
+    !validUuid(body.userId) || !Number.isSafeInteger(body.amountCents) || body.amountCents === 0 ||
+    body.amountCents < -100000 || body.amountCents > 100000 ||
+    typeof body.note !== "string" || body.note.trim().length < 2 || body.note.trim().length > 140) {
+    fail(400, "invalid_loyalty_grant", "Choose an account, an amount from -$1,000 to $1,000, and a note of 2 to 140 characters.");
+  }
+  const note = body.note.trim();
+  const raw = await supabaseRequest(env, "/rest/v1/rpc/admin_grant_loyalty_bucks", {
+    method: "POST", secretKey: requireSupabaseSecretKey(env),
+    body: { p_user_id: body.userId, p_amount_cents: body.amountCents, p_note: note, p_created_by: user.id },
+  });
+  const entry = isPlainObject(raw) ? loyaltyLedgerEntry(raw.ledgerEntry) : null;
+  if (!isPlainObject(raw) || raw.userId !== body.userId || !Number.isSafeInteger(raw.bucksBalanceCents) ||
+    raw.bucksBalanceCents < 0 || !Number.isSafeInteger(raw.lifetimeEarnedCents) || raw.lifetimeEarnedCents < 0 ||
+    !Number.isSafeInteger(raw.lifetimeRedeemedCents) || raw.lifetimeRedeemedCents < 0 || !entry ||
+    entry.amountCents !== body.amountCents) {
+    fail(502, "loyalty_invalid_response", "The Steadlane Bucks change could not be confirmed.");
+  }
+  return {
+    account: {
+      userId: raw.userId, bucksBalanceCents: raw.bucksBalanceCents,
+      lifetimeEarnedCents: raw.lifetimeEarnedCents, lifetimeRedeemedCents: raw.lifetimeRedeemedCents,
+      ledgerEntry: entry,
+    },
+  };
+}
+
+async function adminSetLoyaltyEarnRate(request, env, user) {
+  const body = await readJson(request);
+  if (!isPlainObject(body) || Object.keys(body).length !== 1 || !Number.isInteger(body.earnRateBps) ||
+    body.earnRateBps < 0 || body.earnRateBps > 2500) {
+    fail(400, "invalid_loyalty_settings", "Choose an earn rate from 0% to 25%.");
+  }
+  const raw = await supabaseRequest(env, "/rest/v1/rpc/admin_set_loyalty_earn_rate", {
+    method: "POST", secretKey: requireSupabaseSecretKey(env),
+    body: { p_earn_rate_bps: body.earnRateBps, p_updated_by: user.id },
+  });
+  if (!isPlainObject(raw) || raw.earnRateBps !== body.earnRateBps) {
+    fail(502, "loyalty_invalid_response", "The earn rate could not be saved.");
+  }
+  return { earnRateBps: raw.earnRateBps };
+}
+
+async function adminCreateLoyaltyCoupon(request, env, user) {
+  const body = await readJson(request);
+  if (!isPlainObject(body) ||
+    Object.keys(body).some((key) => !["riderId", "title", "percentOff", "maxDiscountCents", "minFareCents", "expiresAt", "code"].includes(key))) {
+    fail(400, "invalid_coupon", "Check the coupon details and try again.");
+  }
+  const riderId = body.riderId === undefined ? null : body.riderId;
+  const maxDiscountCents = body.maxDiscountCents === undefined || body.maxDiscountCents === null ? null : body.maxDiscountCents;
+  const minFareCents = body.minFareCents === undefined || body.minFareCents === null ? 0 : body.minFareCents;
+  const expiresInput = body.expiresAt === undefined || body.expiresAt === null || body.expiresAt === "" ? null : body.expiresAt;
+  if (!(riderId === null || validUuid(riderId)) ||
+    typeof body.title !== "string" || body.title.trim().length < 2 || body.title.trim().length > 80 ||
+    !Number.isInteger(body.percentOff) || body.percentOff < 1 || body.percentOff > 100 ||
+    !(maxDiscountCents === null || (Number.isSafeInteger(maxDiscountCents) && maxDiscountCents >= 50 && maxDiscountCents <= 500000)) ||
+    !Number.isSafeInteger(minFareCents) || minFareCents < 0 || minFareCents > 500000) {
+    fail(400, "invalid_coupon", "Check the coupon details and try again.");
+  }
+  let expiresAt = null;
+  if (expiresInput !== null) {
+    if (typeof expiresInput !== "string" || expiresInput.length > 64 || !Number.isFinite(Date.parse(expiresInput)) ||
+      Date.parse(expiresInput) <= Date.now()) {
+      fail(400, "invalid_coupon_expiry", "Choose a future expiry date for this coupon.");
+    }
+    expiresAt = new Date(expiresInput).toISOString();
+  }
+  let code = body.code === undefined || body.code === null || body.code === "" ? null : body.code;
+  if (code !== null) {
+    if (typeof code !== "string") fail(400, "invalid_coupon_code", "Enter a valid coupon code.");
+    code = code.trim().toUpperCase();
+    if (!LOYALTY_COUPON_CODE_PATTERN.test(code)) {
+      fail(400, "invalid_coupon_code", "Use 4 to 24 letters, numbers, dashes, or underscores for the coupon code.");
+    }
+  }
+  const raw = await supabaseRequest(env, "/rest/v1/rpc/admin_create_loyalty_coupon", {
+    method: "POST", secretKey: requireSupabaseSecretKey(env),
+    body: {
+      p_rider_id: riderId, p_title: body.title.trim(), p_percent_off: body.percentOff,
+      p_max_discount_cents: maxDiscountCents, p_min_fare_cents: minFareCents,
+      p_expires_at: expiresAt, p_code: code, p_created_by: user.id,
+    },
+  });
+  const coupon = loyaltyAdminCoupon(raw);
+  if (!coupon || coupon.percentOff !== body.percentOff || coupon.riderId !== riderId) {
+    fail(502, "loyalty_invalid_response", "The coupon could not be saved.");
+  }
+  return { coupon };
+}
+
+async function adminRevokeLoyaltyCoupon(env, user, couponId) {
+  const raw = await supabaseRequest(env, "/rest/v1/rpc/admin_revoke_loyalty_coupon", {
+    method: "POST", secretKey: requireSupabaseSecretKey(env),
+    body: { p_coupon_id: couponId, p_revoked_by: user.id },
+  });
+  if (!isPlainObject(raw) || raw.couponId !== couponId || typeof raw.revoked !== "boolean") {
+    fail(502, "loyalty_invalid_response", "The coupon could not be revoked.");
+  }
+  if (!raw.revoked) fail(409, "coupon_not_active", "This coupon is no longer active.");
+  return { coupon: { id: couponId, status: "revoked" } };
 }
 
 function walletPayload(raw) {
@@ -7071,7 +7419,7 @@ function operationCents(value) {
 async function ownerBookingsQuery(env, user, params, source) {
   try {
     const query = new URLSearchParams({
-      select: "id,status,pickup_label,destination_label,pickup_at,payment_status,payment_method,dispatch_status,fare_total_cents,currency,extra_time_cents,extra_time_failed,created_at",
+      select: "id,status,pickup_label,destination_label,pickup_at,payment_status,payment_method,dispatch_status,fare_total_cents,amount_due_cents,currency,extra_time_cents,extra_time_failed,created_at",
       limit: "50",
       ...params,
     });
@@ -7126,7 +7474,7 @@ async function getOwnerOperations(env, user) {
     bookingId: row.id,
     kind: "card_payment",
     label: `${operationText(row.pickup_label)} to ${operationText(row.destination_label)}`.slice(0, 240),
-    amountCents: operationCents(row.fare_total_cents),
+    amountCents: operationCents(row.amount_due_cents ?? row.fare_total_cents),
     currency: operationText(row.currency, "USD").toUpperCase().slice(0, 3),
     createdAt: operationTimestamp(row.created_at),
   }));
@@ -7457,6 +7805,7 @@ async function handleApiRequest(request, env) {
       driverTipsEnabled: tipCheckoutIsEnabled(env),
       weeklyBookingsEnabled: weeklyRequestsEnabled(env),
       walletEnabled: walletIsEnabled(env),
+      loyaltyEnabled: loyaltyIsEnabled(env),
       cashRidesEnabled: cashRidesAreEnabled(env),
       directPaymentsEnabled: directPaymentsAreEnabled(env),
       paypalEnabled: directProviderIsEnabled(env, "paypal"),
@@ -7544,6 +7893,64 @@ async function handleApiRequest(request, env) {
     const user = await requireUser(request, env);
     const profile = await getProfile(user, env);
     return jsonResponse({ profile: formatProfile(user, profile, await getPricingAdmin(user, env)) });
+  }
+
+
+  if (path === "/api/loyalty" && request.method === "GET") {
+    requireFeatureEnabled(env, "LOYALTY_ENABLED", "loyalty_not_enabled", "Steadlane Rewards is not available yet.");
+    const user = await requireUser(request, env);
+    await requireCustomer(user, env);
+    return jsonResponse(await getMyLoyalty(env, user));
+  }
+
+  if (path === "/api/loyalty/preview" && request.method === "POST") {
+    requireFeatureEnabled(env, "LOYALTY_ENABLED", "loyalty_not_enabled", "Steadlane Rewards is not available yet.");
+    const user = await requireUser(request, env);
+    await requireCustomer(user, env);
+    return jsonResponse(await previewBookingLoyalty(request, env, user));
+  }
+
+  if (path === "/api/admin/loyalty" && request.method === "GET") {
+    requireFeatureEnabled(env, "LOYALTY_ENABLED", "loyalty_not_enabled", "Steadlane Rewards is not available yet.");
+    const user = await requireUser(request, env);
+    await requireOwnerAccess(env, user);
+    return jsonResponse(await adminGetLoyalty(request, env));
+  }
+
+  if (path === "/api/admin/loyalty/bucks" && request.method === "POST") {
+    requireFeatureEnabled(env, "LOYALTY_ENABLED", "loyalty_not_enabled", "Steadlane Rewards is not available yet.");
+    const user = await requireUser(request, env);
+    await requireOwnerAccess(env, user);
+    return jsonResponse(await adminGrantLoyaltyBucks(request, env, user), 201);
+  }
+
+  if (path === "/api/admin/loyalty/settings" && request.method === "PATCH") {
+    requireFeatureEnabled(env, "LOYALTY_ENABLED", "loyalty_not_enabled", "Steadlane Rewards is not available yet.");
+    const user = await requireUser(request, env);
+    await requireOwnerAccess(env, user);
+    return jsonResponse(await adminSetLoyaltyEarnRate(request, env, user));
+  }
+
+  if (path === "/api/admin/loyalty/coupons" && request.method === "POST") {
+    requireFeatureEnabled(env, "LOYALTY_ENABLED", "loyalty_not_enabled", "Steadlane Rewards is not available yet.");
+    const user = await requireUser(request, env);
+    await requireOwnerAccess(env, user);
+    return jsonResponse(await adminCreateLoyaltyCoupon(request, env, user), 201);
+  }
+
+  const revokeLoyaltyCouponMatch = /^\/api\/admin\/loyalty\/coupons\/([^/]+)\/revoke$/.exec(path);
+  if (revokeLoyaltyCouponMatch && request.method === "POST") {
+    requireFeatureEnabled(env, "LOYALTY_ENABLED", "loyalty_not_enabled", "Steadlane Rewards is not available yet.");
+    const user = await requireUser(request, env);
+    await requireOwnerAccess(env, user);
+    let couponId;
+    try {
+      couponId = decodeURIComponent(revokeLoyaltyCouponMatch[1]);
+    } catch {
+      fail(400, "invalid_coupon_id", "The coupon ID is invalid.");
+    }
+    if (!validUuid(couponId)) fail(400, "invalid_coupon_id", "The coupon ID is invalid.");
+    return jsonResponse(await adminRevokeLoyaltyCoupon(env, user, couponId));
   }
 
   if (path === "/api/wallet" && request.method === "GET") {

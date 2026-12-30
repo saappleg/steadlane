@@ -28,8 +28,8 @@
     <link rel="manifest" href="./manifest.webmanifest">
     <link rel="icon" type="image/svg+xml" href="./assets/steadlane-icon.svg">
     <link rel="apple-touch-icon" href="./assets/steadlane-icon.svg">
-    <link rel="stylesheet" href="./src/styles.css?v=32">
-    <script type="module" src="./src/app.js?v=45"></script>
+    <link rel="stylesheet" href="./src/styles.css?v=35">
+    <script type="module" src="./src/app.js?v=48"></script>
   </head>
   <body>
     <a class="skip-link" href="#main-content">Skip to main content</a>
@@ -267,6 +267,119 @@
           </div>
         </details>
 
+        <details id="owner-loyalty-manager" class="owner-account-manager" hidden>
+          <summary>Steadlane Rewards</summary>
+          <div class="owner-account-manager__body">
+            <p class="owner-account-manager__description">Give riders Steadlane Bucks, create percentage-off coupons, and set how much riders earn back on completed rides. Riders can apply Steadlane Bucks and one coupon to a ride; at least $1.00 must stay on their payment method.</p>
+            <div class="owner-operations__top">
+              <button id="owner-loyalty-refresh" class="button button--quiet" type="button">Refresh rewards</button>
+              <p class="input-hint">Updated <time id="owner-loyalty-generated">not yet</time></p>
+            </div>
+            <p id="owner-loyalty-loading" class="state-message state-message--loading" role="status" hidden>Loading Steadlane Rewards…</p>
+            <p id="owner-loyalty-error" class="state-message state-message--error" role="alert" hidden></p>
+            <p id="owner-loyalty-status" class="form-status" role="status" aria-live="polite" hidden></p>
+
+            <section class="owner-loyalty__section" aria-labelledby="owner-loyalty-rate-heading">
+              <h3 id="owner-loyalty-rate-heading">Ride earn rate</h3>
+              <p class="input-hint">Riders earn this percentage of the amount they pay back as Steadlane Bucks when a ride is completed. Set 0% to pause automatic rewards.</p>
+              <form id="owner-loyalty-settings-form" class="owner-loyalty__inline-form" novalidate>
+                <div class="form-field">
+                  <label for="owner-loyalty-earn-rate">Earn rate (percent)</label>
+                  <input id="owner-loyalty-earn-rate" name="earnRate" type="number" min="0" max="25" step="0.5" inputmode="decimal" required>
+                </div>
+                <button id="owner-loyalty-settings-save" class="button button--primary" type="submit">Save earn rate</button>
+              </form>
+              <p id="owner-loyalty-settings-status" class="form-status" role="status" aria-live="polite" hidden></p>
+              <p id="owner-loyalty-settings-error" class="form-error" role="alert" hidden></p>
+            </section>
+
+            <section class="owner-loyalty__section" aria-labelledby="owner-loyalty-rider-heading">
+              <h3 id="owner-loyalty-rider-heading">Riders and Steadlane Bucks</h3>
+              <form id="owner-loyalty-search-form" class="owner-loyalty__inline-form" role="search">
+                <div class="form-field">
+                  <label for="owner-loyalty-search">Find a rider</label>
+                  <input id="owner-loyalty-search" name="search" type="search" maxlength="120" placeholder="Name or email" autocomplete="off">
+                </div>
+                <button id="owner-loyalty-search-button" class="button button--quiet" type="submit">Search riders</button>
+              </form>
+              <p id="owner-loyalty-search-status" class="input-hint" role="status" aria-live="polite" hidden></p>
+              <ul id="owner-loyalty-search-results" class="owner-loyalty__list" aria-label="Matching riders" hidden></ul>
+              <h4>Recent reward accounts</h4>
+              <p id="owner-loyalty-accounts-empty" class="input-hint" hidden>No riders have Steadlane Bucks activity yet.</p>
+              <ul id="owner-loyalty-accounts-list" class="owner-loyalty__list" aria-label="Recent reward accounts" hidden></ul>
+              <div id="owner-loyalty-rider" class="owner-loyalty__rider" aria-live="polite" hidden>
+                <p id="owner-loyalty-rider-name" class="owner-loyalty__rider-name"></p>
+                <p id="owner-loyalty-rider-email" class="input-hint"></p>
+                <p id="owner-loyalty-rider-balance" class="owner-loyalty__balance"></p>
+                <p id="owner-loyalty-rider-lifetime" class="input-hint"></p>
+                <p id="owner-loyalty-rider-empty" class="input-hint">No Steadlane Bucks activity for this rider yet.</p>
+                <ul id="owner-loyalty-rider-ledger" class="owner-loyalty__ledger" aria-label="Rider Steadlane Bucks activity" hidden></ul>
+              </div>
+              <p id="owner-loyalty-rider-none" class="input-hint">Select a rider to give Steadlane Bucks or assign a coupon.</p>
+              <form id="owner-loyalty-bucks-form" class="owner-loyalty__stack" novalidate>
+                <h4>Give or adjust Steadlane Bucks</h4>
+                <div class="field-grid">
+                  <div class="form-field">
+                    <label for="owner-loyalty-bucks-amount">Amount (USD)</label>
+                    <input id="owner-loyalty-bucks-amount" name="amount" type="number" step="0.01" min="-1000" max="1000" inputmode="decimal" placeholder="10.00" required>
+                    <p class="input-hint">Use a positive amount to give Steadlane Bucks. Use a negative amount to remove them. From $1.00 to $1,000.00.</p>
+                  </div>
+                  <div class="form-field">
+                    <label for="owner-loyalty-bucks-note">Note</label>
+                    <input id="owner-loyalty-bucks-note" name="note" type="text" minlength="2" maxlength="140" placeholder="Thank you for riding" autocomplete="off" required>
+                  </div>
+                </div>
+                <p id="owner-loyalty-bucks-status" class="form-status" role="status" aria-live="polite" hidden></p>
+                <p id="owner-loyalty-bucks-error" class="form-error" role="alert" hidden></p>
+                <button id="owner-loyalty-bucks-submit" class="button button--primary" type="submit">Save Steadlane Bucks</button>
+              </form>
+            </section>
+
+            <section class="owner-loyalty__section" aria-labelledby="owner-loyalty-coupons-heading">
+              <h3 id="owner-loyalty-coupons-heading">Percent-off coupons</h3>
+              <form id="owner-loyalty-coupon-form" class="owner-loyalty__stack" novalidate>
+                <div class="field-grid">
+                  <div class="form-field">
+                    <label for="owner-loyalty-coupon-title">Coupon title</label>
+                    <input id="owner-loyalty-coupon-title" name="title" type="text" minlength="2" maxlength="80" placeholder="Thanks for riding" autocomplete="off" required>
+                  </div>
+                  <div class="form-field">
+                    <label for="owner-loyalty-coupon-percent">Percent off</label>
+                    <input id="owner-loyalty-coupon-percent" name="percentOff" type="number" min="1" max="100" step="1" inputmode="numeric" placeholder="10" required>
+                  </div>
+                  <div class="form-field">
+                    <label for="owner-loyalty-coupon-max">Maximum discount (USD)</label>
+                    <input id="owner-loyalty-coupon-max" name="maxDiscount" type="number" min="0.50" step="0.01" inputmode="decimal" placeholder="No limit">
+                  </div>
+                  <div class="form-field">
+                    <label for="owner-loyalty-coupon-min">Minimum fare (USD)</label>
+                    <input id="owner-loyalty-coupon-min" name="minFare" type="number" min="0" step="0.01" inputmode="decimal" placeholder="0.00">
+                  </div>
+                  <div class="form-field">
+                    <label for="owner-loyalty-coupon-expiry">Expiry date <span class="optional-label">Optional</span></label>
+                    <input id="owner-loyalty-coupon-expiry" name="expiresAt" type="datetime-local" autocomplete="off">
+                  </div>
+                  <div class="form-field">
+                    <label for="owner-loyalty-coupon-code-input">Coupon code <span class="optional-label">Optional</span></label>
+                    <input id="owner-loyalty-coupon-code-input" name="code" type="text" minlength="4" maxlength="24" placeholder="Auto-generated" autocomplete="off">
+                  </div>
+                </div>
+                <label class="toggle-row" for="owner-loyalty-coupon-assign">
+                  <input id="owner-loyalty-coupon-assign" type="checkbox" disabled>
+                  <span>Assign this coupon to the selected rider</span>
+                </label>
+                <p class="input-hint">Leave the box unchecked to make a public promo code that any rider can enter on a ride.</p>
+                <p id="owner-loyalty-coupon-status" class="form-status" role="status" aria-live="polite" hidden></p>
+                <p id="owner-loyalty-coupon-error" class="form-error" role="alert" hidden></p>
+                <button id="owner-loyalty-coupon-submit" class="button button--primary" type="submit">Create coupon</button>
+              </form>
+              <h4>Recent coupons</h4>
+              <p id="owner-loyalty-coupons-empty" class="input-hint" hidden>No coupons have been created yet.</p>
+              <ul id="owner-loyalty-coupons-list" class="owner-loyalty__list" aria-label="Recent coupons" hidden></ul>
+            </section>
+          </div>
+        </details>
+
         <details id="owner-support-manager" class="owner-account-manager" hidden>
           <summary>Review support conversations</summary>
           <div class="owner-account-manager__body">
@@ -432,23 +545,37 @@
               <p class="intro__copy">Choose your route and pickup time to see a fare estimate. Sign in only when you’re ready to request.</p>
             </div>
           </div>
+          <div class="rider-app-head">
+            <div>
+              <p class="step-label">Ride</p>
+              <h1 id="rider-app-heading" class="rider-app-head__title">Where to?</h1>
+            </div>
+          </div>
           <p id="account-setup-notice" class="state-message state-message--warning" role="status" aria-live="polite" hidden>
             Sign-in and ride requests are temporarily unavailable. Public route planning is still available.
           </p>
 
-          <nav class="local-nav" aria-label="Passenger pages" hidden>
+          <nav class="local-nav" aria-label="Passenger app" hidden>
             <button
               class="local-nav__button is-active"
               type="button"
               data-passenger-panel-target="booking"
               aria-pressed="true"
-            >Book a ride</button>
+            >Ride</button>
             <button
               class="local-nav__button"
               type="button"
               data-passenger-panel-target="history"
               aria-pressed="false"
-            >Ride history</button>
+            >Activity</button>
+            <button
+              id="nav-rewards"
+              class="local-nav__button"
+              type="button"
+              data-passenger-panel-target="rewards"
+              aria-pressed="false"
+              hidden
+            >Rewards</button>
             <button
               id="nav-support"
               class="local-nav__button"
@@ -463,7 +590,7 @@
               data-passenger-panel-target="driver-access"
               aria-pressed="false"
               hidden
-            >Driver access</button>
+            >Drive</button>
           </nav>
           <p id="portal-mode-status" class="form-status" role="status" aria-live="polite" hidden></p>
 
@@ -478,10 +605,10 @@
                 </div>
 
                 <form id="ride-form" class="ride-form">
-                  <div id="saved-place-shortcuts" class="saved-place-shortcuts" hidden>
+                  <div id="saved-place-shortcuts" class="saved-place-shortcuts">
                     <div class="saved-place-shortcuts__heading">
-                      <h3 id="saved-place-shortcuts-heading" class="saved-place-shortcuts__title">Saved destinations</h3>
-                      <p class="input-hint">Choose a saved place to fill your destination.</p>
+                      <h3 id="saved-place-shortcuts-heading" class="saved-place-shortcuts__title">Favorite places</h3>
+                      <p class="input-hint">Home and Work stay pinned first. Choose a favorite to fill your destination.</p>
                     </div>
                     <div id="saved-place-shortcuts-list" class="saved-place-shortcuts__list" role="group" aria-labelledby="saved-place-shortcuts-heading"></div>
                   </div>
@@ -546,15 +673,15 @@
 
                   <div id="saved-places" class="recent-places saved-places" aria-labelledby="saved-places-heading">
                     <div class="recent-places__heading-row">
-                      <h3 id="saved-places-heading" class="recent-places__heading">Saved places</h3>
-                      <button id="saved-places-add" class="button button--quiet recent-places__clear" type="button" aria-expanded="false" aria-controls="saved-places-form">Save a place</button>
+                      <h3 id="saved-places-heading" class="recent-places__heading">Favorite places</h3>
+                      <button id="saved-places-add" class="button button--quiet recent-places__clear" type="button" aria-expanded="false" aria-controls="saved-places-form">Add favorite</button>
                     </div>
-                    <p class="input-hint">Saved only on this device. Use Home, Work, or your own label.</p>
-                    <p id="saved-places-empty" class="input-hint">No saved places yet. Choose a pickup or destination, then save it here.</p>
-                    <ul id="saved-places-list" class="recent-places__list" aria-label="Saved places" hidden></ul>
-                    <div id="saved-places-form" class="saved-places__form" role="group" aria-label="Save a place" hidden>
+                    <p class="input-hint">Pinned first: Home and Work. Favorites stay only on this device.</p>
+                    <p id="saved-places-empty" class="input-hint">No favorite places yet. Choose a pickup or destination above, then add it here.</p>
+                    <ul id="saved-places-list" class="recent-places__list" aria-label="Favorite places" hidden></ul>
+                    <div id="saved-places-form" class="saved-places__form" role="group" aria-label="Add a favorite place" hidden>
                       <div class="form-field">
-                        <label for="saved-place-kind">Place to save</label>
+                        <label for="saved-place-kind">Address to save</label>
                         <select id="saved-place-kind" name="kind">
                           <option value="pickup">Pickup address</option>
                           <option value="destination">Destination address</option>
@@ -570,7 +697,7 @@
                       </div>
                       <p id="saved-places-form-error" class="form-error" role="alert" hidden></p>
                       <div class="form-actions">
-                        <button id="saved-places-save" class="button button--primary" type="button">Save place</button>
+                        <button id="saved-places-save" class="button button--primary" type="button">Save favorite</button>
                         <button id="saved-places-cancel" class="button button--quiet" type="button">Cancel</button>
                       </div>
                     </div>
@@ -778,6 +905,14 @@
                       <dt>Estimated total</dt>
                       <dd id="fare-total">—</dd>
                     </div>
+                    <div id="fare-rewards-row" class="fare-row" hidden>
+                      <dt>Rewards discount</dt>
+                      <dd id="fare-rewards-discount">—</dd>
+                    </div>
+                    <div id="fare-due-row" class="fare-row fare-row--total" hidden>
+                      <dt>Due with rewards</dt>
+                      <dd id="fare-due">—</dd>
+                    </div>
                   </dl>
 
                   <p class="quote-note">Fare uses the route and rates returned for this trip. The ride is not confirmed until a driver accepts.</p>
@@ -793,6 +928,30 @@
                     </select>
                   </div>
                   <p id="payment-method-note" class="input-hint" role="status" aria-live="polite">Card payments are closed in this preview. No ride request or payment will be placed.</p>
+                  <section id="loyalty-booking-panel" class="loyalty-booking" aria-labelledby="loyalty-booking-heading" hidden>
+                    <div class="loyalty-booking__head">
+                      <h3 id="loyalty-booking-heading">Steadlane Rewards</h3>
+                      <p id="loyalty-booking-balance" class="input-hint" role="status" aria-live="polite"></p>
+                    </div>
+                    <label class="toggle-row" for="loyalty-use-bucks">
+                      <input id="loyalty-use-bucks" type="checkbox">
+                      <span>Use my Steadlane Bucks</span>
+                    </label>
+                    <div class="form-field">
+                      <label for="loyalty-coupon-code">Coupon code <span class="optional-label">Optional</span></label>
+                      <input id="loyalty-coupon-code" type="text" maxlength="24" autocomplete="off" spellcheck="false" placeholder="Enter a coupon code" list="loyalty-coupon-suggestions" aria-describedby="loyalty-booking-hint">
+                      <datalist id="loyalty-coupon-suggestions"></datalist>
+                    </div>
+                    <div id="loyalty-coupon-chips" class="loyalty-coupon-chips" role="group" aria-label="Your assigned coupons" hidden></div>
+                    <div class="request-actions">
+                      <button id="loyalty-apply-button" class="button button--quiet" type="button">Apply rewards</button>
+                      <button id="loyalty-remove-button" class="button button--quiet" type="button" hidden>Remove rewards</button>
+                    </div>
+                    <p id="loyalty-booking-status" class="form-status" role="status" aria-live="polite" hidden></p>
+                    <p id="loyalty-booking-error" class="form-error" role="alert" hidden></p>
+                    <p id="loyalty-booking-summary" class="loyalty-booking__summary" role="status" aria-live="polite" hidden></p>
+                    <p id="loyalty-booking-hint" class="input-hint">Coupons apply one per ride. Steadlane Bucks apply after a coupon, and at least $1.00 must stay on your payment method. Pending cancellations return both.</p>
+                  </section>
                   <section id="wallet-panel" class="wallet-panel" aria-labelledby="wallet-heading" hidden>
                     <h3 id="wallet-heading">Steadlane Wallet</h3>
                     <p id="wallet-balance" class="wallet-balance" role="status" aria-live="polite">Sign in to check your ride credit.</p>
@@ -1150,6 +1309,39 @@
                 </div>
               </li>
             </template>
+          </section>
+
+          <section id="passenger-rewards-panel" class="passenger-panel passenger-rewards-panel" data-passenger-panel="rewards" aria-labelledby="rewards-heading" hidden>
+            <div class="view-intro">
+              <div>
+                <p class="eyebrow">Steadlane Rewards</p>
+                <h2 id="rewards-heading" tabindex="-1">Steadlane Rewards</h2>
+                <p class="intro__copy">Earn Steadlane Bucks on completed rides. Use Steadlane Bucks and percent-off coupons toward your next ride; at least $1.00 must stay on your payment method.</p>
+              </div>
+            </div>
+            <p id="rewards-loading" class="state-message state-message--loading" role="status" hidden>Loading Steadlane Rewards…</p>
+            <p id="rewards-error" class="state-message state-message--error" role="alert" hidden></p>
+            <button id="rewards-retry" class="button button--quiet" type="button" hidden>Retry rewards</button>
+            <div id="rewards-content" hidden>
+              <section class="rewards-summary" aria-labelledby="rewards-balance-heading">
+                <p class="step-label">Your balance</p>
+                <h3 id="rewards-balance-heading" class="rewards-balance-label">Steadlane Bucks</h3>
+                <p id="rewards-balance" class="rewards-balance" role="status" aria-live="polite">—</p>
+                <p id="rewards-lifetime" class="input-hint"></p>
+                <p id="rewards-earn-rate" class="input-hint"></p>
+              </section>
+              <section class="rewards-section" aria-labelledby="rewards-coupons-heading">
+                <h3 id="rewards-coupons-heading">Your coupons</h3>
+                <p id="rewards-coupons-empty" class="state-message" hidden>No coupons are assigned to you yet. Enter a promo code on the Ride tab to use a public code.</p>
+                <ul id="rewards-coupons-list" class="rewards-coupons-list" aria-label="Your coupons" hidden></ul>
+              </section>
+              <section class="rewards-section" aria-labelledby="rewards-ledger-heading">
+                <h3 id="rewards-ledger-heading">Steadlane Bucks activity</h3>
+                <p id="rewards-ledger-empty" class="state-message" hidden>No Steadlane Bucks activity yet. Complete a ride or ask Steadlane for a reward.</p>
+                <ul id="rewards-ledger-list" class="rewards-ledger-list" aria-label="Steadlane Bucks activity" hidden></ul>
+              </section>
+              <button id="rewards-refresh" class="button button--quiet" type="button">Refresh rewards</button>
+            </div>
           </section>
 
           <section id="passenger-support-panel" class="passenger-panel passenger-support-panel" data-passenger-panel="support" aria-labelledby="support-heading" hidden>
@@ -1844,7 +2036,7 @@
 
         <dialog id="save-history-place-dialog" class="history-save-dialog" aria-labelledby="save-history-place-heading" aria-describedby="save-history-place-address">
           <div class="history-save-dialog__content">
-            <p class="step-label">Saved places</p>
+            <p class="step-label">Favorite places</p>
             <h2 id="save-history-place-heading">Save this place</h2>
             <p id="save-history-place-address" class="history-save-dialog__address"></p>
             <div class="form-field">
@@ -1854,12 +2046,12 @@
                 <option value="Home"></option>
                 <option value="Work"></option>
               </datalist>
-              <p class="input-hint">Use a short name like Home or Work. You can save up to 6 places.</p>
+              <p class="input-hint">Use a short name like Home or Work. Home and Work stay pinned first. You can save up to 6 places.</p>
             </div>
             <p id="save-history-place-error" class="form-error" role="alert" hidden></p>
             <p id="save-history-place-status" class="form-status" role="status" aria-live="polite" hidden></p>
             <div class="request-actions">
-              <button id="save-history-place-save" class="button button--primary" type="button">Save place</button>
+              <button id="save-history-place-save" class="button button--primary" type="button">Save favorite</button>
               <button id="save-history-place-cancel" class="button button--quiet" type="button">Cancel</button>
             </div>
           </div>

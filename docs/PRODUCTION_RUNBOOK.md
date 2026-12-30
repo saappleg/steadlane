@@ -1,6 +1,6 @@
 # Steadlane production runbook
 
-Last updated: December 28, 2026. This runbook describes the live Worker at `https://steadlane.now`. Re-check live state before you act. Do not paste secrets, tokens, or customer data into chat, tickets, or commits.
+Last updated: December 30, 2026. This runbook describes the live Worker at `https://steadlane.now`. Re-check live state before you act. Do not paste secrets, tokens, or customer data into chat, tickets, or commits.
 
 ## 1. Production state and source of truth
 
@@ -21,6 +21,12 @@ Last updated: December 28, 2026. This runbook describes the live Worker at `http
 | `supportAssistantEnabled` | `false` |
 | `weeklyBookingsEnabled` | `false` |
 | `rideMessagesEnabled` | `true` (quick-message migration applied; anonymous message calls return 401) |
+| `walletEnabled` | `true` (wallet migration applied) |
+| `cashRidesEnabled` | `true` (cash rides require a verified backup card) |
+| `directPaymentsEnabled` | `true` (providers appear only with credentials) |
+| `paypalEnabled` / `venmoEnabled` | only `true` when PayPal or Venmo credentials are set |
+| `cashAppEnabled` | only `true` when the Cash App cashtag and payment link are set |
+| `loyaltyEnabled` | `true` (loyalty migration applied) |
 
 Other facts to check:
 
@@ -28,10 +34,11 @@ Other facts to check:
 - Top-level `vars` in `wrangler.jsonc` hold live settings, including `STRIPE_MODE: "live"`. The `previews` block uses test mode and keeps gates off. Never set a secret in either block.
 - `GET /api/rates` returned `provisional: true`: base $3, $1.20 per mile, $0.12 per minute, $5 minimum, $1 booking fee, $2 per stop, and $0.30 per minute of stop wait.
 - `ANDROID_LATEST_TAG` in `wrangler.jsonc` top-level vars is the fallback Android release tag for `/api/app/android/latest` and `/download/android`. Keep it equal to the newest published signed APK tag after a release. The Worker uses it only when the GitHub release feed and API both fail. The check ignores rate limits and server errors on the APK `HEAD` request.
-- The local `supabase/migrations/` folder has 27 files through `20261228000100_booking_stripe_fee.sql`. The hosted migration ledger was read on December 28, 2026. The Stripe-fee migration was applied as hosted migration `booking_stripe_fee` (version `20261228013357`). The quick-message migration was applied as hosted migration `booking_quick_messages` (version `20261228033500`). Check the ledger before any database change.
+- The local `supabase/migrations/` folder has 29 files through `20261228000300_loyalty_rewards.sql`. The hosted migration ledger was read on December 28, 2026. The Stripe-fee migration was applied as hosted migration `booking_stripe_fee` (version `20261228013357`). The quick-message migration was applied as hosted migration `booking_quick_messages` (version `20261228033500`). On December 30, 2026, `20261228000200_multi_method_payments_wallet.sql` and `20261228000300_loyalty_rewards.sql` were applied in order and recorded in the hosted ledger as `multi_method_payments_wallet` and `loyalty_rewards`. Production had 0 bookings before the apply. Hosted checks confirmed wallet, backup-card, and loyalty tables and RPCs; no loyalty table grants for authenticated; no anonymous loyalty RPC execute; and the backup-card removal and acceptance guards. Check the ledger before any database change.
 - The language selector and preset in-ride quick messages are live on `main`. The quick-message table and RPCs are applied; `RIDE_MESSAGES_ENABLED` is `"true"` in top-level vars and stays `"false"` in Preview.
 - **Android release:** Version `0.1.0-beta.38` (`versionCode` 38) makes pinch zoom respond to smaller pinches, steps zoom-in levels during the pinch with no visual jump, keeps two-finger moves smooth, and keeps the old map image in its true position while the new map loads so pan does not jump. It is published as signed `steadlane-android-release.apk` (24,632,767 bytes, SHA-256 `b3cd93ee85ad45e0f5ba8b4be4624a0052db9a90dca3e39b0551f199680b691a`) under tag `v0.1.0-beta.38`, and `ANDROID_LATEST_TAG` is `v0.1.0-beta.38`. The APK has a valid v2 signature from the existing release key and reports package `now.steadlane.app`, versionCode `38`, versionName `0.1.0-beta.38`. `/api/app/android/latest` returns `v0.1.0-beta.38`, and `GET /download/android` redirects to the GitHub release asset. The previous release `0.1.0-beta.37` (`versionCode` 37) removes the `+` and `−` zoom buttons (24,632,767 bytes, SHA-256 `68a3b5601bc5ef76036bf0da9af4e1e8c0af1d7b7aea345b70f3c7552db86c55`). The `0.1.0-beta.36` release makes the driver ride panel collapsible (24,632,767 bytes, SHA-256 `01cdb6383b66f7fb42076580802a7fce91ab872ba63cad46801422bba9c0c7f0`). The `0.1.0-beta.35` release starts driver location when the driver map opens and adds the round target-style locate button (24,616,383 bytes, SHA-256 `b8df7db8775633b0f7fe23069f70f76e088c22ab12074a5993bd2975eda350bc`). The `0.1.0-beta.34` release added interactive driver maps and robust driver location states (24,616,383 bytes, SHA-256 `53b2251b5c13482e2c2071e3550121e0e23af54095fd1438cc1bdf122a99df33`). The `0.1.0-beta.33` release added the map-first driver app shell (24,583,615 bytes, SHA-256 `38ccc028ee7a23b9afd3da1d0a238d93b9694db38c50896a9f3ba1201e2265c0`).
-- **Web cache versions (live, verified December 28, 2026):** `https://steadlane.now` serves `src/styles.css?v=30`, `src/app.js?v=43`, `src/map.js?v=35`, and service worker cache `steadlane-shell-v44`.
+- **Web cache versions (December 30, 2026):** `src/styles.css?v=35`, `src/app.js?v=48`, `src/booking-api.js?v=31`, `src/map.js?v=35`, and service worker cache `steadlane-shell-v49`. Re-check live after deploy.
+- **Launch readiness (December 30, 2026):** Steadlane Rewards (Steadlane Bucks plus percent-off coupons, rider Rewards tab, booking preview, owner Rewards panel), Home/Work pinned favorite places, rider app shell with mobile bottom tabs, and multi-method payment gates. Cash rides require a verified backup card; the database blocks removing a backup card during an active cash ride and re-checks the card at driver acceptance. Local validation: 272 Node tests, both PGlite rehearsals, and 24 Playwright tests passed. Migrations `multi_method_payments_wallet` and `loyalty_rewards` were applied to the hosted project. PayPal, Venmo, and Cash App still need live provider credentials or the Cash App cashtag before riders see them. Android does not include Rewards or pinned Home/Work favorites yet.
 - **Smoother pinch and pan (live December 28, 2026, no migration):** Driver map pinch zoom commits after about a 19% spread, zoom-in steps one level during the pinch at 2× finger distance with no visual jump, two-finger moves keep the pan translation instead of snapping, and the old map image stays in its true position while the new map loads. The gesture uses its own camera value so camera updates cannot undo a zoom step. Local Android compile and 72 unit tests passed; device and emulator checks were not run. Web code and cache versions are unchanged.
 - **Smoother driver map zoom (live December 28, 2026, no migration):** Android driver maps zoom with fingers only; the `+` and `−` buttons are removed and the idle map drops the extra Center button. Zoom-out steps zoom levels during the pinch so the map stays filled, zoom-in previews smoothly, the last 8 map images stay in a 24 MB memory cache, map requests debounce 140 ms, and camera changes no longer restart the gesture handler. Local Android compile and 67 unit tests passed; device and emulator checks were not run. Web code and cache versions are unchanged.
 - **Collapsible driver ride panel (live December 28, 2026, no migration):** Android driver ride panel collapses to its header by tapping or dragging the top handle and expands by tapping or dragging up; the map grows when collapsed and the panel opens again when a new ride or offer appears. Landscape layout is unchanged. Local Android compile and unit tests passed; device and emulator checks were not run. Web code and cache versions are unchanged.
@@ -90,6 +97,9 @@ curl -sS -o /dev/null -w 'terms %{http_code}\n' https://steadlane.now/terms
 curl -sS -o /dev/null -w 'export %{http_code}\n' https://steadlane.now/api/account/export
 curl -sS -o /dev/null -w 'safety %{http_code}\n' https://steadlane.now/api/bookings/00000000-0000-0000-0000-000000000000/safety
 curl -sS -o /dev/null -w 'ops %{http_code}\n' https://steadlane.now/api/admin/operations
+curl -sS -o /dev/null -w 'loyalty %{http_code}\n' https://steadlane.now/api/loyalty
+curl -sS -o /dev/null -w 'admin loyalty %{http_code}\n' https://steadlane.now/api/admin/loyalty
+curl -sS -o /dev/null -w 'payment methods %{http_code}\n' https://steadlane.now/api/payment-methods
 curl -sS -o /dev/null -w 'receipt %{http_code}\n' -X POST https://steadlane.now/api/bookings/00000000-0000-0000-0000-000000000000/receipt
 
 # Invalid share token must not show ride data

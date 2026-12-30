@@ -7,6 +7,7 @@ const ACTIVE_BOOKING_ID = "22222222-2222-4222-8222-222222222222";
 const DRIVER_REQUEST_BOOKING_ID = "99999999-9999-4999-8999-999999999999";
 const CASH_APP_RIDE_ID = "a1a1a1a1-a1a1-4a1a-8a1a-a1a1a1a1a1a1";
 const CASH_APP_TOPUP_ID = "b2b2b2b2-b2b2-4b2b-8b2b-b2b2b2b2b2b2";
+const LOYALTY_RIDER_ID = "d2d2d2d2-d2d2-4d2d-8d2d-d2d2d2d2d2d2";
 
 async function seedSession(page) {
   await page.addInitScript(({ key, session }) => {
@@ -125,7 +126,7 @@ test.describe("guest planner", () => {
     await expect(page.locator("#saved-places-form")).toBeVisible();
     await page.locator("#saved-place-kind").selectOption("pickup");
     await page.locator("#saved-place-label").fill("Home");
-    await page.getByRole("button", { name: "Save place" }).click();
+    await page.getByRole("button", { name: "Save favorite" }).click();
 
     await expect(page.locator("#saved-places-list")).toBeVisible();
     const savedItem = page.locator("#saved-places-list .saved-place").filter({ hasText: "Home" });
@@ -134,7 +135,7 @@ test.describe("guest planner", () => {
 
     await expect(page.locator("#saved-place-shortcuts")).toBeVisible();
     const quickChip = page.locator("#saved-place-shortcuts-list .saved-place-shortcut").filter({ hasText: "Home" });
-    await expect(quickChip).toHaveAttribute("aria-label", /Use saved place as destination: Home/);
+    await expect(quickChip).toHaveAttribute("aria-label", /Use favorite as destination: Home/);
     await quickChip.click();
     await expect(page.locator("#destination")).toHaveValue(pickupLabel);
 
@@ -149,6 +150,63 @@ test.describe("guest planner", () => {
     await page.reload();
     await expect(page.locator("#pricing-list")).toBeVisible();
     await expect(page.locator("#saved-places-list .saved-place").filter({ hasText: "Home" })).toBeVisible();
+    expect(errors).toEqual([]);
+  });
+
+  test("pins Home and Work favorites in the quick row and fills pickup or destination", async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    const errors = collectErrors(page);
+    await page.goto("/");
+    const shortcuts = page.locator("#saved-place-shortcuts");
+    await expect(shortcuts).toBeVisible();
+    const chips = page.locator("#saved-place-shortcuts-list .saved-place-shortcut");
+    await expect(chips.nth(0)).toContainText("Add Home");
+    await expect(chips.nth(1)).toContainText("Add Work");
+
+    await chips.nth(0).click();
+    await expect(page.locator("#saved-places-status")).toContainText("Choose a pickup or destination from the suggestions first");
+    await expect(page.locator("#saved-places-form")).toBeHidden();
+
+    await page.locator("#destination").fill("CVG Airport");
+    const destinationOption = page.locator("#destination-options [role='option']").first();
+    await expect(destinationOption).toBeVisible();
+    await destinationOption.click();
+    const destinationLabel = await page.locator("#destination").inputValue();
+
+    await page.locator("#saved-place-shortcuts-list [data-saved-place-add='home']").click();
+    await expect(page.locator("#saved-places-form")).toBeVisible();
+    await expect(page.locator("#saved-place-kind")).toHaveValue("destination");
+    await expect(page.locator("#saved-place-label")).toHaveValue("Home");
+    await page.locator("#saved-places-save").click();
+    await expect(page.locator("#saved-places-status")).toContainText("Saved “Home”.");
+    const homeItem = page.locator("#saved-places-list .saved-place").filter({ hasText: "Home" });
+    await expect(homeItem).toContainText("Pinned");
+
+    await page.locator("#pickup").fill("Union Terminal");
+    const pickupOption = page.locator("#pickup-options [role='option']").first();
+    await expect(pickupOption).toBeVisible();
+    await pickupOption.click();
+    const pickupLabel = await page.locator("#pickup").inputValue();
+    await page.locator("#saved-place-shortcuts-list [data-saved-place-add='work']").click();
+    await expect(page.locator("#saved-place-label")).toHaveValue("Work");
+    await page.locator("#saved-place-kind").selectOption("pickup");
+    await page.locator("#saved-places-save").click();
+    await expect(page.locator("#saved-places-status")).toContainText("Saved “Work”.");
+
+    await expect(chips.nth(0)).toHaveText("Home");
+    await expect(chips.nth(1)).toHaveText("Work");
+    await expect(chips.nth(0)).toHaveAttribute("data-pinned", "true");
+    await chips.nth(0).click();
+    await expect(page.locator("#destination")).toHaveValue(destinationLabel);
+    await expect(page.locator("#saved-places-status")).toContainText("Used “Home” as destination.");
+    await expect(page.locator("#saved-places-list .saved-place").filter({ hasText: "Work" })).toContainText("Pinned");
+    await page.locator("#saved-places-list .saved-place").filter({ hasText: "Home" }).locator("[data-saved-place-action='pickup']").click();
+    await expect(page.locator("#pickup")).toHaveValue(destinationLabel);
+    await expect(page.locator("#saved-places-status")).toContainText("Used “Home” as pickup.");
+    const stored = await page.evaluate(() => JSON.parse(localStorage.getItem("steadlane.savedPlaces.v1") || "[]"));
+    expect(stored.map((place) => place.name)).toEqual(["Home", "Work"]);
+    expect(pickupLabel).toContain("Union Terminal");
+    await expectNoHorizontalOverflow(page);
     expect(errors).toEqual([]);
   });
 
@@ -191,7 +249,7 @@ test.describe("signed-in passenger and owner", () => {
     await expect(page.locator("#app-shell")).toHaveAttribute("data-auth-state", "signed-in");
     await expect(page.locator("#account-label")).toHaveText("Owner Example");
 
-    await page.locator("#nav-history").click();
+    await page.locator(".local-nav [data-passenger-panel-target='history']").click();
     await expect(page.locator("#history-list .history-item")).toHaveCount(2);
 
     await expect(page.locator("#ride-boarding-code")).toHaveText("4821");
@@ -283,7 +341,7 @@ test.describe("signed-in passenger and owner", () => {
     const errors = collectErrors(page);
     await page.goto("/");
     await expect(page.locator("#app-shell")).toHaveAttribute("data-auth-state", "signed-in");
-    await page.locator("#nav-history").click();
+    await page.locator(".local-nav [data-passenger-panel-target='history']").click();
     await expect(page.locator("#history-list .history-item")).toHaveCount(2);
     await expect(page.locator("#ride-tracking-content")).toBeVisible();
     await expect(page.locator(".ride-tracking-map-summary #ride-tracking-eta")).toBeVisible();
@@ -344,7 +402,7 @@ test.describe("signed-in passenger and owner", () => {
       expect.objectContaining({ name: "Home", placeId: "gp_e2e_union" }),
     ]);
 
-    await page.locator("#nav-booking").click();
+    await page.locator(".local-nav [data-passenger-panel-target='booking']").click();
     await expect(page.locator("#saved-place-shortcuts")).toBeVisible();
     const workChip = page.locator("#saved-place-shortcuts-list .saved-place-shortcut").filter({ hasText: "Work" });
     await workChip.click();
@@ -706,7 +764,9 @@ test.describe("Spanish language", () => {
     await page.goto("/");
     await expect(page.locator("html")).toHaveAttribute("lang", "es");
     await expect(page.locator("#app-shell")).toHaveAttribute("data-auth-state", "signed-in");
-    await page.locator("#nav-history").click();
+    await expect(page.locator(".local-nav [data-passenger-panel-target='booking']")).toHaveText("Viaje");
+    await expect(page.locator(".local-nav [data-passenger-panel-target='history']")).toHaveText("Actividad");
+    await page.locator(".local-nav [data-passenger-panel-target='history']").click();
     await expect(page.locator("#history-list .history-item")).toHaveCount(2);
     await expect(page.locator("#ride-boarding-code-help")).toContainText("Muestra este código a tu conductor antes de subir.");
     await expect(page.locator("#ride-messages-heading")).toHaveText("Mensajes rápidos");
@@ -727,5 +787,320 @@ test.describe("Spanish language", () => {
     await expect(page.locator("#owner-ops-pending-list")).toContainText("Despacho:");
     await expectNoHorizontalOverflow(page);
     expect(errors).toEqual([]);
+  });
+});
+
+async function allowRideNotifications(page) {
+  await page.addInitScript(() => {
+    class GrantedNotification {
+      static permission = "granted";
+      static requestPermission = async () => "granted";
+    }
+    Object.defineProperty(window, "Notification", { configurable: true, value: GrantedNotification });
+  });
+}
+
+async function openBookableQuote(page) {
+  await page.locator("#pickup").fill("Union Terminal");
+  await page.locator("#pickup-options [role='option']").first().click();
+  await page.locator("#destination").fill("CVG Airport");
+  await page.locator("#destination-options [role='option']").first().click();
+  await page.locator("[data-quick-pickup='30']").click();
+  await page.getByRole("button", { name: "Get route and fare" }).click();
+  await expect(page.locator("#quote-details")).toBeVisible();
+}
+
+test.describe("Steadlane Rewards", () => {
+  test("rider sees rewards, applies Steadlane Bucks and a coupon, and requests the ride", async ({ page, request }) => {
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await allowRideNotifications(page);
+    await seedSession(page);
+    const errors = collectErrors(page);
+    expect((await request.post("/api/e2e/reset")).ok()).toBe(true);
+    await page.goto("/");
+    await expect(page.locator("#app-shell")).toHaveAttribute("data-auth-state", "signed-in");
+    const rewardsTab = page.locator("#nav-rewards");
+    await expect(rewardsTab).toBeVisible();
+    await rewardsTab.click();
+    await expect(page.locator("#passenger-rewards-panel")).toBeVisible();
+    await expect(page.locator("#rewards-balance")).toHaveText("$5.00");
+    await expect(page.locator("#rewards-earn-rate")).toContainText("Earn 5% back in Steadlane Bucks on every completed ride.");
+    await expect(page.locator("#rewards-coupons-list")).toContainText("SAVE10");
+    await expect(page.locator("#rewards-coupons-list")).toContainText("10% off your next ride");
+    await expect(page.locator("#rewards-ledger-list")).toContainText("Welcome reward");
+    await expectNoHorizontalOverflow(page);
+
+    await page.locator(".local-nav [data-passenger-panel-target='booking']").click();
+    await openBookableQuote(page);
+    await expect(page.locator("#loyalty-booking-panel")).toBeVisible();
+    await expect(page.locator("#loyalty-booking-balance")).toContainText("Available: $5.00 in Steadlane Bucks");
+    await page.locator("#loyalty-use-bucks").check();
+    await page.locator("#loyalty-coupon-code").fill("save10");
+    const [previewRequest, previewResponse] = await Promise.all([
+      page.waitForRequest((req) => req.url().endsWith("/api/loyalty/preview") && req.method() === "POST"),
+      page.waitForResponse((res) => res.url().endsWith("/api/loyalty/preview") && res.request().method() === "POST"),
+      page.locator("#loyalty-apply-button").click(),
+    ]);
+    expect(previewRequest.postDataJSON()).toEqual({ fareCents: 1990, bucksCents: 500, couponCode: "SAVE10" });
+    expect(previewResponse.status()).toBe(200);
+    await expect(page.locator("#loyalty-booking-summary")).toContainText("Coupon SAVE10 (10% off): −$1.99");
+    await expect(page.locator("#loyalty-booking-summary")).toContainText("Steadlane Bucks: −$5.00");
+    await expect(page.locator("#loyalty-booking-summary")).toContainText("Due now: $12.91");
+    await expect(page.locator("#fare-rewards-row")).toBeVisible();
+    await expect(page.locator("#fare-rewards-discount")).toHaveText("−$6.99");
+    await expect(page.locator("#fare-due")).toHaveText("$12.91");
+    await expect(page.locator("#loyalty-remove-button")).toBeVisible();
+
+    await page.locator("#payment-method").selectOption("wallet");
+    const [bookingRequest, bookingResponse] = await Promise.all([
+      page.waitForRequest((req) => req.url().endsWith("/api/bookings") && req.method() === "POST"),
+      page.waitForResponse((res) => res.url().endsWith("/api/bookings") && res.request().method() === "POST"),
+      page.locator("#request-ride-button").click(),
+    ]);
+    expect(bookingRequest.postDataJSON()).toMatchObject({ paymentMethod: "wallet", loyaltyBucksCents: 500, couponCode: "SAVE10" });
+    expect(bookingResponse.status()).toBe(201);
+    await expect(page.locator("#booking-status")).toBeVisible();
+    await expect(page.locator("#booking-status-message")).toContainText("Rewards saved $6.99; amount due $12.91.");
+    await expect(page.locator("#loyalty-booking-summary")).toBeHidden();
+    await expectNoHorizontalOverflow(page);
+    expect(errors).toEqual([]);
+  });
+
+  test("rider can use an assigned coupon from the Rewards tab on the next ride", async ({ page, request }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await seedSession(page);
+    const errors = collectErrors(page);
+    expect((await request.post("/api/e2e/reset")).ok()).toBe(true);
+    await page.goto("/");
+    await expect(page.locator("#app-shell")).toHaveAttribute("data-auth-state", "signed-in");
+    await page.locator("#nav-rewards").click();
+    await expect(page.locator("#passenger-rewards-panel")).toBeVisible();
+    await page.locator("#rewards-coupons-list [data-rewards-use-coupon='SAVE10']").click();
+    await expect(page.locator("#passenger-booking-panel")).toBeVisible();
+    await expect(page.locator("#loyalty-coupon-code")).toHaveValue("SAVE10");
+    await expectNoHorizontalOverflow(page);
+    expect(errors).toEqual([]);
+  });
+
+  test("owner manages Steadlane Bucks, earn rate, and percent-off coupons", async ({ page, request }) => {
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await seedSession(page);
+    const errors = collectErrors(page);
+    expect((await request.post("/api/e2e/reset")).ok()).toBe(true);
+    await page.goto("/");
+    await expect(page.locator("#app-shell")).toHaveAttribute("data-auth-state", "signed-in");
+    const manager = page.locator("#owner-loyalty-manager");
+    await expect(manager).toBeVisible();
+    await manager.locator("summary").click();
+    await expect(manager).toHaveAttribute("open", "");
+    await expect(page.locator("#owner-loyalty-earn-rate")).toHaveValue("5");
+    await expect(page.locator("#owner-loyalty-accounts-list")).toContainText("Riley Rider");
+    await expect(page.locator("#owner-loyalty-coupons-list")).toContainText("SAVE10");
+    await expect(page.locator("#owner-loyalty-generated")).not.toHaveText("not yet");
+
+    await page.locator("#owner-loyalty-search").fill("Riley");
+    const [accountsResponse] = await Promise.all([
+      page.waitForResponse((res) => res.url().includes("/api/admin/accounts") && res.request().method() === "GET"),
+      page.locator("#owner-loyalty-search-button").click(),
+    ]);
+    expect(accountsResponse.status()).toBe(200);
+    const result = page.locator("#owner-loyalty-search-results [data-owner-loyalty-select]").filter({ hasText: "Riley Rider" });
+    await expect(result).toHaveCount(1);
+    const [riderResponse] = await Promise.all([
+      page.waitForResponse((res) => res.url().includes(`/api/admin/loyalty?userId=${LOYALTY_RIDER_ID}`) && res.request().method() === "GET"),
+      result.click(),
+    ]);
+    expect(riderResponse.status()).toBe(200);
+    await expect(page.locator("#owner-loyalty-rider-name")).toHaveText("Riley Rider");
+    await expect(page.locator("#owner-loyalty-rider-balance")).toContainText("$0.00");
+
+    await page.locator("#owner-loyalty-bucks-amount").fill("10");
+    await page.locator("#owner-loyalty-bucks-note").fill("Thanks for riding with us");
+    const [bucksRequest, bucksResponse] = await Promise.all([
+      page.waitForRequest((req) => req.url().endsWith("/api/admin/loyalty/bucks") && req.method() === "POST"),
+      page.waitForResponse((res) => res.url().endsWith("/api/admin/loyalty/bucks") && res.request().method() === "POST"),
+      page.locator("#owner-loyalty-bucks-submit").click(),
+    ]);
+    expect(bucksRequest.postDataJSON()).toEqual({ userId: LOYALTY_RIDER_ID, amountCents: 1000, note: "Thanks for riding with us" });
+    expect(bucksResponse.status()).toBe(201);
+    await expect(page.locator("#owner-loyalty-status")).toContainText("Steadlane Bucks saved. New balance: $10.00.");
+    await expect(page.locator("#owner-loyalty-rider-balance")).toContainText("$10.00");
+    await expect(page.locator("#owner-loyalty-rider-ledger")).toContainText("Thanks for riding with us");
+
+    await page.locator("#owner-loyalty-earn-rate").fill("7.5");
+    const [rateResponse] = await Promise.all([
+      page.waitForResponse((res) => res.url().endsWith("/api/admin/loyalty/settings") && res.request().method() === "PATCH"),
+      page.locator("#owner-loyalty-settings-save").click(),
+    ]);
+    expect(rateResponse.status()).toBe(200);
+    await expect(page.locator("#owner-loyalty-settings-status")).toHaveText("Earn rate saved at 7.5%.");
+
+    await page.locator("#owner-loyalty-coupon-title").fill("Birthday ride");
+    await page.locator("#owner-loyalty-coupon-percent").fill("25");
+    await page.locator("#owner-loyalty-coupon-max").fill("15");
+    await page.locator("#owner-loyalty-coupon-code-input").fill("bday25");
+    await expect(page.locator("#owner-loyalty-coupon-assign")).toBeEnabled();
+    await page.locator("#owner-loyalty-coupon-assign").check();
+    const [couponRequest, couponResponse] = await Promise.all([
+      page.waitForRequest((req) => req.url().endsWith("/api/admin/loyalty/coupons") && req.method() === "POST"),
+      page.waitForResponse((res) => res.url().endsWith("/api/admin/loyalty/coupons") && res.request().method() === "POST"),
+      page.locator("#owner-loyalty-coupon-submit").click(),
+    ]);
+    expect(couponRequest.postDataJSON()).toMatchObject({
+      riderId: LOYALTY_RIDER_ID, title: "Birthday ride", percentOff: 25, maxDiscountCents: 1500, minFareCents: 0, code: "BDAY25",
+    });
+    expect(couponResponse.status()).toBe(201);
+    await expect(page.locator("#owner-loyalty-coupon-status")).toContainText("Coupon BDAY25 created.");
+    const created = page.locator("#owner-loyalty-coupons-list .owner-loyalty__coupon").filter({ hasText: "BDAY25" });
+    await expect(created).toContainText("Assigned to Riley Rider");
+    await expect(created).toContainText("25% off");
+
+    const revokeButton = created.locator("[data-owner-loyalty-revoke]");
+    const [revokeResponse] = await Promise.all([
+      page.waitForResponse((res) => /\/api\/admin\/loyalty\/coupons\/[^/]+\/revoke$/.test(res.url()) && res.request().method() === "POST"),
+      revokeButton.click(),
+    ]);
+    expect(revokeResponse.status()).toBe(200);
+    await expect(page.locator("#owner-loyalty-status")).toContainText("Coupon revoked.");
+    await expect(created).toContainText("Revoked");
+    await expect(created.locator("[data-owner-loyalty-revoke]")).toHaveCount(0);
+    await expectNoHorizontalOverflow(page);
+    expect(errors).toEqual([]);
+  });
+
+  test("cash rides are blocked without a verified backup card", async ({ page, request }) => {
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await allowRideNotifications(page);
+    await seedSession(page);
+    const errors = collectErrors(page);
+    expect((await request.post("/api/e2e/reset")).ok()).toBe(true);
+    let bookingPosts = 0;
+    page.on("request", (req) => { if (req.url().endsWith("/api/bookings") && req.method() === "POST") bookingPosts += 1; });
+    await page.goto("/");
+    await expect(page.locator("#app-shell")).toHaveAttribute("data-auth-state", "signed-in");
+    await openBookableQuote(page);
+    await page.locator("#payment-method").selectOption("cash");
+    await expect(page.locator("#payment-method-note")).toContainText("Cash rides need a verified backup card for late cancellation fees.");
+    await expect(page.locator("#payment-method-note")).toHaveClass(/payment-method-note--warning/);
+    await expect(page.locator("#request-ride-note")).toContainText("Add a backup card below to request a cash ride.");
+    await page.locator("#request-ride-button").click();
+    await expect(page.locator("#ride-form-error")).toContainText("Add a verified backup card before requesting a cash ride.");
+    expect(bookingPosts).toBe(0);
+    await expectNoHorizontalOverflow(page);
+    expect(errors).toEqual([]);
+  });
+
+  test("removing rewards clears the Steadlane Bucks checkbox, coupon, and summary", async ({ page, request }) => {
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await seedSession(page);
+    const errors = collectErrors(page);
+    expect((await request.post("/api/e2e/reset")).ok()).toBe(true);
+    await page.goto("/");
+    await openBookableQuote(page);
+    await page.locator("#loyalty-use-bucks").check();
+    await page.locator("#loyalty-coupon-code").fill("SAVE10");
+    await page.locator("#loyalty-apply-button").click();
+    await expect(page.locator("#loyalty-booking-summary")).toBeVisible();
+    await page.locator("#loyalty-remove-button").click();
+    await expect(page.locator("#loyalty-use-bucks")).not.toBeChecked();
+    await expect(page.locator("#loyalty-coupon-code")).toHaveValue("");
+    await expect(page.locator("#loyalty-booking-summary")).toBeHidden();
+    expect(await page.locator("#loyalty-booking-summary").textContent()).toBe("");
+    await expect(page.locator("#fare-rewards-row")).toBeHidden();
+    await expect(page.locator("#loyalty-remove-button")).toBeHidden();
+    expect(errors).toEqual([]);
+  });
+
+  test("owner tools show above the rider app and never appear in Driver mode", async ({ page, request }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await seedSession(page);
+    expect((await request.post("/api/e2e/reset")).ok()).toBe(true);
+    await page.goto("/");
+    await expect(page.locator("#owner-loyalty-manager")).toBeVisible();
+    const ownerBox = await page.locator("#owner-loyalty-manager").boundingBox();
+    const riderBox = await page.locator("#passenger-view").boundingBox();
+    expect(ownerBox?.y).toBeLessThan(riderBox?.y);
+    await page.route("**/api/me", async (route) => {
+      const response = await route.fetch();
+      const data = await response.json();
+      if (data?.profile) data.profile.role = "driver";
+      await route.fulfill({ response, json: data });
+    });
+    await page.reload();
+    await expect(page.locator("#driver-view")).toBeVisible();
+    await expect(page.locator("#owner-loyalty-manager")).toBeHidden();
+    await expect(page.locator("#owner-account-manager")).toBeHidden();
+    const driverBox = await page.locator("#driver-view").boundingBox();
+    expect(driverBox?.width).toBeGreaterThan(340);
+    await expectNoHorizontalOverflow(page);
+  });
+
+  test("Spanish bottom navigation labels fit on narrow phones", async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await seedSession(page);
+    await page.goto("/");
+    await page.locator("#language-select").selectOption("es");
+    await expect(page.locator("#app-shell")).toHaveAttribute("data-auth-state", "signed-in");
+    await expect(page.locator("#nav-rewards")).toHaveText("Premios");
+    for (const width of [390, 320]) {
+      await page.setViewportSize({ width, height: 844 });
+      const metrics = await page.locator(".local-nav__button").evaluateAll((buttons) => buttons
+        .filter((button) => button.offsetParent !== null)
+        .map((button) => {
+          const rect = button.getBoundingClientRect();
+          return { text: button.textContent.trim(), left: rect.left, right: rect.right, scrollWidth: button.scrollWidth, clientWidth: button.clientWidth };
+        }));
+      for (const item of metrics) {
+        expect(item.scrollWidth).toBeLessThanOrEqual(item.clientWidth + 1);
+      }
+      for (let index = 1; index < metrics.length; index += 1) {
+        expect(metrics[index].left).toBeGreaterThanOrEqual(metrics[index - 1].right - 0.5);
+      }
+      await expectNoHorizontalOverflow(page);
+    }
+  });
+
+  test("driver offer shows the cash amount to collect after rewards", async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await seedSession(page);
+    const errors = collectErrors(page);
+    await page.route("**/api/me", async (route) => {
+      const response = await route.fetch();
+      const data = await response.json();
+      if (data?.profile) data.profile.role = "driver";
+      await route.fulfill({ response, json: data });
+    });
+    await page.route(/\/api\/bookings\?limit=50$/, async (route) => {
+      if (route.request().method() !== "GET") return route.fallback();
+      const response = await route.fetch();
+      const data = await response.json();
+      const base = data.bookings.find((booking) => booking.status === "driver_en_route");
+      data.bookings.push({
+        ...base,
+        id: DRIVER_REQUEST_BOOKING_ID,
+        isOwnRequest: false,
+        assigned_driver_id: null,
+        pickup_label: "Cash Offer Pickup",
+        destination_label: "Cash Offer Destination",
+        status: "pending",
+        payment_method: "cash",
+        payment_status: "due_on_arrival",
+        fare_total_cents: 1990,
+        loyalty_discount_cents: 699,
+        amount_due_cents: 1291,
+        distance_miles: 13.9,
+        duration_minutes: 20,
+        created_at: new Date().toISOString(),
+      });
+      await route.fulfill({ response, json: data });
+    });
+    await page.goto("/");
+    await expect(page.locator("#driver-view")).toBeVisible();
+    const request = page.locator("#driver-list [data-driver-request]").filter({ hasText: "Cash Offer Pickup" });
+    await expect(request).toHaveCount(1);
+    await expect(request.locator("[data-request-total]")).toHaveText("$12.91 (was $19.90)");
+    await expect(request.locator("[data-request-payment]")).toContainText("Collect $12.91 in cash from the passenger on arrival.");
+    await expectNoHorizontalOverflow(page);
+    expect(errors.filter((message) => !/Failed to load resource.*404/.test(message))).toEqual([]);
   });
 });

@@ -4421,6 +4421,7 @@ body.map-expanded { overflow: hidden; }
 .app-shell[data-portal-mode="driver"] #main-content > #owner-driver-access-manager,
 .app-shell[data-portal-mode="driver"] #main-content > #owner-operations-manager,
 .app-shell[data-portal-mode="driver"] #main-content > #owner-cash-app-manager,
+.app-shell[data-portal-mode="driver"] #main-content > #owner-loyalty-manager,
 .app-shell[data-portal-mode="driver"] #main-content > #owner-support-manager {
   display: none;
 }
@@ -6979,4 +6980,595 @@ body.map-expanded { overflow: hidden; }
   border-radius: 6px;
   color: var(--ink);
   background: var(--surface);
+}
+
+/* Passenger app shell and pinned favorite places */
+.saved-place__heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.saved-place__pin {
+  color: var(--brand);
+  font-size: 0.68rem;
+  font-weight: 760;
+  letter-spacing: 0.08em;
+  line-height: 1.3;
+  text-transform: uppercase;
+}
+
+.saved-place--pinned .saved-place__name {
+  color: var(--brand);
+}
+
+.saved-place-shortcut[data-pinned="true"] {
+  border-color: var(--brand);
+  color: var(--brand);
+}
+
+.saved-place-shortcut--add {
+  border-style: dashed;
+  color: var(--muted);
+  font-weight: 620;
+}
+
+.saved-place-shortcuts__heading .input-hint {
+  max-width: 60ch;
+}
+
+.rider-app-head {
+  display: none;
+}
+
+.rider-app-head__title {
+  margin: 0;
+  font-size: clamp(1.8rem, 3.4vw, 2.45rem);
+  font-weight: 700;
+  letter-spacing: -0.04em;
+  line-height: 1.08;
+}
+
+.app-shell[data-portal-mode="customer"] > .site-footer {
+  display: none !important;
+}
+
+.app-shell[data-portal-mode="customer"] #passenger-view > .view-intro {
+  display: none;
+}
+
+.app-shell[data-portal-mode="customer"] #nav-booking,
+.app-shell[data-portal-mode="customer"] #nav-history {
+  display: none;
+}
+
+.app-shell[data-portal-mode="customer"][data-passenger-panel="booking"] .rider-app-head {
+  display: flex;
+  margin-bottom: 18px;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.app-shell[data-portal-mode="customer"] > #main-content {
+  display: flex;
+  flex-direction: column;
+}
+
+.app-shell[data-portal-mode="customer"] > #main-content > #passenger-view {
+  order: 1;
+}
+
+.app-shell[data-portal-mode="customer"] > #main-content > .owner-account-manager {
+  order: 3;
+  margin-top: 28px;
+}
+
+.app-shell[data-portal-mode="customer"][data-owner="true"] > #main-content > .owner-account-manager {
+  order: 0;
+  margin-top: 0;
+  margin-bottom: 18px;
+}
+
+.app-shell[data-portal-mode="customer"][data-owner="true"] > #main-content > #passenger-view {
+  order: 1;
+}
+
+.app-shell[data-portal-mode="customer"] .local-nav__button.is-active {
+  color: var(--ink);
+}
+
+@media (max-width: 800px) {
+  .app-shell[data-portal-mode="customer"] > #main-content {
+    padding-bottom: calc(76px + env(safe-area-inset-bottom, 0px));
+  }
+
+  .app-shell[data-portal-mode="customer"] #passenger-view {
+    padding-bottom: 0;
+  }
+
+  .app-shell[data-portal-mode="customer"] .page-shell {
+    padding-top: 20px;
+  }
+
+  .app-shell[data-portal-mode="customer"] .site-header__inner {
+    min-height: 54px;
+    padding-block: 6px;
+    flex-wrap: nowrap;
+    gap: 10px;
+  }
+
+  .app-shell[data-portal-mode="customer"] .site-header .brand {
+    margin-right: auto;
+  }
+
+  .app-shell[data-portal-mode="customer"] #nav-booking,
+  .app-shell[data-portal-mode="customer"] #nav-history,
+  .app-shell[data-portal-mode="customer"] #header-beta-note {
+    display: none !important;
+  }
+
+  .app-shell[data-portal-mode="customer"] #site-nav {
+    order: 2;
+    width: auto;
+    flex-wrap: nowrap;
+    margin-left: 0;
+    padding-bottom: 0;
+  }
+
+  .app-shell[data-portal-mode="customer"] .language-picker {
+    order: 3;
+  }
+
+  .app-shell[data-portal-mode="customer"] .nav-more {
+    position: relative;
+    display: inline-flex;
+  }
+
+  .local-nav {
+    position: fixed;
+    z-index: 40;
+    right: 0;
+    bottom: 0;
+    left: 0;
+    display: grid;
+    grid-auto-flow: column;
+    grid-auto-columns: minmax(0, 1fr);
+    margin: 0;
+    padding: 0 6px env(safe-area-inset-bottom, 0px);
+    overflow: visible;
+    gap: 0;
+    border-top: 1px solid var(--border);
+    border-bottom: 0;
+    background: var(--surface);
+    box-shadow: 0 -8px 24px rgb(15 34 27 / 14%);
+  }
+
+  .local-nav__button {
+    position: relative;
+    min-width: 0;
+    min-height: 60px;
+    margin: 0;
+    padding: 10px 4px 8px;
+    overflow: hidden;
+    border: 0;
+    border-radius: 0;
+    color: var(--muted);
+    background: transparent;
+    font-size: 0.8rem;
+    font-weight: 680;
+    line-height: 1.2;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  @media (max-width: 380px) {
+    .local-nav__button {
+      padding-inline: 2px;
+      font-size: 0.72rem;
+    }
+  }
+
+  .local-nav__button.is-active {
+    border: 0;
+    color: var(--ink);
+    background: transparent;
+    font-weight: 760;
+  }
+
+  .local-nav__button.is-active::before {
+    content: "";
+    position: absolute;
+    top: 0;
+    right: 24%;
+    left: 24%;
+    height: 3px;
+    border-radius: 0 0 3px 3px;
+    background: var(--brand);
+  }
+}
+
+@media (prefers-color-scheme: dark) {
+  .saved-place__pin,
+  .saved-place--pinned .saved-place__name,
+  .saved-place-shortcut[data-pinned="true"] {
+    color: var(--brand-text);
+  }
+
+  .saved-place-shortcut[data-pinned="true"] {
+    border-color: var(--brand-text);
+  }
+
+  .local-nav__button.is-active::before {
+    background: var(--brand-text);
+  }
+}
+
+/* Steadlane Rewards and loyalty management */
+.payment-method-note--warning {
+  color: var(--error);
+  font-weight: 640;
+}
+
+.loyalty-booking {
+  margin-block: 14px;
+  padding: 14px 16px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface-subtle);
+}
+
+.loyalty-booking__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 4px 12px;
+  margin-bottom: 8px;
+}
+
+.loyalty-booking__head h3 {
+  margin: 0;
+  font-size: 1rem;
+  letter-spacing: -0.01em;
+}
+
+.loyalty-booking__head .input-hint {
+  margin: 0;
+}
+
+.loyalty-booking .form-field {
+  margin-top: 10px;
+}
+
+.loyalty-booking .form-field input {
+  width: 100%;
+  text-transform: uppercase;
+}
+
+.loyalty-booking .request-actions {
+  margin-top: 10px;
+}
+
+.loyalty-coupon-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.loyalty-coupon-chip {
+  min-height: 44px;
+  border-color: var(--border);
+  color: var(--brand);
+  font-weight: 680;
+}
+
+.loyalty-booking__summary {
+  margin: 10px 0 0;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: var(--surface);
+  font-weight: 650;
+  overflow-wrap: anywhere;
+}
+
+.passenger-rewards-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.rewards-summary {
+  padding: 18px 20px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+}
+
+.rewards-summary .step-label {
+  margin: 0;
+}
+
+.rewards-balance-label {
+  margin: 2px 0 0;
+  font-size: 0.95rem;
+  font-weight: 640;
+  color: var(--muted);
+}
+
+.rewards-balance {
+  margin: 2px 0 8px;
+  font-size: clamp(2rem, 5vw, 2.6rem);
+  font-weight: 740;
+  letter-spacing: -0.04em;
+  line-height: 1.05;
+  font-variant-numeric: tabular-nums;
+}
+
+.rewards-summary .input-hint {
+  margin: 4px 0 0;
+}
+
+.rewards-section {
+  padding-top: 16px;
+  border-top: 1px solid var(--border);
+}
+
+.rewards-section h3 {
+  margin: 0 0 8px;
+  font-size: 1.1rem;
+}
+
+.rewards-coupons-list,
+.rewards-ledger-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.rewards-coupon {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 16px;
+  padding: 12px 0;
+  border-bottom: 1px solid var(--border);
+}
+
+.rewards-coupon:last-child,
+.rewards-ledger-item:last-child {
+  border-bottom: 0;
+}
+
+.rewards-coupon__code {
+  margin: 0;
+  color: var(--brand);
+  font-weight: 760;
+  letter-spacing: 0.05em;
+  overflow-wrap: anywhere;
+}
+
+.rewards-coupon__title {
+  margin: 2px 0;
+  font-weight: 640;
+}
+
+.rewards-coupon .input-hint {
+  margin: 0;
+}
+
+.rewards-ledger-item {
+  padding: 10px 0;
+  border-bottom: 1px solid var(--border);
+}
+
+.rewards-ledger-item p {
+  margin: 2px 0;
+}
+
+.rewards-ledger-item__heading {
+  font-weight: 620;
+  font-variant-numeric: tabular-nums;
+}
+
+.owner-loyalty__section {
+  margin-top: 22px;
+  padding-top: 18px;
+  border-top: 1px solid var(--border);
+}
+
+.owner-loyalty__section h3 {
+  margin: 0 0 6px;
+  font-size: 1.05rem;
+}
+
+.owner-loyalty__section h4 {
+  margin: 18px 0 6px;
+  font-size: 0.95rem;
+}
+
+.owner-loyalty__inline-form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 10px 12px;
+}
+
+.owner-loyalty__inline-form .form-field {
+  flex: 1 1 220px;
+  margin: 0;
+}
+
+.owner-loyalty__stack {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.owner-loyalty__stack .field-grid {
+  margin: 0;
+}
+
+.owner-loyalty__list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 8px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.owner-loyalty__account-button {
+  width: 100%;
+  justify-content: flex-start;
+  min-height: 44px;
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  color: var(--ink);
+  background: var(--surface);
+  text-align: left;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.owner-loyalty__account-button.is-selected {
+  border-color: var(--brand);
+  background: var(--surface-subtle);
+  font-weight: 700;
+}
+
+.owner-loyalty__rider {
+  margin-top: 14px;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface);
+}
+
+.owner-loyalty__rider p {
+  margin: 2px 0;
+}
+
+.owner-loyalty__rider-name {
+  font-weight: 720;
+}
+
+.owner-loyalty__balance {
+  font-size: 1.08rem;
+  font-weight: 720;
+  font-variant-numeric: tabular-nums;
+}
+
+.owner-loyalty__ledger {
+  margin: 8px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.owner-loyalty__ledger-item {
+  padding: 8px 0;
+  border-top: 1px solid var(--border);
+}
+
+.owner-loyalty__ledger-item p {
+  margin: 2px 0;
+}
+
+.owner-loyalty__coupon {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 16px;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--border);
+}
+
+.owner-loyalty__coupon:last-child {
+  border-bottom: 0;
+}
+
+.owner-loyalty__coupon-code {
+  margin: 0;
+  font-weight: 720;
+  overflow-wrap: anywhere;
+}
+
+.owner-loyalty__coupon .input-hint {
+  margin: 2px 0 0;
+}
+
+@media (max-width: 640px) {
+  .owner-loyalty__inline-form {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .owner-loyalty__inline-form .form-field {
+    flex-basis: auto;
+  }
+
+  .owner-loyalty__inline-form .button {
+    width: 100%;
+  }
+
+  .rewards-coupon,
+  .owner-loyalty__coupon {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+}
+
+@media (prefers-color-scheme: dark) {
+  .loyalty-coupon-chip,
+  .rewards-coupon__code {
+    color: var(--brand-text);
+  }
+
+  .loyalty-coupon-chip {
+    border-color: var(--brand-text);
+  }
+
+  .owner-loyalty__account-button.is-selected {
+    border-color: var(--brand-text);
+  }
+}
+
+.button--secondary {
+  border-color: var(--brand);
+  color: var(--brand);
+  background: var(--surface);
+}
+
+.button--secondary:hover {
+  border-color: var(--brand-hover);
+  background: var(--surface-subtle);
+}
+
+.loyalty-booking .request-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+@media (max-width: 640px) {
+  .loyalty-booking .request-actions .button {
+    flex: 1 1 130px;
+    white-space: nowrap;
+  }
+}
+
+@media (prefers-color-scheme: dark) {
+  .button--secondary {
+    border-color: var(--brand-text);
+    color: var(--brand-text);
+  }
+
+  .wallet-balance {
+    color: var(--brand-text);
+  }
 }

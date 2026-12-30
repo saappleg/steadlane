@@ -19,6 +19,12 @@ const TIP_REVIEW_ID = "88888888-8888-4888-8888-888888888888";
 const DRIVER_REQUEST_BOOKING_ID = "99999999-9999-4999-8999-999999999999";
 const CASH_APP_RIDE_ID = "a1a1a1a1-a1a1-4a1a-8a1a-a1a1a1a1a1a1";
 const CASH_APP_TOPUP_ID = "b2b2b2b2-b2b2-4b2b-8b2b-b2b2b2b2b2b2";
+const QUOTE_ID = "f1f1f1f1-f1f1-4f1f-8f1f-f1f1f1f1f1f1";
+const LOYALTY_COUPON_ID = "c1c1c1c1-c1c1-4c1c-8c1c-c1c1c1c1c1c1";
+const LOYALTY_PUBLIC_COUPON_ID = "c2c2c2c2-c2c2-4c2c-8c2c-c2c2c2c2c2c2";
+const LOYALTY_RIDER_ID = "d2d2d2d2-d2d2-4d2d-8d2d-d2d2d2d2d2d2";
+const LOYALTY_GRANT_ID = "e1e1e1e1-e1e1-4e1e-8e1e-e1e1e1e1e1e1";
+const INITIAL_WALLET_BALANCE_CENTS = 5000;
 const QUICK_MESSAGE_KEYS = [
   "at_pickup", "coming_out", "two_minutes", "on_my_way", "rideshare_zone", "at_door", "running_late", "waiting",
 ];
@@ -40,7 +46,99 @@ function initialDirectPaymentVerifications() {
 }
 
 let directPaymentVerifications = initialDirectPaymentVerifications();
-let walletBalanceCents = 0;
+let walletBalanceCents = INITIAL_WALLET_BALANCE_CENTS;
+
+function initialLoyaltyState() {
+  return {
+    earnRateBps: 500,
+    accounts: [
+      {
+        userId: OWNER_ID, displayName: "Owner Example", email: "owner@example.test",
+        bucksBalanceCents: 500, lifetimeEarnedCents: 500, lifetimeRedeemedCents: 0, updatedAt: isoFromNow(-60),
+      },
+      {
+        userId: LOYALTY_RIDER_ID, displayName: "Riley Rider", email: "riley@example.test",
+        bucksBalanceCents: 0, lifetimeEarnedCents: 0, lifetimeRedeemedCents: 0, updatedAt: isoFromNow(-120),
+      },
+    ],
+    coupons: [
+      {
+        id: LOYALTY_COUPON_ID, code: "SAVE10", title: "10% off your next ride",
+        riderId: OWNER_ID, riderName: "Owner Example", percentOff: 10, maxDiscountCents: null,
+        minFareCents: 0, expiresAt: isoFromNow(60 * 24 * 7), status: "active",
+        createdAt: isoFromNow(-60), redemptionCount: 0,
+      },
+      {
+        id: LOYALTY_PUBLIC_COUPON_ID, code: "STEADY20", title: "20% off a ride",
+        riderId: null, riderName: null, percentOff: 20, maxDiscountCents: 1000,
+        minFareCents: 0, expiresAt: null, status: "active",
+        createdAt: isoFromNow(-30), redemptionCount: 0,
+      },
+    ],
+    ledgerByUser: {
+      [OWNER_ID]: [{
+        id: LOYALTY_GRANT_ID, kind: "owner_grant", amountCents: 500, balanceAfterCents: 500,
+        note: "Welcome reward", bookingId: null, createdAt: isoFromNow(-60),
+      }],
+      [LOYALTY_RIDER_ID]: [],
+    },
+  };
+}
+
+let loyaltyState = initialLoyaltyState();
+
+function loyaltyAccount(userId) {
+  return loyaltyState.accounts.find((account) => account.userId === userId) || null;
+}
+
+function computeLoyaltyPreview(fareCents, bucksCents, couponCode, userId = OWNER_ID) {
+  const account = loyaltyAccount(userId);
+  const balance = account ? account.bucksBalanceCents : 0;
+  let coupon = null;
+  if (couponCode) {
+    const code = String(couponCode).trim().toUpperCase();
+    const candidate = loyaltyState.coupons.find((item) => item.code === code && item.status === "active" &&
+      (item.riderId === null || item.riderId === userId) &&
+      (!item.expiresAt || Date.parse(item.expiresAt) > Date.now())) || null;
+    if (!candidate) {
+      return { error: { status: 409, code: "coupon_invalid", message: "That coupon code is not valid for this account." } };
+    }
+    const alreadyUsed = candidate.riderId === userId
+      ? candidate.redemptionCount > 0
+      : Array.isArray(candidate.redeemedBy) && candidate.redeemedBy.includes(userId);
+    if (alreadyUsed) {
+      return { error: { status: 409, code: "coupon_already_used", message: "This coupon was already used." } };
+    }
+    coupon = candidate;
+    if (fareCents < coupon.minFareCents) {
+      return { error: { status: 409, code: "coupon_min_fare", message: "This coupon needs a higher ride fare." } };
+    }
+  }
+  let couponDiscountCents = coupon ? Math.floor((fareCents * coupon.percentOff) / 100) : 0;
+  if (coupon) {
+    if (coupon.maxDiscountCents !== null) couponDiscountCents = Math.min(couponDiscountCents, coupon.maxDiscountCents);
+    couponDiscountCents = Math.min(couponDiscountCents, Math.max(0, fareCents - 100));
+    if (couponDiscountCents <= 0) {
+      return { error: { status: 409, code: "coupon_min_fare", message: "This coupon needs a higher ride fare." } };
+    }
+  }
+  const maxBucks = Math.max(0, fareCents - couponDiscountCents - 100);
+  const bucksAppliedCents = Math.min(Math.max(0, Number.isInteger(bucksCents) ? bucksCents : 0), balance, maxBucks);
+  const discountCents = couponDiscountCents + bucksAppliedCents;
+  return {
+    preview: {
+      fareCents,
+      couponDiscountCents,
+      couponPercent: coupon ? coupon.percentOff : 0,
+      coupon: coupon ? { id: coupon.id, code: coupon.code, title: coupon.title } : null,
+      bucksAppliedCents,
+      discountCents,
+      amountDueCents: fareCents - discountCents,
+      bucksBalanceCents: balance,
+      minimumDueCents: 100,
+    },
+  };
+}
 
 const ROUTE_GEOMETRY = {
   type: "LineString",
@@ -282,7 +380,8 @@ function configPayload() {
     rideMessagesEnabled: true,
     weeklyBookingsEnabled: false,
     walletEnabled: true,
-    cashRidesEnabled: false,
+    cashRidesEnabled: true,
+    loyaltyEnabled: true,
     directPaymentsEnabled: true,
     paypalEnabled: false,
     venmoEnabled: false,
@@ -338,7 +437,8 @@ async function handleApi(req, res, url) {
 
   if (pathname === "/api/e2e/reset" && method === "POST") {
     directPaymentVerifications = initialDirectPaymentVerifications();
-    walletBalanceCents = 0;
+    walletBalanceCents = INITIAL_WALLET_BALANCE_CENTS;
+    loyaltyState = initialLoyaltyState();
     return json(res, 200, { reset: true });
   }
   if (pathname === "/api/config" && method === "GET") {
@@ -383,7 +483,14 @@ async function handleApi(req, res, url) {
   }
   if (pathname === "/api/route-quote" && method === "POST") {
     if (!(await readJsonBody(req))) return json(res, 400, { error: { code: "invalid_json", message: "Invalid request." } });
-    return json(res, 200, routeQuotePayload());
+    const payload = routeQuotePayload();
+    if (req.headers.authorization) {
+      payload.quote.id = QUOTE_ID;
+      payload.quote.expiresAt = isoFromNow(10);
+      payload.quote.bookingAllowed = true;
+      payload.quote.bookingEligible = true;
+    }
+    return json(res, 200, payload);
   }
   if (pathname === "/api/map/static" && method === "GET") {
     res.writeHead(200, {
@@ -495,6 +602,256 @@ async function handleApi(req, res, url) {
   }
   if (pathname === "/api/customer/favorites" && method === "GET") {
     return json(res, 200, { driverIds: [] });
+  }
+  if (pathname === "/api/bookings" && method === "POST") {
+    if (!req.headers.authorization) {
+      return json(res, 401, { error: { code: "sign_in_required", message: "Sign in to continue." } });
+    }
+    const body = await readJsonBody(req);
+    if (!body || typeof body !== "object" || Array.isArray(body) ||
+      typeof body.quoteId !== "string" || typeof body.idempotencyKey !== "string" ||
+      !["card", "cash", "wallet", "paypal", "venmo", "cash_app"].includes(body.paymentMethod)) {
+      return json(res, 400, { error: { code: "invalid_booking", message: "Check the ride request details and try again." } });
+    }
+    const fareCents = 1990;
+    const couponCode = typeof body.couponCode === "string" && body.couponCode ? body.couponCode : null;
+    const bucksCents = Number.isInteger(body.loyaltyBucksCents) ? body.loyaltyBucksCents : 0;
+    const computed = computeLoyaltyPreview(fareCents, bucksCents, couponCode);
+    if (computed.error) {
+      return json(res, computed.error.status, { error: { code: computed.error.code, message: computed.error.message } });
+    }
+    const preview = computed.preview;
+    if (body.paymentMethod === "wallet" && walletBalanceCents < preview.amountDueCents) {
+      return json(res, 409, { error: { code: "wallet_balance_low", message: "Your Steadlane Wallet balance is too low. Add funds and try again." } });
+    }
+    const bookingId = randomUUID();
+    const now = new Date().toISOString();
+    const account = loyaltyAccount(OWNER_ID);
+    if (preview.bucksAppliedCents > 0 && account) {
+      account.bucksBalanceCents -= preview.bucksAppliedCents;
+      account.lifetimeRedeemedCents += preview.bucksAppliedCents;
+      account.updatedAt = now;
+      const ledger = loyaltyState.ledgerByUser[OWNER_ID] || (loyaltyState.ledgerByUser[OWNER_ID] = []);
+      ledger.unshift({
+        id: randomUUID(), kind: "ride_redemption", amountCents: -preview.bucksAppliedCents,
+        balanceAfterCents: account.bucksBalanceCents, note: `Ride fare ${bookingId}`,
+        bookingId, createdAt: now,
+      });
+    }
+    if (preview.coupon) {
+      const coupon = loyaltyState.coupons.find((item) => item.id === preview.coupon.id);
+      if (coupon) {
+        coupon.redemptionCount += 1;
+        if (!Array.isArray(coupon.redeemedBy)) coupon.redeemedBy = [];
+        if (coupon.riderId === null && !coupon.redeemedBy.includes(OWNER_ID)) coupon.redeemedBy.push(OWNER_ID);
+      }
+    }
+    if (body.paymentMethod === "wallet") walletBalanceCents = Math.max(0, walletBalanceCents - preview.amountDueCents);
+    const paymentStatus = body.paymentMethod === "wallet" ? "authorized" : body.paymentMethod === "cash" ? "due_on_arrival" : "authorization_pending";
+    return json(res, 201, {
+      booking: {
+        id: bookingId,
+        pickup_label: "Cincinnati Union Terminal, 1301 Western Ave, Cincinnati, OH 45203, USA",
+        destination_label: "Cincinnati/Northern Kentucky International Airport (CVG), 2939 Terminal Dr, Hebron, KY 41048, USA",
+        pickup_at: isoFromNow(30),
+        passenger_count: 1,
+        distance_miles: 13.9,
+        duration_minutes: 20,
+        fare_total_cents: fareCents,
+        stop_count: 0,
+        currency: "USD",
+        status: "pending",
+        payment_method: body.paymentMethod,
+        payment_status: paymentStatus,
+        loyalty_coupon_percent: preview.couponPercent,
+        loyalty_coupon_discount_cents: preview.couponDiscountCents,
+        loyalty_bucks_applied_cents: preview.bucksAppliedCents,
+        loyalty_discount_cents: preview.discountCents,
+        amount_due_cents: preview.amountDueCents,
+        assigned_driver_id: null,
+        route_geometry: ROUTE_GEOMETRY,
+        stops: [],
+        created_at: now,
+        isOwnRequest: true,
+      },
+    });
+  }
+  if (pathname === "/api/loyalty" && method === "GET") {
+    if (!req.headers.authorization) {
+      return json(res, 401, { error: { code: "sign_in_required", message: "Sign in to continue." } });
+    }
+    const account = loyaltyAccount(OWNER_ID);
+    const coupons = loyaltyState.coupons
+      .filter((item) => item.status === "active" && item.riderId === OWNER_ID && item.redemptionCount === 0 && (!item.expiresAt || Date.parse(item.expiresAt) > Date.now()))
+      .map(({ id, code, title, percentOff, maxDiscountCents, minFareCents, expiresAt, status }) => ({ id, code, title, percentOff, maxDiscountCents, minFareCents, expiresAt, status }));
+    return json(res, 200, {
+      loyalty: {
+        bucksBalanceCents: account.bucksBalanceCents,
+        lifetimeEarnedCents: account.lifetimeEarnedCents,
+        lifetimeRedeemedCents: account.lifetimeRedeemedCents,
+        earnRateBps: loyaltyState.earnRateBps,
+        ledger: (loyaltyState.ledgerByUser[OWNER_ID] || []).slice(0, 50),
+        coupons,
+      },
+    });
+  }
+  if (pathname === "/api/loyalty/preview" && method === "POST") {
+    if (!req.headers.authorization) {
+      return json(res, 401, { error: { code: "sign_in_required", message: "Sign in to continue." } });
+    }
+    const body = await readJsonBody(req);
+    if (!body || typeof body !== "object" || Array.isArray(body) ||
+      Object.keys(body).some((key) => !["fareCents", "bucksCents", "couponCode"].includes(key)) ||
+      !Number.isSafeInteger(body.fareCents) || body.fareCents < 100 || body.fareCents > 500000) {
+      return json(res, 400, { error: { code: "invalid_loyalty_preview", message: "Check the fare and reward details and try again." } });
+    }
+    const computed = computeLoyaltyPreview(body.fareCents, Number.isInteger(body.bucksCents) ? body.bucksCents : 0, body.couponCode || null);
+    if (computed.error) {
+      return json(res, computed.error.status, { error: { code: computed.error.code, message: computed.error.message } });
+    }
+    return json(res, 200, computed);
+  }
+  if (pathname === "/api/admin/accounts" && method === "GET") {
+    if (!req.headers.authorization) {
+      return json(res, 401, { error: { code: "sign_in_required", message: "Sign in to continue." } });
+    }
+    const search = (url.searchParams.get("search") || "").trim().toLowerCase();
+    const accounts = loyaltyState.accounts
+      .filter((account) => !search || account.displayName.toLowerCase().includes(search) || (account.email || "").toLowerCase().includes(search))
+      .map((account) => ({
+        id: account.userId,
+        email: account.email,
+        fullName: account.displayName,
+        role: "passenger",
+        emailConfirmedAt: isoFromNow(-60 * 24),
+        createdAt: isoFromNow(-60 * 24 * 10),
+      }));
+    return json(res, 200, { accounts, nextCursor: null });
+  }
+  if (pathname === "/api/admin/loyalty" && method === "GET") {
+    if (!req.headers.authorization) {
+      return json(res, 401, { error: { code: "sign_in_required", message: "Sign in to continue." } });
+    }
+    const userId = url.searchParams.get("userId");
+    if (userId !== null && !/^[0-9a-f-]{36}$/i.test(userId)) {
+      return json(res, 400, { error: { code: "invalid_account_id", message: "The account ID is invalid." } });
+    }
+    let rider = null;
+    if (userId !== null) {
+      const account = loyaltyAccount(userId);
+      if (!account) return json(res, 404, { error: { code: "account_not_found", message: "Account not found." } });
+      rider = { ...account, ledger: (loyaltyState.ledgerByUser[userId] || []).slice(0, 50) };
+    }
+    const accounts = [...loyaltyState.accounts].sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt));
+    const coupons = [...loyaltyState.coupons].sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
+    return json(res, 200, {
+      earnRateBps: loyaltyState.earnRateBps,
+      accounts: accounts.slice(0, 25),
+      coupons: coupons.slice(0, 50),
+      rider,
+    });
+  }
+  if (pathname === "/api/admin/loyalty/bucks" && method === "POST") {
+    if (!req.headers.authorization) {
+      return json(res, 401, { error: { code: "sign_in_required", message: "Sign in to continue." } });
+    }
+    const body = await readJsonBody(req);
+    if (!body || typeof body !== "object" || Array.isArray(body) ||
+      Object.keys(body).some((key) => !["userId", "amountCents", "note"].includes(key)) ||
+      typeof body.userId !== "string" || !Number.isSafeInteger(body.amountCents) || body.amountCents === 0 ||
+      Math.abs(body.amountCents) < 100 || Math.abs(body.amountCents) > 100000 ||
+      typeof body.note !== "string" || body.note.trim().length < 2 || body.note.trim().length > 140) {
+      return json(res, 400, { error: { code: "invalid_loyalty_grant", message: "Choose an account, an amount from -$1,000 to $1,000, and a note of 2 to 140 characters." } });
+    }
+    const account = loyaltyAccount(body.userId);
+    if (!account) return json(res, 404, { error: { code: "account_not_found", message: "Account not found." } });
+    if (account.bucksBalanceCents + body.amountCents < 0) {
+      return json(res, 409, { error: { code: "loyalty_balance_low", message: "Steadlane Bucks balance is too low." } });
+    }
+    account.bucksBalanceCents += body.amountCents;
+    if (body.amountCents > 0) account.lifetimeEarnedCents += body.amountCents;
+    account.updatedAt = new Date().toISOString();
+    const entry = {
+      id: randomUUID(), kind: body.amountCents > 0 ? "owner_grant" : "owner_adjustment",
+      amountCents: body.amountCents, balanceAfterCents: account.bucksBalanceCents,
+      note: body.note.trim(), bookingId: null, createdAt: account.updatedAt,
+    };
+    const ledger = loyaltyState.ledgerByUser[body.userId] || (loyaltyState.ledgerByUser[body.userId] = []);
+    ledger.unshift(entry);
+    return json(res, 201, {
+      account: {
+        userId: account.userId, bucksBalanceCents: account.bucksBalanceCents,
+        lifetimeEarnedCents: account.lifetimeEarnedCents, lifetimeRedeemedCents: account.lifetimeRedeemedCents,
+        ledgerEntry: entry,
+      },
+    });
+  }
+  if (pathname === "/api/admin/loyalty/settings" && method === "PATCH") {
+    if (!req.headers.authorization) {
+      return json(res, 401, { error: { code: "sign_in_required", message: "Sign in to continue." } });
+    }
+    const body = await readJsonBody(req);
+    if (!body || typeof body !== "object" || Array.isArray(body) || Object.keys(body).length !== 1 ||
+      !Number.isInteger(body.earnRateBps) || body.earnRateBps < 0 || body.earnRateBps > 2500) {
+      return json(res, 400, { error: { code: "invalid_loyalty_settings", message: "Choose an earn rate from 0% to 25%." } });
+    }
+    loyaltyState.earnRateBps = body.earnRateBps;
+    return json(res, 200, { earnRateBps: loyaltyState.earnRateBps });
+  }
+  if (pathname === "/api/admin/loyalty/coupons" && method === "POST") {
+    if (!req.headers.authorization) {
+      return json(res, 401, { error: { code: "sign_in_required", message: "Sign in to continue." } });
+    }
+    const body = await readJsonBody(req);
+    const maxDiscountCents = body?.maxDiscountCents ?? null;
+    const minFareCents = body?.minFareCents ?? 0;
+    const riderId = body?.riderId ?? null;
+    const expiresInput = body?.expiresAt ?? null;
+    const valid = body && typeof body === "object" && !Array.isArray(body) &&
+      Object.keys(body).every((key) => ["riderId", "title", "percentOff", "maxDiscountCents", "minFareCents", "expiresAt", "code"].includes(key)) &&
+      (riderId === null || (typeof riderId === "string" && Boolean(loyaltyAccount(riderId)))) &&
+      typeof body.title === "string" && body.title.trim().length >= 2 && body.title.trim().length <= 80 &&
+      Number.isInteger(body.percentOff) && body.percentOff >= 1 && body.percentOff <= 100 &&
+      (maxDiscountCents === null || (Number.isSafeInteger(maxDiscountCents) && maxDiscountCents >= 50 && maxDiscountCents <= 500000)) &&
+      Number.isSafeInteger(minFareCents) && minFareCents >= 0 && minFareCents <= 500000;
+    if (!valid) {
+      return json(res, 400, { error: { code: "invalid_coupon", message: "Check the coupon details and try again." } });
+    }
+    let expiresAt = null;
+    if (expiresInput !== null && expiresInput !== "") {
+      if (typeof expiresInput !== "string" || !Number.isFinite(Date.parse(expiresInput)) || Date.parse(expiresInput) <= Date.now()) {
+        return json(res, 400, { error: { code: "invalid_coupon_expiry", message: "Choose a future expiry date for this coupon." } });
+      }
+      expiresAt = new Date(expiresInput).toISOString();
+    }
+    let code = body.code === undefined || body.code === null || body.code === "" ? null : String(body.code).trim().toUpperCase();
+    if (code !== null && !/^[A-Z0-9][A-Z0-9_-]{3,23}$/.test(code)) {
+      return json(res, 400, { error: { code: "invalid_coupon_code", message: "Use 4 to 24 letters, numbers, dashes, or underscores for the coupon code." } });
+    }
+    if (code !== null && loyaltyState.coupons.some((item) => item.code === code)) {
+      return json(res, 409, { error: { code: "coupon_code_taken", message: "That coupon code is already in use." } });
+    }
+    if (!code) code = `STEADY-${randomUUID().replace(/-/g, "").slice(0, 6).toUpperCase()}`;
+    const rider = riderId ? loyaltyAccount(riderId) : null;
+    const coupon = {
+      id: randomUUID(), code, title: body.title.trim(), riderId, riderName: rider ? rider.displayName : null,
+      percentOff: body.percentOff, maxDiscountCents, minFareCents, expiresAt, status: "active",
+      createdAt: new Date().toISOString(), redemptionCount: 0, redeemedBy: [],
+    };
+    loyaltyState.coupons.unshift(coupon);
+    return json(res, 201, { coupon });
+  }
+  const loyaltyCouponRevokeMatch = pathname.match(/^\/api\/admin\/loyalty\/coupons\/([^/]+)\/revoke$/);
+  if (loyaltyCouponRevokeMatch && method === "POST") {
+    if (!req.headers.authorization) {
+      return json(res, 401, { error: { code: "sign_in_required", message: "Sign in to continue." } });
+    }
+    const coupon = loyaltyState.coupons.find((item) => item.id === loyaltyCouponRevokeMatch[1]);
+    if (!coupon || coupon.status !== "active") {
+      return json(res, 409, { error: { code: "coupon_not_active", message: "This coupon is no longer active." } });
+    }
+    coupon.status = "revoked";
+    return json(res, 200, { coupon: { id: coupon.id, status: "revoked" } });
   }
   if (pathname === "/api/admin/operations" && method === "GET") {
     if (!req.headers.authorization) {
@@ -625,7 +982,9 @@ async function handleStatic(req, res, url) {
     res.writeHead(400).end("Bad request");
     return;
   }
-  const relative = pathname === "/" ? "index.html" : pathname.replace(/^\/+/, "");
+  const pageRoutes = { "/": "index.html", "/privacy": "privacy.html", "/terms": "terms.html" };
+  const normalizedPath = pathname.length > 1 ? pathname.replace(/\/+$/, "") : pathname;
+  const relative = pageRoutes[normalizedPath] || normalizedPath.replace(/^\/+/, "");
   const target = resolve(join(ROOT, normalize(relative)));
   if (target !== ROOT && !target.startsWith(`${ROOT}${sep}`)) {
     res.writeHead(403).end("Forbidden");
