@@ -298,7 +298,20 @@ try {
   for(let retry=0;retry<2;retry++) assert.equal((await extra("failed",id,null,"pi_extra",300)).recorded,true);
   assert.equal((await extra("read",id,rider)).amountCents,300);
   await db.exec("reset role");
-  await assert.rejects(db.exec("insert into public.bookings select * from public.bookings limit 1"),/Extra travel payment failed/);
+  await assert.rejects(db.exec(`insert into public.bookings
+    (passenger_id, source_quote_id, idempotency_key, pickup_label, pickup_latitude, pickup_longitude,
+     destination_label, destination_latitude, destination_longitude, pickup_at, passenger_count,
+     distance_meters, duration_seconds, distance_miles, duration_minutes, route_geometry,
+     fare_base_cents, fare_distance_cents, fare_duration_cents, fare_minimum_adjustment_cents,
+     fare_booking_fee_cents, fare_stop_cents, fare_known_subtotal_cents, fare_total_cents,
+     pricing_version, provisional)
+    select passenger_id, source_quote_id, gen_random_uuid(), pickup_label, pickup_latitude, pickup_longitude,
+     destination_label, destination_latitude, destination_longitude, pickup_at, passenger_count,
+     distance_meters, duration_seconds, distance_miles, duration_minutes, route_geometry,
+     fare_base_cents, fare_distance_cents, fare_duration_cents, fare_minimum_adjustment_cents,
+     fare_booking_fee_cents, fare_stop_cents, fare_known_subtotal_cents, fare_total_cents,
+     pricing_version, provisional
+    from public.bookings limit 1`),/Extra travel payment failed/);
   await db.exec("set role service_role");
   for(let retry=0;retry<2;retry++) assert.equal((await extra("paid",id,null,"pi_extra",300)).recorded,true);
   assert.equal((await extra("failed",id,null,"pi_extra",300)).recorded,true);
@@ -484,7 +497,167 @@ try {
   await db.exec('reset role');
   assert.equal((await rows(`select payment_status from public.bookings where id='${caBooking.id}'`))[0].payment_status, 'cancelled');
 
-  console.log("Passed migrations, gates, permissions, support, booking, simulated payment, eight cancellation cases, ride completion and Stripe fee earnings.");
+  // Steadlane Rewards: automatic ride rewards, owner grants, coupons, and redemption.
+  await asUser(rider);
+  let loyalty = await rpc('get_my_loyalty');
+  assert.equal(loyalty.bucksBalanceCents, 400);
+  assert.equal(loyalty.earnRateBps, 500);
+  assert.equal(loyalty.ledger.filter((entry) => entry.kind === 'ride_reward').length, 4);
+  assert.deepEqual(loyalty.coupons, []);
+  await db.exec('reset role; set role service_role');
+  const adminInitial = await rpc('admin_get_loyalty', null);
+  assert.equal(adminInitial.earnRateBps, 500);
+  assert.equal(adminInitial.rider, null);
+  assert.ok(adminInitial.accounts.some((account) => account.userId === rider && account.bucksBalanceCents === 400));
+  assert.equal((await rpc('admin_set_loyalty_earn_rate', 1000, driver)).earnRateBps, 1000);
+  const granted = await rpc('admin_grant_loyalty_bucks', rider, 5000, 'Welcome bonus', driver);
+  assert.equal(granted.bucksBalanceCents, 5400);
+  assert.equal(granted.ledgerEntry.kind, 'owner_grant');
+  assert.equal(granted.ledgerEntry.amountCents, 5000);
+  const adjusted = await rpc('admin_grant_loyalty_bucks', rider, -400, 'Fix mistaken grant', driver);
+  assert.equal(adjusted.bucksBalanceCents, 5000);
+  assert.equal(adjusted.ledgerEntry.kind, 'owner_adjustment');
+  await assert.rejects(rpc('admin_grant_loyalty_bucks', rider, -60000, 'Too much', driver), /balance is too low/);
+  const couponExpiry = new Date(Date.now() + 7 * 86400000).toISOString();
+  const assignedCoupon = await rpc('admin_create_loyalty_coupon', rider, '20% off ride', 20, 500, 1000, couponExpiry, null, driver);
+  assert.equal(assignedCoupon.percentOff, 20);
+  assert.match(assignedCoupon.code, /^STEADY-[A-F0-9]{6}$/);
+  assert.equal(assignedCoupon.riderId, rider);
+  const publicCoupon = await rpc('admin_create_loyalty_coupon', null, 'Ten percent public', 10, null, 0, null, 'ride10', driver);
+  assert.equal(publicCoupon.code, 'RIDE10');
+  const otherCoupon = await rpc('admin_create_loyalty_coupon', driver, 'Driver only', 10, null, 0, null, 'DRIVER10', driver);
+  assert.equal(otherCoupon.code, 'DRIVER10');
+  await assert.rejects(rpc('admin_create_loyalty_coupon', null, 'Duplicate', 10, null, 0, null, 'RIDE10', driver), /already in use/);
+  await assert.rejects(rpc('admin_create_loyalty_coupon', null, 'Past coupon', 10, null, 0, new Date(Date.now() - 86400000).toISOString(), null, driver), /future/);
+
+  await asUser(rider);
+  loyalty = await rpc('get_my_loyalty');
+  assert.equal(loyalty.bucksBalanceCents, 5000);
+  assert.equal(loyalty.earnRateBps, 1000);
+  assert.equal(loyalty.coupons.length, 1);
+  assert.equal(loyalty.coupons[0].code, assignedCoupon.code);
+  const preview = await rpc('preview_booking_loyalty', 2000, 1000, assignedCoupon.code.toLowerCase());
+  assert.equal(preview.fareCents, 2000);
+  assert.equal(preview.couponPercent, 20);
+  assert.equal(preview.couponDiscountCents, 400);
+  assert.equal(preview.bucksAppliedCents, 1000);
+  assert.equal(preview.discountCents, 1400);
+  assert.equal(preview.amountDueCents, 600);
+  assert.equal(preview.bucksBalanceCents, 5000);
+  assert.equal(preview.coupon.code, assignedCoupon.code);
+  const cappedPreview = await rpc('preview_booking_loyalty', 2000, 99999, assignedCoupon.code);
+  assert.equal(cappedPreview.bucksAppliedCents, 1500);
+  assert.equal(cappedPreview.amountDueCents, 100);
+  await assert.rejects(rpc('preview_booking_loyalty', 2000, 0, 'DRIVER10'), /Coupon not found/);
+  await assert.rejects(rpc('preview_booking_loyalty', 2000, 0, 'MISSING1'), /Coupon not found/);
+  await assert.rejects(rpc('preview_booking_loyalty', 900, 0, assignedCoupon.code), /higher fare/);
+
+  // Wallet booking with a coupon and Steadlane Bucks holds the discounted amount.
+  const lQuote = await mkQuote(50);
+  await asUser(rider);
+  const lBooking = (await rpc('create_booking_with_dispatch', lQuote, crypto.randomUUID(), 'wallet', null, 1000, assignedCoupon.code.toLowerCase())).booking;
+  assert.equal(lBooking.payment_method, 'wallet');
+  assert.equal(lBooking.payment_status, 'authorized');
+  assert.equal(lBooking.fare_total_cents, 2000);
+  assert.equal(lBooking.loyalty_coupon_percent, 20);
+  assert.equal(lBooking.loyalty_coupon_discount_cents, 400);
+  assert.equal(lBooking.loyalty_bucks_applied_cents, 1000);
+  assert.equal(lBooking.loyalty_discount_cents, 1400);
+  assert.equal(lBooking.amount_due_cents, 600);
+  let lWallet = await rpc('get_my_wallet');
+  assert.equal(lWallet.wallet.heldCents, 600);
+  assert.equal(lWallet.wallet.balanceCents, 5500);
+  loyalty = await rpc('get_my_loyalty');
+  assert.equal(loyalty.bucksBalanceCents, 4000);
+  assert.ok(loyalty.ledger.some((entry) => entry.kind === 'ride_redemption' && entry.amountCents === -1000 && entry.bookingId === lBooking.id));
+  await assert.rejects(rpc('preview_booking_loyalty', 2000, 0, assignedCoupon.code), /already used/);
+  await assert.rejects(rpc('create_booking_with_dispatch', await mkQuote(51), crypto.randomUUID(), 'wallet', null, 99999, null), /balance is too low/);
+  // A pending cancellation returns the bucks and releases the coupon.
+  assert.equal((await rpc('cancel_booking', lBooking.id)).status, 'cancelled');
+  lWallet = await rpc('get_my_wallet');
+  assert.equal(lWallet.wallet.heldCents, 0);
+  assert.equal(lWallet.wallet.balanceCents, 5500);
+  loyalty = await rpc('get_my_loyalty');
+  assert.equal(loyalty.bucksBalanceCents, 5000);
+  assert.ok(loyalty.ledger.some((entry) => entry.kind === 'redemption_refund' && entry.amountCents === 1000 && entry.bookingId === lBooking.id));
+  assert.equal((await rpc('preview_booking_loyalty', 2000, 0, assignedCoupon.code)).couponDiscountCents, 400);
+  await db.exec('reset role');
+  assert.equal((await rows(`select status from public.loyalty_coupon_redemptions where booking_id='${lBooking.id}'`))[0].status, 'released');
+
+  // Cash rides still require a verified backup card even with rewards; the whole request rolls back.
+  await asUser(rider);
+  await rpc('remove_rider_payment_method', savedMethod.id);
+  await assert.rejects(
+    rpc('create_booking_with_dispatch', await mkQuote(52), crypto.randomUUID(), 'cash', null, 500, assignedCoupon.code),
+    /backup payment method is required/i
+  );
+  loyalty = await rpc('get_my_loyalty');
+  assert.equal(loyalty.bucksBalanceCents, 5000);
+  assert.equal((await rpc('preview_booking_loyalty', 2000, 0, assignedCoupon.code)).couponDiscountCents, 400);
+  await db.exec('reset role; set role service_role');
+  assert.equal((await rpc('save_rider_payment_method', rider, 'cus_rehearse1', 'pm_rehearse1', 'visa', '4242', 12, 2030, 'credit', true)).id, savedMethod.id);
+
+  // A backup card cannot be removed during an active cash ride, and driver acceptance
+  // re-checks that the card still exists and is not expired.
+  await asUser(rider);
+  const backupBooking = (await rpc('create_booking_with_dispatch', await mkQuote(53), crypto.randomUUID(), 'cash', null, 500, assignedCoupon.code)).booking;
+  assert.equal(backupBooking.payment_method, 'cash');
+  assert.equal(backupBooking.amount_due_cents, 1100);
+  await assert.rejects(rpc('remove_rider_payment_method', savedMethod.id), /active cash ride/i);
+  await db.exec('reset role');
+  await db.exec(`update public.rider_payment_methods set exp_year = 2025, exp_month = 1 where id = '${savedMethod.id}'`);
+  await asUser(driver);
+  await assert.rejects(rpc('respond_to_booking', backupBooking.id, 'accept'), /not ready for driver acceptance/i);
+  await db.exec('reset role');
+  await db.exec(`update public.rider_payment_methods set exp_year = 2030, exp_month = 12 where id = '${savedMethod.id}'`);
+  await asUser(rider);
+  assert.equal((await rpc('cancel_booking', backupBooking.id)).status, 'cancelled');
+  loyalty = await rpc('get_my_loyalty');
+  assert.equal(loyalty.bucksBalanceCents, 5000);
+  assert.equal((await rpc('preview_booking_loyalty', 2000, 0, assignedCoupon.code)).couponDiscountCents, 400);
+  await rpc('remove_rider_payment_method', savedMethod.id);
+  await db.exec('reset role; set role service_role');
+  assert.equal((await rpc('save_rider_payment_method', rider, 'cus_rehearse1', 'pm_rehearse1', 'visa', '4242', 12, 2030, 'credit', true)).id, savedMethod.id);
+
+  // A completed ride charges the discounted amount and earns 10% back in Steadlane Bucks.
+  const pQuote = await mkQuote(54);
+  await asUser(rider);
+  const lBooking2 = (await rpc('create_booking_with_dispatch', pQuote, crypto.randomUUID(), 'wallet', null, 500, 'ride10')).booking;
+  assert.equal(lBooking2.loyalty_coupon_percent, 10);
+  assert.equal(lBooking2.loyalty_coupon_discount_cents, 200);
+  assert.equal(lBooking2.loyalty_bucks_applied_cents, 500);
+  assert.equal(lBooking2.amount_due_cents, 1300);
+  await asUser(driver);
+  assert.equal((await rpc('respond_to_booking', lBooking2.id, 'accept')).status, 'assigned');
+  for (const status of ['driver_en_route', 'arrived', 'in_progress', 'completed']) await rpc('update_booking_lifecycle', lBooking2.id, status);
+  await asUser(rider);
+  lWallet = await rpc('get_my_wallet');
+  assert.equal(lWallet.wallet.balanceCents, 4200);
+  assert.ok(lWallet.transactions.some((entry) => entry.bookingId === lBooking2.id && entry.kind === 'ride_charge' && entry.amountCents === -1300));
+  loyalty = await rpc('get_my_loyalty');
+  assert.equal(loyalty.bucksBalanceCents, 4630);
+  assert.equal(loyalty.lifetimeRedeemedCents, 500);
+  const reward = loyalty.ledger.find((entry) => entry.kind === 'ride_reward' && entry.bookingId === lBooking2.id);
+  assert.equal(reward.amountCents, 130);
+  assert.ok(loyalty.ledger.some((entry) => entry.kind === 'ride_redemption' && entry.amountCents === -500 && entry.bookingId === lBooking2.id));
+  await assert.rejects(rpc('preview_booking_loyalty', 2000, 0, 'RIDE10'), /already used/);
+
+  // Owner coupon revoke and rider context view.
+  await db.exec('reset role; set role service_role');
+  const riderContext = await rpc('admin_get_loyalty', rider);
+  assert.equal(riderContext.rider.bucksBalanceCents, 4630);
+  assert.ok(riderContext.rider.ledger.some((entry) => entry.kind === 'ride_reward' && entry.amountCents === 130));
+  assert.ok(riderContext.coupons.some((coupon) => coupon.code === 'RIDE10' && coupon.redemptionCount === 1));
+  const revoked = await rpc('admin_revoke_loyalty_coupon', publicCoupon.id, driver);
+  assert.equal(revoked.revoked, true);
+  assert.equal((await rpc('admin_revoke_loyalty_coupon', publicCoupon.id, driver)).revoked, false);
+  await asUser(rider);
+  await assert.rejects(rpc('preview_booking_loyalty', 2000, 0, 'RIDE10'), /Coupon not found/);
+  await db.exec('reset role');
+  const lr = await rows("select has_column_privilege('authenticated','public.bookings','amount_due_cents','select') as due, has_column_privilege('authenticated','public.bookings','loyalty_coupon_id','select') as coupon, has_table_privilege('authenticated','public.loyalty_accounts','select') as accounts");
+  assert.deepEqual(lr[0], { due: true, coupon: false, accounts: false });
+
+  console.log("Passed migrations, gates, permissions, support, booking, simulated payment, eight cancellation cases, ride completion, Stripe fee earnings, and Steadlane Rewards.");
 } catch (error) {
   console.error(error.message, error.position ?? "");
   process.exitCode = 1;

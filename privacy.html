@@ -8,7 +8,7 @@
     <title>Privacy notice | Steadlane</title>
     <link rel="canonical" href="https://steadlane.now/privacy">
     <link rel="icon" type="image/svg+xml" href="./assets/steadlane-icon.svg">
-    <link rel="stylesheet" href="./src/styles.css?v=32">
+    <link rel="stylesheet" href="./src/styles.css?v=35">
   </head>
   <body>
     <a class="skip-link" href="#main-content">Skip to main content</a>
@@ -26,7 +26,7 @@
       </div>
     </header>
     <main id="main-content" class="page-shell legal-document">
-      <p class="eyebrow">Privacy notice · updated December 27, 2026</p>
+      <p class="eyebrow">Privacy notice · updated December 28, 2026</p>
       <h1>Privacy notice</h1>
       <p class="legal-document__lead">This notice describes how Steadlane handles trip planning, ride requests, payments, optional trip sharing, and account data. Some features are available only when enabled for your account.</p>
       <p class="legal-document__notice" role="note">Steadlane operates this service. For questions, data exports, or deletion requests, contact <a href="mailto:privacy@steadlane.now">privacy@steadlane.now</a>.</p>
@@ -46,6 +46,9 @@
         <li><strong>Quick messages:</strong> during an active ride, the assigned passenger and driver can send preset messages from a fixed list. Steadlane stores the booking, sender role, template key, and time; it does not accept or store free text. Messages are shown only to that ride's passenger and assigned driver and are kept with the ride record under the retention period below. Senders are limited to six messages per minute per ride. Quick messages are not monitored and are not an emergency channel.</li>
         <li><strong>Ratings and comments, when feedback is enabled:</strong> a passenger can submit a one-to-five-star rating and an optional comment after a completed ride. Ratings contribute to a public aggregate. A comment is shown only to the driver for that ride.</li>
         <li><strong>Card authorizations and payments:</strong> the embedded Stripe payment form sends payment details directly to Stripe. Steadlane receives payment identifiers and status, not the full card number. A tip is a separate optional payment that appears only after a completed ride; when enabled, the full tip is routed to the driver and Steadlane covers the Stripe processing fee.</li>
+        <li><strong>Steadlane Wallet and backup cards:</strong> Wallet top-ups, balances, holds, ride charges, and refunds are stored with your account. Saved backup cards are stored through Stripe; Steadlane keeps only the card brand, last four digits, expiry month and year, and default choice. Cash rides need a verified backup card. A late cancellation fee on a cash, PayPal, or Venmo ride can be charged to the saved backup card or authorized method without a new checkout.</li>
+        <li><strong>Direct payments (PayPal, Venmo, and Cash App):</strong> When enabled, PayPal and Venmo process direct ride payments. Cash App ride payments and wallet top-ups use a receipt reference that the Steadlane owner reviews manually. Steadlane stores the payment reference, amount, and status, and does not receive your PayPal, Venmo, or Cash App password.</li>
+        <li><strong>Steadlane Rewards:</strong> Steadlane stores your Steadlane Bucks balance and ledger, lifetime earned and redeemed totals, owner grants or adjustments with notes, coupons assigned to you or public promo codes you use, and coupon redemption status. Steadlane uses this data to apply discounts, prevent coupon reuse, and calculate ride rewards.</li>
         <li><strong>Email receipts:</strong> after a completed ride, you can ask Steadlane to email a receipt. Steadlane sends it through Resend to the email address on your account. The email contains trip and payment summary details. If email is not set up, the app offers print or share options instead.</li>
         <li><strong>Error and usage events:</strong> the web and Android apps can send small first-party error reports and funnel events to Steadlane's Worker, such as “quote shown” or “ride requested.” These events do not include addresses, names, passwords, or sign-in tokens. They can include a short error message, event name, and app page or version. The app shortens error messages and redacts web links, email addresses, and long token-like strings before sending. The Worker writes events to server logs. If an alert webhook is configured, it can send a throttled alert with only the event name and page, not the error message.</li>
         <li><strong>Support messages:</strong> in-app support and automated-assistant features are currently disabled. If enabled, support messages may be processed by Cloudflare Workers AI and a conversation may be sent to the Steadlane owner when escalated. The browser keeps only the conversation ID in tab-scoped session storage so the rider can continue that conversation; message text is not stored in browser storage. No response time is promised. When in-app support is closed, the app shows the <a href="mailto:support@steadlane.now">support@steadlane.now</a> email address.</li>
@@ -53,6 +56,8 @@
 
       <h2>Service providers</h2>
       <p>Steadlane uses Cloudflare Workers to serve the app and its API and to keep server logs; Supabase for authentication and database services; Google Maps Platform for address search, place details, routing, reverse geocoding, and static maps; Stripe for payment processing and driver payouts; Resend for account email, optional support alerts, and optional ride receipts; and Firebase Cloud Messaging and browser push services for ride notifications. If support automation is enabled, Cloudflare Workers AI may process support messages. A provider processes information needed to supply its part of the service.</p>
+
+      <p>PayPal and Venmo process direct ride payments when those methods are enabled. Cash App payment receipts are verified by the Steadlane owner. Stripe also processes Steadlane Wallet top-ups and saved backup cards.</p>
 
       <h2>Browser storage, notifications, and analytics</h2>
       <p>The sign-in session and, when enabled, a support conversation ID are stored in session storage for the current browser tab. Saved places and recent places are stored in local storage on the browser or device. The app uses a service worker to cache static app files for installation and offline opening. Your chosen web or app language is stored locally on your browser or device. The Android reservation monitor's home-base data stays in private app storage on that device and is not included in Android backups. Ride alerts use browser push subscriptions or Firebase Cloud Messaging on Android. Steadlane does not use a third-party product analytics service. The first-party error and funnel events described above are written to Steadlane's Worker logs and may include standard server log data such as IP address, time, and user agent.</p>

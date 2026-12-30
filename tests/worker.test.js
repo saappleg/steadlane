@@ -171,6 +171,7 @@ test("GET /api/config exposes only the public Supabase URL and publishable key",
     driverTipsEnabled: false,
     weeklyBookingsEnabled: false,
     walletEnabled: false,
+    loyaltyEnabled: false,
     cashRidesEnabled: false,
     directPaymentsEnabled: false,
     paypalEnabled: false,
@@ -1794,6 +1795,8 @@ test("booking creation atomically saves payment method and requested-driver disp
         p_idempotency_key: idempotencyKey,
         p_payment_method: "card",
         p_requested_driver_id: requestedDriverId,
+        p_loyalty_bucks_cents: 0,
+        p_coupon_code: null,
       });
       return jsonResponse({ booking: {
         id: bookingId, passenger_id: USER_ID, status: "pending", payment_method: "card",

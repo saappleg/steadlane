@@ -1,7 +1,7 @@
 import { travelTime, elapsedLabel } from "./travel-time.js?v=32";
 import { createAuthClient } from "./auth.js?v=32";
 import { getLocale, quickMessageText as localizedQuickMessageText, t } from "./i18n.js";
-import { createBookingApi } from "./booking-api.js?v=30";
+import { createBookingApi } from "./booking-api.js?v=31";
 import { createRouteMap } from "./map.js?v=35";
 
 const $ = (selector) => document.querySelector(selector);
@@ -38,8 +38,10 @@ const ownerDriverAccessRowTemplate = $("#owner-driver-access-row-template");
 const ownerSupportManager = $("#owner-support-manager");
 const ownerOperationsManager = $("#owner-operations-manager");
 const ownerCashAppManager = $("#owner-cash-app-manager");
+const ownerLoyaltyManager = $("#owner-loyalty-manager");
 const accountPrivacyManager = $("#account-privacy-manager");
 const driverAccessNavButton = $("#nav-driver-access");
+const rewardsNavButton = $("#nav-rewards");
 
 const pickupInput = $("#pickup");
 const destinationInput = $("#destination");
@@ -198,6 +200,7 @@ let stripeJsPromise = null;
 let activeStripePayment = null;
 let walletEnabled = false;
 let cashRidesEnabled = false;
+let loyaltyEnabled = false;
 let directPaymentsEnabled = false;
 let paypalEnabled = false;
 let venmoEnabled = false;
@@ -207,6 +210,19 @@ let cashAppPaymentLink = "";
 let walletState = null;
 let backupMethods = [];
 let walletLoadSequence = 0;
+let loyaltyState = null;
+let loyaltyLoadSequence = 0;
+let loyaltyPreview = null;
+let loyaltyPreviewSequence = 0;
+let isApplyingLoyalty = false;
+let ownerLoyaltyData = null;
+let isLoadingOwnerLoyalty = false;
+let ownerLoyaltyRequestSequence = 0;
+let ownerLoyaltyAction = null;
+let selectedLoyaltyRiderId = null;
+let ownerLoyaltySearchResults = [];
+let ownerLoyaltySearchRequestSequence = 0;
+let isLoadingOwnerLoyaltySearch = false;
 let activeBackupSetup = null;
 let activeExternalPayment = null;
 let activeAssignedDriverBookingId = null;
@@ -225,6 +241,8 @@ const RECENT_PLACES_LIMIT = 5;
 const SAVED_PLACES_STORAGE_KEY = "steadlane.savedPlaces.v1";
 const SAVED_PLACES_LIMIT = 6;
 const SAVED_PLACES_LABEL_MAX_LENGTH = 30;
+const LOYALTY_COUPON_CODE_PATTERN = /^[A-Z0-9][A-Z0-9_-]{3,23}$/;
+const PINNED_FAVORITE_NAMES = Object.freeze(["home", "work"]);
 const SUPPORT_INTRO_COPY = t("Send a message about your account or a ride. Ask Steadlane gives an automated reply and can send your message to the Steadlane owner. Contact Steadlane sends a support request directly to the Steadlane team.", "Envía un mensaje sobre tu cuenta o un viaje. Ask Steadlane da una respuesta automatizada y puede enviar tu mensaje al propietario de Steadlane. Contact Steadlane envía una solicitud de soporte directamente al equipo de Steadlane.");
 const SUPPORT_CLOSED_INTRO_COPY = t("In-app support is not open yet. Email Steadlane from the address on your account. If someone is in immediate danger, call 911.", "El soporte en la app aún no está abierto. Escribe a Steadlane desde la dirección de tu cuenta. Si alguien está en peligro inmediato, llama al 911.");
 let recentPlaces = [];
@@ -774,6 +792,7 @@ function setAddressFieldError(kind, message) {
 
 function panelHeadingSelector(panelName) {
   if (panelName === "history") return "#history-heading";
+  if (panelName === "rewards") return "#rewards-heading";
   if (panelName === "support") return "#support-heading";
   if (panelName === "driver-access") return "#driver-access-heading";
   return "#booking-heading";
@@ -799,7 +818,7 @@ function readNavigationFromUrl() {
   const view = params.get("view");
   return {
     view: view === "driver" || view === "customer" ? view : null,
-    panel: ["history", "support", "driver-access"].includes(params.get("panel")) ? params.get("panel") : "booking",
+    panel: ["history", "support", "rewards", "driver-access"].includes(params.get("panel")) ? params.get("panel") : "booking",
   };
 }
 
@@ -1038,26 +1057,59 @@ function setSavedPlacesStatus(message = "") {
   savedPlacesStatus.textContent = message;
 }
 
+function favoriteRank(name) {
+  const key = String(name || "").trim().toLowerCase();
+  const index = PINNED_FAVORITE_NAMES.indexOf(key);
+  return index >= 0 ? index : PINNED_FAVORITE_NAMES.length;
+}
+
+function isPinnedFavorite(name) {
+  return favoriteRank(name) < PINNED_FAVORITE_NAMES.length;
+}
+
+function sortedSavedPlaces() {
+  return savedPlaces
+    .map((place, index) => ({ place, index }))
+    .sort((left, right) => favoriteRank(left.place.name) - favoriteRank(right.place.name) || left.index - right.index);
+}
+
+function favoriteDisplayLabel(name) {
+  const key = String(name || "").trim().toLowerCase();
+  if (key === "home") return t("Home", "Casa");
+  if (key === "work") return t("Work", "Trabajo");
+  return name;
+}
+
 function renderSavedPlaces() {
   if (!savedPlacesList || !savedPlacesEmpty) return;
   savedPlacesList.replaceChildren();
   savedPlacesEmpty.hidden = savedPlaces.length > 0;
   savedPlacesList.hidden = savedPlaces.length === 0;
-  savedPlaces.forEach((place, index) => {
+  for (const { place, index } of sortedSavedPlaces()) {
+    const pinned = isPinnedFavorite(place.name);
     const item = document.createElement("li");
-    item.className = "recent-place saved-place";
+    item.className = pinned ? "recent-place saved-place saved-place--pinned" : "recent-place saved-place";
     const label = document.createElement("span");
     label.className = "recent-place__label saved-place__label";
+    const heading = document.createElement("span");
+    heading.className = "saved-place__heading";
     const name = document.createElement("span");
     name.className = "saved-place__name";
-    name.textContent = place.name;
+    name.textContent = favoriteDisplayLabel(place.name);
+    heading.append(name);
+    if (pinned) {
+      const pin = document.createElement("span");
+      pin.className = "saved-place__pin";
+      pin.textContent = t("Pinned", "Fijado");
+      heading.append(pin);
+    }
     const address = document.createElement("span");
     address.className = "saved-place__address";
     address.textContent = place.label;
-    label.append(name, address);
+    label.append(heading, address);
     const actions = document.createElement("span");
     actions.className = "recent-place__actions";
-    for (const [kind, caption, buttonText] of [["pickup", t("Use saved place as pickup", "Usar lugar guardado como recogida"), t("Pickup", "Recogida")], ["destination", t("Use saved place as destination", "Usar lugar guardado como destino"), t("Destination", "Destino")]]) {
+    for (const [kind, caption, buttonText] of [["pickup", t("Use favorite as pickup", "Usar favorito como recogida"), t("Pickup", "Recogida")], ["destination", t("Use favorite as destination", "Usar favorito como destino"), t("Destination", "Destino")]]) {
       const button = document.createElement("button");
       button.type = "button";
       button.className = "button button--quiet recent-place__button";
@@ -1073,24 +1125,42 @@ function renderSavedPlaces() {
     remove.textContent = t("Remove", "Quitar");
     remove.dataset.savedPlaceAction = "remove";
     remove.dataset.savedPlaceIndex = String(index);
-    remove.setAttribute("aria-label", t(`Remove saved place: ${place.name}, ${place.label}`, `Quitar lugar guardado: ${place.name}, ${place.label}`));
+    remove.setAttribute("aria-label", t(`Remove favorite: ${place.name}, ${place.label}`, `Quitar favorito: ${place.name}, ${place.label}`));
     actions.append(remove);
     item.append(label, actions);
     savedPlacesList.append(item);
-  });
+  }
   if (savedPlaceShortcuts && savedPlaceShortcutsList) {
-    savedPlaceShortcuts.hidden = savedPlaces.length === 0;
+    savedPlaceShortcuts.hidden = false;
     savedPlaceShortcutsList.replaceChildren();
-    savedPlaces.forEach((place, index) => {
+    const sorted = sortedSavedPlaces();
+    const shortcutTargets = [];
+    for (const [key, label] of [["home", "Home"], ["work", "Work"]]) {
+      const match = sorted.find(({ place }) => place.name.trim().toLowerCase() === key);
+      if (match) shortcutTargets.push({ place: match.place, index: match.index, pinned: true });
+      else shortcutTargets.push({ addLabel: label, key });
+    }
+    for (const entry of sorted) {
+      if (!isPinnedFavorite(entry.place.name)) shortcutTargets.push({ ...entry, pinned: false });
+    }
+    for (const target of shortcutTargets) {
       const button = document.createElement("button");
       button.type = "button";
       button.className = "button button--quiet saved-place-shortcut";
-      button.textContent = place.name;
-      button.title = place.label;
-      button.dataset.savedPlaceShortcut = String(index);
-      button.setAttribute("aria-label", t(`Use saved place as destination: ${place.name}, ${place.label}`, `Usar lugar guardado como destino: ${place.name}, ${place.label}`));
+      if (target.addLabel) {
+        button.classList.add("saved-place-shortcut--add");
+        button.textContent = t(`Add ${target.addLabel}`, `Añadir ${target.addLabel === "Home" ? "Casa" : "Trabajo"}`);
+        button.dataset.savedPlaceAdd = target.key;
+        button.setAttribute("aria-label", t(`Add a ${target.addLabel} favorite`, `Añadir favorito ${target.addLabel === "Home" ? "Casa" : "Trabajo"}`));
+      } else {
+        button.textContent = favoriteDisplayLabel(target.place.name);
+        if (target.pinned) button.dataset.pinned = "true";
+        button.title = target.place.label;
+        button.dataset.savedPlaceShortcut = String(target.index);
+        button.setAttribute("aria-label", t(`Use favorite as destination: ${target.place.name}, ${target.place.label}`, `Usar favorito como destino: ${target.place.name}, ${target.place.label}`));
+      }
       savedPlaceShortcutsList.append(button);
-    });
+    }
   }
 }
 
@@ -1100,16 +1170,24 @@ function closeSavedPlaceForm() {
   hidden("#saved-places-form-error", true);
 }
 
-function openSavedPlaceForm() {
+function openSavedPlaceForm({ prefillLabel = "" } = {}) {
   if (!savedPlacesForm || !savedPlacesAddButton) return;
   const kindSelect = $("#saved-place-kind");
+  const labelInput = $("#saved-place-label");
   const pickup = selectedPlaces.pickup;
   const destination = selectedPlaces.destination;
+  const prefill = typeof prefillLabel === "string"
+    ? prefillLabel.trim().slice(0, SAVED_PLACES_LABEL_MAX_LENGTH)
+    : "";
   if (!pickup && !destination) {
-    setSavedPlacesStatus(t("Choose a pickup or destination from the suggestions first, then save it.", "Elige primero una recogida o un destino de las sugerencias y luego guárdalo."));
+    setSavedPlacesStatus(prefill
+      ? t(`Choose a pickup or destination from the suggestions first, then add ${prefill}.`, `Elige primero una recogida o un destino de las sugerencias y luego añade ${favoriteDisplayLabel(prefill)}.`)
+      : t("Choose a pickup or destination from the suggestions first, then save it.", "Elige primero una recogida o un destino de las sugerencias y luego guárdalo."));
+    destinationInput?.focus();
     return;
   }
-  if (savedPlaces.length >= SAVED_PLACES_LIMIT) {
+  const editingExisting = Boolean(prefill) && savedPlaces.some((item) => item.name.trim().toLowerCase() === prefill.toLowerCase());
+  if (!editingExisting && savedPlaces.length >= SAVED_PLACES_LIMIT) {
     setSavedPlacesStatus(t(`You can save up to ${SAVED_PLACES_LIMIT} places. Remove one first.`, `Puedes guardar hasta ${SAVED_PLACES_LIMIT} lugares. Quita uno primero.`));
     return;
   }
@@ -1117,12 +1195,13 @@ function openSavedPlaceForm() {
   kindSelect.replaceChildren();
   if (pickup) kindSelect.add(new Option(t("Pickup address", "Dirección de recogida"), "pickup"));
   if (destination) kindSelect.add(new Option(t("Destination address", "Dirección de destino"), "destination"));
-  kindSelect.value = pickup ? "pickup" : "destination";
+  kindSelect.value = destination ? "destination" : "pickup";
   savedPlacesForm.hidden = false;
   savedPlacesAddButton.setAttribute("aria-expanded", "true");
   hidden("#saved-places-form-error", true);
-  $("#saved-place-label").value = "";
-  $("#saved-place-label").focus();
+  labelInput.value = prefill;
+  labelInput.focus();
+  if (prefill) labelInput.select();
 }
 
 function validateSavedPlaceLabel(label) {
@@ -1180,7 +1259,7 @@ function savePlaceFromForm(event) {
   }
   closeSavedPlaceForm();
   setSavedPlacesStatus(result.updated
-    ? t(`Updated saved place “${result.place.name}”.`, `Se actualizó el lugar guardado “${result.place.name}”.`)
+    ? t(`Updated favorite “${result.place.name}”.`, `Se actualizó el favorito “${result.place.name}”.`)
     : t(`Saved “${result.place.name}”.`, `Se guardó “${result.place.name}”.`));
 }
 
@@ -1190,7 +1269,7 @@ function applySavedPlace(kind, index) {
   if (kind === "remove") {
     savedPlaces.splice(index, 1);
     persistSavedPlaces();
-    setSavedPlacesStatus(t(`Removed saved place “${place.name}”.`, `Se quitó el lugar guardado “${place.name}”.`));
+    setSavedPlacesStatus(t(`Removed favorite “${place.name}”.`, `Se quitó el favorito “${place.name}”.`));
     return;
   }
   if (kind !== "pickup" && kind !== "destination") return;
@@ -1203,7 +1282,7 @@ function applySavedPlace(kind, index) {
   input.removeAttribute("aria-invalid");
   clearAutocomplete(kind);
   setAddressFieldError(kind, "");
-  routeStatus.textContent = t(`${kind === "pickup" ? "Pickup" : "Destination"} selected from saved places.`, `Lugar guardado aplicado: ${kind === "pickup" ? t("Pickup", "Recogida") : t("Destination", "Destino")}.`);
+  routeStatus.textContent = t(`${kind === "pickup" ? "Pickup" : "Destination"} selected from favorite places.`, `Favorito aplicado: ${kind === "pickup" ? t("Pickup", "Recogida") : t("Destination", "Destino")}.`);
   invalidateRouteAndQuote(t("Trip details changed. Get a new route and fare before requesting a ride.", "Cambiaron los datos del viaje. Obtén una ruta y tarifa nuevas antes de solicitar un viaje."));
   rememberRecentPlace({ placeId: place.placeId, label: place.label });
   syncCvgPickupHint();
@@ -1304,10 +1383,15 @@ function showPublicPlanner(message = "") {
   hidden("#owner-driver-access-manager", true);
   hidden("#owner-operations-manager", true);
   hidden("#owner-cash-app-manager", true);
+  hidden("#owner-loyalty-manager", true);
   hidden("#account-privacy-manager", true);
   resetOwnerAccountManager();
   resetOwnerOperations();
   resetOwnerCashAppManager();
+  resetOwnerLoyaltyManager();
+  resetLoyaltyState();
+  if (rewardsNavButton) rewardsNavButton.hidden = true;
+  hidden("#passenger-rewards-panel", true);
   hidden("#owner-rate-form", true);
   activePassengerPanel = "booking";
   resetDriverAccessApplicationState();
@@ -1322,6 +1406,9 @@ function showPublicPlanner(message = "") {
   signInButton.disabled = Boolean(authSetupError) || !authClient;
   signOutButton.hidden = true;
   appShell.dataset.authState = "signed-out";
+  appShell.dataset.portalMode = "planner";
+  appShell.dataset.owner = "false";
+  appShell.dataset.passengerPanel = "booking";
   hidden("#account-setup-notice", !accountConfigurationUnavailable);
   $("#nav-booking").hidden = false;
   $("#nav-booking").classList.add("is-active");
@@ -1403,6 +1490,8 @@ function clearPassengerSessionState() {
   resetOwnerAccountManager();
   resetOwnerOperations();
   resetOwnerCashAppManager();
+  resetOwnerLoyaltyManager();
+  resetLoyaltyState();
   resetDriverAccessApplicationState();
   driverOfferDialogReturnFocus = null;
   if ($("#driver-offer-dialog")?.open) $("#driver-offer-dialog").close();
@@ -1491,11 +1580,15 @@ function clearPassengerSessionState() {
 }
 
 function showPassengerPanel(name) {
-  const requestedPanel = ["history", "support", "driver-access"].includes(name) ? name : "booking";
+  const previousPanel = activePassengerPanel;
+  const requestedPanel = ["history", "support", "rewards", "driver-access"].includes(name) ? name : "booking";
   const panelName = requestedPanel === "driver-access" && signedInRole !== "passenger"
     ? "booking"
-    : requestedPanel;
+    : requestedPanel === "rewards" && (!loyaltyEnabled || !isCustomerMode())
+      ? "booking"
+      : requestedPanel;
   activePassengerPanel = panelName;
+  appShell.dataset.passengerPanel = panelName;
   for (const panel of $$("[data-passenger-panel]").filter((item) => item.closest("#passenger-view"))) {
     panel.hidden = panel.dataset.passengerPanel !== panelName;
   }
@@ -1509,6 +1602,7 @@ function showPassengerPanel(name) {
     button.classList.toggle("is-active", active);
     button.setAttribute("aria-pressed", String(active));
   }
+  if (previousPanel !== panelName && isCustomerMode()) window.scrollTo({ top: 0, left: 0, behavior: "auto" });
   if (panelName === "history") void loadHistory();
   if (panelName === "support") {
     syncSupportContactFallback();
@@ -1519,6 +1613,7 @@ function showPassengerPanel(name) {
     void loadHistory({ quiet: true }).finally(() => loadSupportHistory());
     void loadSupportAssistantConversation();
   }
+  if (panelName === "rewards") void loadLoyalty({ quiet: Boolean(loyaltyState) });
   if (panelName === "driver-access") void loadDriverAccessApplication();
 }
 
@@ -1582,10 +1677,12 @@ function showCustomerView() {
   passengerView.hidden = false;
   driverView.hidden = true;
   appShell.dataset.portalMode = "customer";
+  if (loyaltyEnabled && !loyaltyState) void loadLoyalty({ quiet: true });
   passengerNavButtons.forEach((button) => {
     button.hidden = false;
   });
   driverAccessNavButton.hidden = signedInRole !== "passenger";
+  if (rewardsNavButton) rewardsNavButton.hidden = !loyaltyEnabled;
   driverNavButton.hidden = true;
   driverNavButton.classList.remove("is-active");
   driverNavButton.setAttribute("aria-pressed", "false");
@@ -1621,15 +1718,18 @@ function showRoleView(profile, email) {
   appShell.dataset.authState = "signed-in";
   signedInRole = role;
   pricingAdmin = profile?.pricingAdmin === true;
+  appShell.dataset.owner = pricingAdmin ? "true" : "false";
   hidden("#owner-account-manager", !pricingAdmin);
   hidden("#owner-driver-access-manager", !pricingAdmin);
   hidden("#owner-support-manager", !pricingAdmin || !supportTicketsEnabled);
   hidden("#owner-operations-manager", !pricingAdmin);
   hidden("#owner-cash-app-manager", !pricingAdmin);
+  hidden("#owner-loyalty-manager", !pricingAdmin || !loyaltyEnabled);
   hidden("#account-privacy-manager", false);
   if (!pricingAdmin) resetOwnerAccountManager();
   if (!pricingAdmin) resetOwnerOperations();
   if (!pricingAdmin) resetOwnerCashAppManager();
+  if (!pricingAdmin || !loyaltyEnabled) resetOwnerLoyaltyManager();
   if (!pricingAdmin || !supportTicketsEnabled) clearOwnerSupportState();
   hidden("#account-export-status", true);
   hidden("#account-export-error", true);
@@ -1663,6 +1763,8 @@ function showRoleView(profile, email) {
   syncRequiredNotificationsGate();
   updatePaymentMethodCopy();
   void loadWalletData({ quiet: true });
+  if (loyaltyEnabled) void loadLoyalty({ quiet: true });
+  else resetLoyaltyState();
   applyNotificationDeepLink();
 }
 
@@ -2169,6 +2271,8 @@ function invalidateRouteAndQuote(message) {
   text("#route-duration", "—");
   routeStatus.textContent = message || "";
   routeMap?.clearRoute();
+  resetLoyaltyPreview();
+  renderLoyaltyBookingPanel();
   clearBookingStatus();
 }
 
@@ -2316,7 +2420,10 @@ async function loadWalletData({ quiet = false } = {}) {
     hidden("#wallet-error", false);
     text("#wallet-error", errorMessage(error, t("Wallet details are unavailable right now.", "Los datos de la cartera no están disponibles ahora.")));
   } finally {
-    if (sequence === walletLoadSequence) renderWalletPanel();
+    if (sequence === walletLoadSequence) {
+      renderWalletPanel();
+      if (paymentMethodSelect.value === "cash") updatePaymentMethodCopy();
+    }
   }
 }
 
@@ -2462,6 +2569,7 @@ async function removeBackupMethod(methodId) {
     await bookingApi.removePaymentMethod({ methodId });
     await loadWalletData({ quiet: true });
     if (paymentMethodSelect.value === "cash" && backupMethods.length === 0) {
+      updatePaymentMethodCopy();
       if (currentQuote) updateQuoteActions(currentQuote);
     }
   } catch (error) {
@@ -2511,6 +2619,7 @@ function updateQuoteActions(quote) {
   hidden("#fare-known-subtotal-row", !incompleteFare);
   hidden("#fare-total-row", !Number.isFinite(quote?.fare?.total));
   hidden("#stop-warning", !hasUnpricedStops(quote));
+  renderLoyaltyBookingPanel();
 }
 
 function renderFare(quote) {
@@ -2557,6 +2666,7 @@ function renderFare(quote) {
   quoteEmpty.hidden = true;
   quoteError.hidden = true;
   quoteExpired.hidden = true;
+  syncLoyaltyPreviewWithQuote(quote);
   updateQuoteActions(quote);
 }
 
@@ -2585,6 +2695,7 @@ function setQuoteExpired() {
   quoteExpired.hidden = false;
   requestRideButton.disabled = true;
   $("#request-recurring-button").disabled = true;
+  resetLoyaltyPreview();
   text("#quote-validity", t("This provisional fare estimate has expired.", "Este estimado provisional de tarifa venció."));
 }
 
@@ -2860,8 +2971,386 @@ function availablePaymentMethods() {
   return ["card", "cash", "wallet", "paypal", "venmo", "cash_app"].filter(paymentMethodEnabled);
 }
 
+function formatLoyaltyPercent(bps) {
+  const value = Number(bps) / 100;
+  return Number.isInteger(value) ? String(value) : String(Math.round(value * 100) / 100);
+}
+
+function loyaltyKindLabel(kind) {
+  const labels = {
+    owner_grant: t("Reward from Steadlane", "Recompensa de Steadlane"),
+    owner_adjustment: t("Balance adjustment", "Ajuste de saldo"),
+    ride_reward: t("Earned on a ride", "Ganado en un viaje"),
+    ride_redemption: t("Used on a ride", "Usado en un viaje"),
+    redemption_refund: t("Returned after cancellation", "Devuelto tras una cancelación"),
+  };
+  return labels[kind] || t("Steadlane Bucks activity", "Movimiento de Steadlane Bucks");
+}
+
+function loyaltyCouponDetails(coupon) {
+  const parts = [t(`${coupon.percentOff}% off`, `${coupon.percentOff}% de descuento`)];
+  if (Number.isSafeInteger(coupon.maxDiscountCents) && coupon.maxDiscountCents > 0) {
+    parts.push(t(`up to ${formatCurrency(coupon.maxDiscountCents / 100, "USD")}`, `hasta ${formatCurrency(coupon.maxDiscountCents / 100, "USD")}`));
+  }
+  if (Number.isSafeInteger(coupon.minFareCents) && coupon.minFareCents > 0) {
+    parts.push(t(`fare ${formatCurrency(coupon.minFareCents / 100, "USD")} or more`, `tarifa de ${formatCurrency(coupon.minFareCents / 100, "USD")} o más`));
+  }
+  if (coupon.expiresAt) {
+    parts.push(t(`expires ${formatOwnerOperationsTime(coupon.expiresAt)}`, `vence ${formatOwnerOperationsTime(coupon.expiresAt)}`));
+  }
+  return parts.join(" · ");
+}
+
+function loyaltyDateLabel(value) {
+  const date = new Date(value || "");
+  if (!Number.isFinite(date.getTime())) return t("Date unavailable", "Fecha no disponible");
+  return new Intl.DateTimeFormat(appLocale(), { month: "short", day: "numeric", year: "numeric" }).format(date);
+}
+
+function resetLoyaltyPreview({ message = "" } = {}) {
+  loyaltyPreviewSequence += 1;
+  loyaltyPreview = null;
+  isApplyingLoyalty = false;
+  hidden("#loyalty-booking-error", !message);
+  if (message) text("#loyalty-booking-error", message);
+  renderLoyaltyPreviewUI();
+}
+
+function resetLoyaltyState() {
+  loyaltyLoadSequence += 1;
+  loyaltyState = null;
+  resetLoyaltyPreview();
+  hidden("#passenger-rewards-panel", true);
+  renderRewardsPanel();
+  hidden("#rewards-content", true);
+  hidden("#rewards-loading", true);
+  hidden("#rewards-error", true);
+  hidden("#rewards-retry", true);
+  renderLoyaltyBookingPanel();
+}
+
+function currentLoyaltyApplication() {
+  if (!loyaltyPreview || !currentQuote || !isCustomerMode()) return null;
+  if (!currentQuote.expiresAt || new Date(currentQuote.expiresAt).getTime() <= Date.now()) return null;
+  const fareCents = Math.round(Number(currentQuote.fare?.total) * 100);
+  if (loyaltyPreview.quoteId !== currentQuote.id || loyaltyPreview.fareCents !== fareCents) return null;
+  return loyaltyPreview;
+}
+
+function syncLoyaltyPreviewWithQuote(quote) {
+  if (!loyaltyPreview) {
+    renderLoyaltyPreviewUI(quote);
+    return;
+  }
+  const fareCents = Math.round(Number(quote?.fare?.total) * 100);
+  if (loyaltyPreview.quoteId !== quote?.id || loyaltyPreview.fareCents !== fareCents) resetLoyaltyPreview();
+  else renderLoyaltyPreviewUI(quote);
+}
+
+function updateLoyaltyBookingControls() {
+  const panel = $("#loyalty-booking-panel");
+  if (!panel) return;
+  const applyButton = $("#loyalty-apply-button");
+  const removeButton = $("#loyalty-remove-button");
+  const canUse = Boolean(currentQuote && currentQuote.id && quoteAllowsBooking(currentQuote) &&
+    !hasUnpricedStops(currentQuote) && Number.isFinite(currentQuote.fare?.total));
+  const hasSelection = $("#loyalty-use-bucks")?.checked === true || ($("#loyalty-coupon-code")?.value.trim().length || 0) > 0;
+  if (applyButton) {
+    applyButton.textContent = isApplyingLoyalty ? t("Applying rewards…", "Aplicando recompensas…") : t("Apply rewards", "Aplicar recompensas");
+    applyButton.disabled = !bookingApi || !navigator.onLine || isApplyingLoyalty || !canUse || !hasSelection || !loyaltyState || panel.hidden;
+  }
+  if (removeButton) removeButton.disabled = isApplyingLoyalty || !loyaltyPreview;
+  const useBucks = $("#loyalty-use-bucks");
+  if (useBucks) useBucks.disabled = isApplyingLoyalty || !loyaltyState || loyaltyState.bucksBalanceCents < 1;
+  const couponInput = $("#loyalty-coupon-code");
+  if (couponInput) couponInput.disabled = isApplyingLoyalty;
+  for (const button of $$("#loyalty-coupon-chips [data-loyalty-coupon-code]")) button.disabled = isApplyingLoyalty;
+}
+
+function renderLoyaltyPreviewUI(quote = currentQuote) {
+  const applied = currentLoyaltyApplication();
+  const preview = applied?.preview || null;
+  const currencyCode = quote?.currency || "USD";
+  hidden("#fare-rewards-row", !preview);
+  hidden("#fare-due-row", !preview);
+  if (preview) {
+    text("#fare-rewards-discount", `−${formatCurrency(preview.discountCents / 100, currencyCode)}`);
+    text("#fare-due", formatCurrency(preview.amountDueCents / 100, currencyCode));
+  }
+  const summary = $("#loyalty-booking-summary");
+  if (summary) {
+    summary.hidden = !preview;
+    if (preview) {
+      const parts = [];
+      if (preview.coupon) {
+        parts.push(t(`Coupon ${preview.coupon.code} (${preview.couponPercent}% off): −${formatCurrency(preview.couponDiscountCents / 100, currencyCode)}`, `Cupón ${preview.coupon.code} (${preview.couponPercent}% de descuento): −${formatCurrency(preview.couponDiscountCents / 100, currencyCode)}`));
+      }
+      if (preview.bucksAppliedCents > 0) {
+        parts.push(t(`Steadlane Bucks: −${formatCurrency(preview.bucksAppliedCents / 100, currencyCode)}`, `Steadlane Bucks: −${formatCurrency(preview.bucksAppliedCents / 100, currencyCode)}`));
+      }
+      parts.push(t(`Due now: ${formatCurrency(preview.amountDueCents / 100, currencyCode)}`, `A pagar ahora: ${formatCurrency(preview.amountDueCents / 100, currencyCode)}`));
+      let line = parts.join(" · ");
+      if (preview.amountDueCents === preview.minimumDueCents) {
+        line += ` ${t("At least $1.00 must stay on your payment method.", "Al menos $1.00 debe quedar en tu método de pago.")}`;
+      }
+      summary.textContent = line;
+    }
+  }
+  const removeButton = $("#loyalty-remove-button");
+  if (removeButton) removeButton.hidden = !preview;
+  updateLoyaltyBookingControls();
+}
+
+function renderLoyaltyBookingPanel() {
+  const panel = $("#loyalty-booking-panel");
+  if (!panel) return;
+  const recurring = $("#repeat-weekly-toggle")?.checked === true;
+  const visible = loyaltyEnabled && isCustomerMode() && Boolean(loyaltyState) && Boolean(currentQuote) &&
+    quoteDetails?.hidden === false && !recurring && Boolean(currentQuote?.id) && quoteAllowsBooking(currentQuote) &&
+    !hasUnpricedStops(currentQuote) && Number.isFinite(currentQuote?.fare?.total);
+  panel.hidden = !visible;
+  if (!visible) return;
+  const balanceCents = loyaltyState.bucksBalanceCents;
+  text("#loyalty-booking-balance", balanceCents > 0
+    ? t(`Available: ${formatCurrency(balanceCents / 100, "USD")} in Steadlane Bucks`, `Disponible: ${formatCurrency(balanceCents / 100, "USD")} en Steadlane Bucks`)
+    : t("No Steadlane Bucks yet. Complete a ride to earn more.", "Aún no tienes Steadlane Bucks. Completa un viaje para ganar más."));
+  const useBucks = $("#loyalty-use-bucks");
+  if (useBucks && balanceCents < 1) useBucks.checked = false;
+  const suggestions = $("#loyalty-coupon-suggestions");
+  if (suggestions) {
+    suggestions.replaceChildren();
+    for (const coupon of loyaltyState.coupons) {
+      const option = document.createElement("option");
+      option.value = coupon.code;
+      option.label = `${coupon.title} (${coupon.percentOff}% off)`;
+      suggestions.append(option);
+    }
+  }
+  const chips = $("#loyalty-coupon-chips");
+  if (chips) {
+    chips.replaceChildren();
+    for (const coupon of loyaltyState.coupons) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "button button--quiet loyalty-coupon-chip";
+      button.dataset.loyaltyCouponCode = coupon.code;
+      button.textContent = `${coupon.code} · ${coupon.percentOff}%`;
+      button.setAttribute("aria-label", t(`Use coupon ${coupon.code}: ${coupon.title}`, `Usar cupón ${coupon.code}: ${coupon.title}`));
+      chips.append(button);
+    }
+    chips.hidden = loyaltyState.coupons.length === 0;
+  }
+  renderLoyaltyPreviewUI(currentQuote);
+  updateLoyaltyBookingControls();
+}
+
+function renderRewardsPanel() {
+  const panel = $("#passenger-rewards-panel");
+  if (!panel) return;
+  if (!loyaltyEnabled || !isCustomerMode()) {
+    panel.hidden = true;
+    return;
+  }
+  if (!loyaltyState) return;
+  text("#rewards-balance", formatCurrency(loyaltyState.bucksBalanceCents / 100, "USD"));
+  text("#rewards-lifetime", t(`Lifetime earned ${formatCurrency(loyaltyState.lifetimeEarnedCents / 100, "USD")} · Lifetime used ${formatCurrency(loyaltyState.lifetimeRedeemedCents / 100, "USD")}`, `Ganado en total ${formatCurrency(loyaltyState.lifetimeEarnedCents / 100, "USD")} · Usado en total ${formatCurrency(loyaltyState.lifetimeRedeemedCents / 100, "USD")}`));
+  const percent = formatLoyaltyPercent(loyaltyState.earnRateBps);
+  text("#rewards-earn-rate", loyaltyState.earnRateBps > 0
+    ? t(`Earn ${percent}% back in Steadlane Bucks on every completed ride.`, `Gana ${percent}% de vuelta en Steadlane Bucks en cada viaje completado.`)
+    : t("Automatic ride rewards are paused right now. Steadlane can still give Steadlane Bucks and coupons.", "Las recompensas automáticas están en pausa ahora. Steadlane aún puede dar Steadlane Bucks y cupones."));
+  const couponList = $("#rewards-coupons-list");
+  if (couponList) {
+    couponList.replaceChildren();
+    for (const coupon of loyaltyState.coupons) {
+      const item = document.createElement("li");
+      item.className = "rewards-coupon";
+      const info = document.createElement("div");
+      const heading = document.createElement("p");
+      heading.className = "rewards-coupon__code";
+      heading.textContent = coupon.code;
+      const title = document.createElement("p");
+      title.className = "rewards-coupon__title";
+      title.textContent = coupon.title;
+      const details = document.createElement("p");
+      details.className = "input-hint";
+      details.textContent = loyaltyCouponDetails(coupon);
+      info.append(heading, title, details);
+      const use = document.createElement("button");
+      use.type = "button";
+      use.className = "button button--quiet";
+      use.dataset.rewardsUseCoupon = coupon.code;
+      use.textContent = t("Use on a ride", "Usar en un viaje");
+      use.setAttribute("aria-label", t(`Use coupon ${coupon.code} on a ride`, `Usar el cupón ${coupon.code} en un viaje`));
+      item.append(info, use);
+      couponList.append(item);
+    }
+    couponList.hidden = loyaltyState.coupons.length === 0;
+    hidden("#rewards-coupons-empty", loyaltyState.coupons.length > 0);
+  }
+  const ledgerList = $("#rewards-ledger-list");
+  if (ledgerList) {
+    ledgerList.replaceChildren();
+    for (const entry of loyaltyState.ledger) {
+      const item = document.createElement("li");
+      item.className = "rewards-ledger-item";
+      const head = document.createElement("p");
+      head.className = "rewards-ledger-item__heading";
+      const signed = entry.amountCents > 0
+        ? `+${formatCurrency(entry.amountCents / 100, "USD")}`
+        : `−${formatCurrency(Math.abs(entry.amountCents) / 100, "USD")}`;
+      head.textContent = t(`${loyaltyKindLabel(entry.kind)} · ${signed} · Balance ${formatCurrency(entry.balanceAfterCents / 100, "USD")}`, `${loyaltyKindLabel(entry.kind)} · ${signed} · Saldo ${formatCurrency(entry.balanceAfterCents / 100, "USD")}`);
+      const meta = document.createElement("p");
+      meta.className = "input-hint";
+      meta.textContent = `${loyaltyDateLabel(entry.createdAt)}${entry.note ? ` · ${entry.note}` : ""}`;
+      item.append(head, meta);
+      ledgerList.append(item);
+    }
+    ledgerList.hidden = loyaltyState.ledger.length === 0;
+    hidden("#rewards-ledger-empty", loyaltyState.ledger.length > 0);
+  }
+}
+
+async function loadLoyalty({ quiet = false } = {}) {
+  if (!loyaltyEnabled || !bookingApi || !signedInRole || !isCustomerMode() || !navigator.onLine) {
+    if (!loyaltyEnabled) resetLoyaltyState();
+    return;
+  }
+  const sequence = ++loyaltyLoadSequence;
+  const session = sessionSequence;
+  const panel = $("#passenger-rewards-panel");
+  const showing = Boolean(panel && !panel.hidden);
+  if (showing && !quiet) {
+    hidden("#rewards-loading", false);
+    hidden("#rewards-error", true);
+    hidden("#rewards-retry", true);
+    hidden("#rewards-content", true);
+  }
+  try {
+    const result = await bookingApi.getLoyalty();
+    if (sequence !== loyaltyLoadSequence || session !== sessionSequence) return;
+    loyaltyState = result.loyalty;
+    hidden("#rewards-loading", true);
+    hidden("#rewards-error", true);
+    hidden("#rewards-retry", true);
+    hidden("#rewards-content", false);
+    renderRewardsPanel();
+    renderLoyaltyBookingPanel();
+    if (currentQuote) renderLoyaltyPreviewUI(currentQuote);
+  } catch (error) {
+    if (sequence !== loyaltyLoadSequence || session !== sessionSequence) return;
+    hidden("#rewards-loading", true);
+    if (showing) {
+      hidden("#rewards-content", true);
+      hidden("#rewards-error", false);
+      hidden("#rewards-retry", false);
+      text("#rewards-error", errorMessage(error, t("Steadlane Rewards are unavailable right now.", "Steadlane Rewards no está disponible ahora.")));
+    }
+    renderLoyaltyBookingPanel();
+  }
+}
+
+function showLoyaltyBookingMessage(kind, message) {
+  if (kind === "error") {
+    hidden("#loyalty-booking-status", true);
+    hidden("#loyalty-booking-error", false);
+    text("#loyalty-booking-error", message);
+  } else {
+    hidden("#loyalty-booking-error", true);
+    hidden("#loyalty-booking-status", false);
+    text("#loyalty-booking-status", message);
+  }
+}
+
+async function applyLoyaltyRewards() {
+  if (!loyaltyEnabled || !bookingApi || !loyaltyState || isApplyingLoyalty || !currentQuote) return;
+  const quote = currentQuote;
+  const fareCents = Math.round(Number(quote.fare?.total) * 100);
+  if (!Number.isSafeInteger(fareCents) || fareCents < 100) {
+    showLoyaltyBookingMessage("error", t("Get a complete fare before applying rewards.", "Obtén una tarifa completa antes de aplicar recompensas."));
+    return;
+  }
+  const useBucks = $("#loyalty-use-bucks")?.checked === true;
+  const rawCode = ($("#loyalty-coupon-code")?.value || "").trim().toUpperCase();
+  if (!useBucks && !rawCode) {
+    showLoyaltyBookingMessage("error", t("Choose Steadlane Bucks or enter a coupon code before applying rewards.", "Elige Steadlane Bucks o escribe un código de cupón antes de aplicar recompensas."));
+    return;
+  }
+  let code = null;
+  if (rawCode) {
+    if (!LOYALTY_COUPON_CODE_PATTERN.test(rawCode)) {
+      showLoyaltyBookingMessage("error", t("Use 4 to 24 letters, numbers, dashes, or underscores for the coupon code.", "Usa de 4 a 24 letras, números, guiones o guiones bajos para el código del cupón."));
+      $("#loyalty-coupon-code")?.focus();
+      return;
+    }
+    code = rawCode;
+  }
+  const bucksCents = useBucks ? loyaltyState.bucksBalanceCents : 0;
+  const sequence = ++loyaltyPreviewSequence;
+  isApplyingLoyalty = true;
+  hidden("#loyalty-booking-error", true);
+  hidden("#loyalty-booking-status", false);
+  text("#loyalty-booking-status", t("Checking your rewards…", "Revisando tus recompensas…"));
+  updateLoyaltyBookingControls();
+  try {
+    const result = await bookingApi.previewLoyalty({ fareCents, bucksCents, couponCode: code });
+    if (sequence !== loyaltyPreviewSequence) return;
+    if (!currentQuote || currentQuote.id !== quote.id || Math.round(Number(currentQuote.fare?.total) * 100) !== fareCents) return;
+    const preview = result.preview;
+    loyaltyPreview = { quoteId: quote.id, fareCents, requestCode: code, requestBucks: bucksCents, preview };
+    hidden("#loyalty-booking-status", true);
+    hidden("#loyalty-booking-error", true);
+    renderLoyaltyPreviewUI(quote);
+    if (preview.discountCents === 0) {
+      showLoyaltyBookingMessage("info", t("No discount applied. Check the coupon or add Steadlane Bucks.", "No se aplicó ningún descuento. Revisa el cupón o agrega Steadlane Bucks."));
+    }
+  } catch (error) {
+    if (sequence !== loyaltyPreviewSequence) return;
+    loyaltyPreview = null;
+    renderLoyaltyPreviewUI(quote);
+    showLoyaltyBookingMessage("error", errorMessage(error, t("Rewards could not be applied. Check the code and try again.", "No se pudieron aplicar las recompensas. Revisa el código e inténtalo de nuevo.")));
+  } finally {
+    if (sequence === loyaltyPreviewSequence) {
+      isApplyingLoyalty = false;
+      updateLoyaltyBookingControls();
+    }
+  }
+}
+
+function handleLoyaltySelectionChange() {
+  const applied = currentLoyaltyApplication();
+  if (applied) {
+    const useBucks = $("#loyalty-use-bucks")?.checked === true;
+    const code = ($("#loyalty-coupon-code")?.value || "").trim().toUpperCase();
+    const sameBucks = useBucks === (applied.requestBucks > 0);
+    const sameCode = code === (applied.requestCode || "");
+    if (!sameBucks || !sameCode) {
+      resetLoyaltyPreview();
+      hidden("#loyalty-booking-error", true);
+      showLoyaltyBookingMessage("info", t("Selections changed. Apply rewards to update the discount.", "Cambiaron las selecciones. Aplica las recompensas para actualizar el descuento."));
+    }
+  }
+  updateLoyaltyBookingControls();
+}
+
+function useRewardsCoupon(code) {
+  const normalized = String(code || "").trim().toUpperCase();
+  if (!LOYALTY_COUPON_CODE_PATTERN.test(normalized)) return;
+  const input = $("#loyalty-coupon-code");
+  if (input) input.value = normalized;
+  showPassengerPanel("booking");
+  resetLoyaltyPreview();
+  hidden("#loyalty-booking-error", true);
+  hidden("#loyalty-booking-status", true);
+  if (currentQuote && $("#loyalty-booking-panel") && !$("#loyalty-booking-panel").hidden) {
+    void applyLoyaltyRewards();
+  } else {
+    input?.focus();
+  }
+}
+
 function updatePaymentMethodCopy() {
   const methods = availablePaymentMethods();
+  $("#payment-method-note")?.classList.remove("payment-method-note--warning");
   cardPaymentOption.disabled = !stripePaymentsOpen();
   for (const [method, option] of Object.entries(paymentMethodOptions)) {
     option.hidden = !paymentMethodEnabled(method);
@@ -2884,8 +3373,18 @@ function updatePaymentMethodCopy() {
     text("#payment-method-note", t("Authorize each ride separately in your ride history. Each hold is charged only after a driver accepts.", "Autoriza cada viaje por separado en tu historial de viajes. Cada retención se cobra solo después de que un conductor acepte."));
     text("#request-ride-note", t("Saving a schedule places no holds. Drivers only see rides you authorize.", "Guardar un horario no hace retenciones. Los conductores solo ven los viajes que autorizas."));
   } else if (method === "cash") {
-    text("#payment-method-note", t("Pay the driver in cash when the ride ends. A verified backup card is required for late cancellation fees.", "Paga al conductor en efectivo al terminar el viaje. Se requiere una tarjeta de respaldo verificada para cargos por cancelación tardía."));
-    text("#request-ride-note", t("Request the ride now. The driver collects the fare in cash at the end of the trip.", "Solicita el viaje ahora. El conductor cobra la tarifa en efectivo al final del recorrido."));
+    const backup = backupMethods[0];
+    if (signedInRole && !backup) {
+      $("#payment-method-note")?.classList.add("payment-method-note--warning");
+      text("#payment-method-note", t("Cash rides need a verified backup card for late cancellation fees. Add a backup card below before you request the ride.", "Los viajes en efectivo necesitan una tarjeta de respaldo verificada para cargos por cancelación tardía. Agrega una tarjeta de respaldo abajo antes de solicitar el viaje."));
+      text("#request-ride-note", t("Add a backup card below to request a cash ride. Saving a card does not charge you.", "Agrega una tarjeta de respaldo abajo para solicitar un viaje en efectivo. Guardar una tarjeta no te cobra."));
+    } else if (signedInRole && backup) {
+      text("#payment-method-note", t(`Pay the driver in cash when the ride ends. Late cancellation fees use your backup card ending in ${backup.last4}.`, `Paga al conductor en efectivo al terminar el viaje. Los cargos por cancelación tardía usan tu tarjeta de respaldo terminada en ${backup.last4}.`));
+      text("#request-ride-note", t("Request the ride now. The driver collects the fare in cash at the end of the trip.", "Solicita el viaje ahora. El conductor cobra la tarifa en efectivo al final del recorrido."));
+    } else {
+      text("#payment-method-note", t("Pay the driver in cash when the ride ends. A verified backup card is required for late cancellation fees.", "Paga al conductor en efectivo al terminar el viaje. Se requiere una tarjeta de respaldo verificada para cargos por cancelación tardía."));
+      text("#request-ride-note", t("Request the ride now. The driver collects the fare in cash at the end of the trip.", "Solicita el viaje ahora. El conductor cobra la tarifa en efectivo al final del recorrido."));
+    }
   } else if (method === "wallet") {
     text("#payment-method-note", t("Ride credit is held when you request the ride and charged when the trip finishes.", "El crédito de viaje se retiene al solicitar el viaje y se cobra al finalizar el recorrido."));
     text("#request-ride-note", t("Your wallet must cover the fare. Add funds below if your balance is low.", "Tu cartera debe cubrir la tarifa. Agrega fondos abajo si tu saldo es bajo."));
@@ -3125,6 +3624,11 @@ function renderBookingStatus(booking, { focus = false } = {}) {
             ? t(`Finish the card authorization before a driver can see the request. ${paymentMessage}`, `Completa la autorización de tarjeta para que un conductor pueda ver la solicitud. ${paymentMessage}`)
             : t(`Your ride request is waiting for a driver. ${paymentMessage}`, `Tu solicitud de viaje está esperando un conductor. ${paymentMessage}`);
   if (dispatchCopy) bookingStatusMessage.textContent = `${bookingStatusMessage.textContent} ${dispatchCopy}`;
+  const rewardsCents = Number.isSafeInteger(booking?.loyaltyDiscountCents) ? booking.loyaltyDiscountCents : 0;
+  if (rewardsCents > 0) {
+    const dueCents = Number.isSafeInteger(booking?.amountDueCents) ? booking.amountDueCents : Math.max(0, Math.round(Number(booking.fareTotal) * 100) - rewardsCents);
+    bookingStatusMessage.textContent = `${bookingStatusMessage.textContent} ${t(`Rewards saved ${formatCurrency(rewardsCents / 100, booking.currency || "USD")}; amount due ${formatCurrency(dueCents / 100, booking.currency || "USD")}.`, `Las recompensas ahorraron ${formatCurrency(rewardsCents / 100, booking.currency || "USD")}; monto a pagar ${formatCurrency(dueCents / 100, booking.currency || "USD")}.`)}`;
+  }
   const phone = booking.passengerPhone;
   const driverDetails = $("#booking-driver-details");
   if (driverDetails && status === "accepted") {
@@ -3997,10 +4501,13 @@ async function requestRide() {
       return;
     }
   }
+  const appliedRewards = currentLoyaltyApplication();
+  const fareDueCents = appliedRewards
+    ? appliedRewards.preview.amountDueCents
+    : Math.round(Number(currentQuote.fare.total) * 100);
   if (paymentMethod === "wallet") {
     if (!walletState) await loadWalletData({ quiet: true });
-    const fareCents = Math.round(Number(currentQuote.fare.total) * 100);
-    if (walletState && walletState.wallet.availableCents < fareCents) {
+    if (walletState && walletState.wallet.availableCents < fareDueCents) {
       setFormError(rideFormError, t("Your Steadlane Wallet balance is too low. Add funds before requesting this ride.", "El saldo de tu Cartera Steadlane es demasiado bajo. Agrega fondos antes de solicitar este viaje."));
       $("#wallet-panel")?.scrollIntoView({ block: "nearest" });
       $("#wallet-topup-button")?.focus();
@@ -4029,10 +4536,16 @@ async function requestRide() {
       idempotencyKey: bookingIdempotencyKey,
       paymentMethod,
       requestedDriverId: preferredDriverId,
+      ...(appliedRewards ? {
+        loyaltyBucksCents: appliedRewards.preview.bucksAppliedCents,
+        couponCode: appliedRewards.preview.coupon?.code || null,
+      } : {}),
     });
     const booking = result?.booking ?? result;
     if (!booking?.id) throw new Error(t("The ride request could not be confirmed. Please try again.", "No se pudo confirmar la solicitud de viaje. Inténtalo de nuevo."));
     bookingIdempotencyKey = null;
+    resetLoyaltyPreview();
+    if (loyaltyEnabled) void loadLoyalty({ quiet: true });
     renderBookingStatus(booking, { focus: true });
     trackFunnelEvent("ride_requested");
     await loadHistory({ quiet: true });
@@ -4049,7 +4562,18 @@ async function requestRide() {
       await loadWalletData({ quiet: true });
     }
   } catch (error) {
-    bookingStatusMessage.textContent = errorMessage(error, t("We couldn’t send your request. Please try again.", "No pudimos enviar tu solicitud. Inténtalo de nuevo."));
+    const message = errorMessage(error, t("We couldn’t send your request. Please try again.", "No pudimos enviar tu solicitud. Inténtalo de nuevo."));
+    bookingStatusMessage.textContent = message;
+    if (loyaltyEnabled && isCustomerMode() && [
+      "coupon_invalid", "coupon_already_used", "coupon_expired", "coupon_min_fare",
+      "coupon_code_taken", "loyalty_balance_low", "loyalty_fare_too_low", "invalid_coupon_code", "invalid_loyalty",
+    ].includes(error?.code)) {
+      resetLoyaltyPreview();
+      hidden("#loyalty-booking-error", false);
+      text("#loyalty-booking-error", message);
+      setFormError(rideFormError, message);
+      void loadLoyalty({ quiet: true });
+    }
     requestRideButton.disabled = false;
   } finally {
     isRequestingBooking = false;
@@ -4193,7 +4717,11 @@ function historyPaymentCopy(booking) {
   if (!method) return t("Payment method unavailable", "Método de pago no disponible");
   if (method === "card" && !stripePaymentsEnabled) return t("Card authorization is not set up in this preview", "La autorización de tarjeta no está configurada en esta vista previa");
   if (!paymentMethodLabels[method]) return t("Payment method unavailable", "Método de pago no disponible");
-  return `${paymentMethodLabels[method] || t("Payment", "Pago")} · ${paymentStatusCopy(status, method, booking?.status)}`;
+  const base = `${paymentMethodLabels[method] || t("Payment", "Pago")} · ${paymentStatusCopy(status, method, booking?.status)}`;
+  const rewardsCents = Number.isSafeInteger(booking?.loyaltyDiscountCents) ? booking.loyaltyDiscountCents : 0;
+  return rewardsCents > 0
+    ? `${base} · ${t(`Rewards −${formatCurrency(rewardsCents / 100, booking.currency || "USD")}`, `Recompensas −${formatCurrency(rewardsCents / 100, booking.currency || "USD")}`)}`
+    : base;
 }
 
 function lifecycleStatusLabel(status, driverOnOtherRideAt = null) {
@@ -6616,6 +7144,467 @@ async function loadOwnerCashAppPayments({ quiet = false } = {}) {
   }
 }
 
+function parseMoneyInputCents(raw, { allowNegative = false, allowEmpty = false } = {}) {
+  const value = String(raw ?? "").trim();
+  if (!value) return allowEmpty ? { valid: true, cents: null } : { valid: false, cents: null };
+  const pattern = allowNegative ? /^-?\d{1,5}(?:\.\d{1,2})?$/ : /^\d{1,5}(?:\.\d{1,2})?$/;
+  if (!pattern.test(value)) return { valid: false, cents: null };
+  const amount = Number(value);
+  if (!Number.isFinite(amount)) return { valid: false, cents: null };
+  const cents = Math.round(amount * 100);
+  if (!Number.isSafeInteger(cents)) return { valid: false, cents: null };
+  return { valid: true, cents };
+}
+
+function ownerLoyaltyFormState(statusSelector, errorSelector, status = "", error = "") {
+  if (statusSelector) {
+    hidden(statusSelector, !status);
+    if (status) text(statusSelector, status);
+  }
+  if (errorSelector) {
+    hidden(errorSelector, !error);
+    if (error) text(errorSelector, error);
+  }
+}
+
+function ownerLoyaltyLedgerItem(entry) {
+  const item = document.createElement("li");
+  item.className = "owner-loyalty__ledger-item";
+  const signed = entry.amountCents > 0
+    ? `+${formatCurrency(entry.amountCents / 100, "USD")}`
+    : `−${formatCurrency(Math.abs(entry.amountCents) / 100, "USD")}`;
+  const head = document.createElement("p");
+  head.textContent = t(`${loyaltyKindLabel(entry.kind)} · ${signed} · Balance ${formatCurrency(entry.balanceAfterCents / 100, "USD")}`, `${loyaltyKindLabel(entry.kind)} · ${signed} · Saldo ${formatCurrency(entry.balanceAfterCents / 100, "USD")}`);
+  const meta = document.createElement("p");
+  meta.className = "input-hint";
+  meta.textContent = `${formatOwnerOperationsTime(entry.createdAt)}${entry.note ? ` · ${entry.note}` : ""}`;
+  item.append(head, meta);
+  return item;
+}
+
+function updateOwnerLoyaltyControls() {
+  if (!ownerLoyaltyManager) return;
+  const available = pricingAdmin && loyaltyEnabled;
+  const busy = isLoadingOwnerLoyalty || Boolean(ownerLoyaltyAction) || isLoadingOwnerLoyaltySearch;
+  const refresh = $("#owner-loyalty-refresh");
+  if (refresh) refresh.disabled = !available || !navigator.onLine || busy;
+  for (const selector of ["#owner-loyalty-settings-save", "#owner-loyalty-bucks-submit", "#owner-loyalty-coupon-submit", "#owner-loyalty-search-button"]) {
+    const button = $(selector);
+    if (button) button.disabled = !available || !navigator.onLine || busy;
+  }
+  const assign = $("#owner-loyalty-coupon-assign");
+  if (assign) {
+    if (!selectedLoyaltyRiderId) assign.checked = false;
+    assign.disabled = !available || !navigator.onLine || !selectedLoyaltyRiderId || busy;
+  }
+  for (const button of $$("#owner-loyalty-manager [data-owner-loyalty-select]")) {
+    button.disabled = !available || !navigator.onLine || busy;
+  }
+  for (const button of $$("#owner-loyalty-coupons-list [data-owner-loyalty-revoke]")) {
+    button.disabled = !available || !navigator.onLine || busy;
+  }
+}
+
+function renderOwnerLoyaltyRider() {
+  const rider = ownerLoyaltyData?.rider || null;
+  if (isLoadingOwnerLoyalty && selectedLoyaltyRiderId) {
+    hidden("#owner-loyalty-rider", true);
+    hidden("#owner-loyalty-rider-none", true);
+    return;
+  }
+  const matchesSelected = Boolean(rider && (!selectedLoyaltyRiderId || rider.userId === selectedLoyaltyRiderId));
+  hidden("#owner-loyalty-rider", !matchesSelected);
+  hidden("#owner-loyalty-rider-none", Boolean(rider) || Boolean(selectedLoyaltyRiderId));
+  if (!matchesSelected) return;
+  text("#owner-loyalty-rider-name", rider.displayName);
+  text("#owner-loyalty-rider-email", rider.email || t("Email not available", "Correo no disponible"));
+  text("#owner-loyalty-rider-balance", t(`Steadlane Bucks balance: ${formatCurrency(rider.bucksBalanceCents / 100, "USD")}`, `Saldo de Steadlane Bucks: ${formatCurrency(rider.bucksBalanceCents / 100, "USD")}`));
+  text("#owner-loyalty-rider-lifetime", t(`Lifetime earned ${formatCurrency(rider.lifetimeEarnedCents / 100, "USD")} · Lifetime used ${formatCurrency(rider.lifetimeRedeemedCents / 100, "USD")}`, `Ganado en total ${formatCurrency(rider.lifetimeEarnedCents / 100, "USD")} · Usado en total ${formatCurrency(rider.lifetimeRedeemedCents / 100, "USD")}`));
+  const ledger = $("#owner-loyalty-rider-ledger");
+  if (ledger) {
+    ledger.replaceChildren();
+    for (const entry of rider.ledger) ledger.append(ownerLoyaltyLedgerItem(entry));
+    ledger.hidden = rider.ledger.length === 0;
+  }
+  hidden("#owner-loyalty-rider-empty", rider.ledger.length > 0);
+}
+
+function renderOwnerLoyaltyAccounts(listSelector, emptySelector, accounts, emptyText) {
+  const list = $(listSelector);
+  if (!list) return;
+  list.replaceChildren();
+  for (const account of accounts) {
+    const item = document.createElement("li");
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "button button--quiet owner-loyalty__account-button";
+    button.dataset.ownerLoyaltySelect = account.userId;
+    if (account.userId === selectedLoyaltyRiderId) button.classList.add("is-selected");
+    const summary = `${account.displayName} · ${account.email || t("Email not available", "Correo no disponible")} · ${formatCurrency(account.bucksBalanceCents / 100, "USD")}`;
+    button.textContent = summary;
+    button.setAttribute("aria-label", t(`Select ${account.displayName}`, `Seleccionar a ${account.displayName}`));
+    item.append(button);
+    list.append(item);
+  }
+  list.hidden = accounts.length === 0;
+  if (emptySelector) {
+    hidden(emptySelector, accounts.length > 0);
+    if (emptySelector && emptyText && accounts.length === 0) text(emptySelector, emptyText);
+  }
+}
+
+function renderOwnerLoyaltySearchResults() {
+  const list = $("#owner-loyalty-search-results");
+  if (!list) return;
+  list.replaceChildren();
+  for (const account of ownerLoyaltySearchResults) {
+    const item = document.createElement("li");
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "button button--quiet owner-loyalty__account-button";
+    button.dataset.ownerLoyaltySelect = account.id;
+    if (account.id === selectedLoyaltyRiderId) button.classList.add("is-selected");
+    const displayName = account.fullName || account.email || t("Unnamed account", "Cuenta sin nombre");
+    button.textContent = `${displayName} · ${account.email || t("Email not available", "Correo no disponible")}`;
+    button.setAttribute("aria-label", t(`Select rider ${displayName}`, `Seleccionar pasajero ${displayName}`));
+    item.append(button);
+    list.append(item);
+  }
+  list.hidden = ownerLoyaltySearchResults.length === 0;
+  updateOwnerLoyaltyControls();
+}
+
+function renderOwnerLoyaltyCoupons() {
+  const list = $("#owner-loyalty-coupons-list");
+  if (!list) return;
+  const coupons = ownerLoyaltyData?.coupons || [];
+  list.replaceChildren();
+  for (const coupon of coupons) {
+    const item = document.createElement("li");
+    item.className = "owner-loyalty__coupon";
+    const info = document.createElement("div");
+    const heading = document.createElement("p");
+    heading.className = "owner-loyalty__coupon-code";
+    heading.textContent = `${coupon.code} · ${coupon.title}`;
+    const details = document.createElement("p");
+    details.className = "input-hint";
+    const parts = [loyaltyCouponDetails(coupon)];
+    parts.push(coupon.riderId
+      ? t(`Assigned to ${coupon.riderName || "a rider"}`, `Asignado a ${coupon.riderName || "un pasajero"}`)
+      : t("Public promo code", "Código promocional público"));
+    details.textContent = parts.join(" · ");
+    const meta = document.createElement("p");
+    meta.className = "input-hint";
+    meta.textContent = t(`Created ${formatOwnerOperationsTime(coupon.createdAt)} · Used ${coupon.redemptionCount} · ${coupon.status === "active" ? "Active" : "Revoked"}`, `Creado ${formatOwnerOperationsTime(coupon.createdAt)} · Usado ${coupon.redemptionCount} · ${coupon.status === "active" ? "Activo" : "Revocado"}`);
+    info.append(heading, details, meta);
+    item.append(info);
+    if (coupon.status === "active") {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "button button--quiet";
+      button.dataset.ownerLoyaltyRevoke = coupon.id;
+      button.textContent = ownerLoyaltyAction === `revoke:${coupon.id}` ? t("Revoking…", "Revocando…") : t("Revoke coupon", "Revocar cupón");
+      button.setAttribute("aria-label", t(`Revoke coupon ${coupon.code}`, `Revocar cupón ${coupon.code}`));
+      item.append(button);
+    }
+    list.append(item);
+  }
+  list.hidden = coupons.length === 0;
+  hidden("#owner-loyalty-coupons-empty", coupons.length > 0);
+  updateOwnerLoyaltyControls();
+}
+
+function renderOwnerLoyalty() {
+  if (!ownerLoyaltyData) return;
+  text("#owner-loyalty-generated", formatOwnerOperationsTime(new Date().toISOString()));
+  const rateInput = $("#owner-loyalty-earn-rate");
+  if (rateInput) rateInput.value = String(ownerLoyaltyData.earnRateBps / 100);
+  renderOwnerLoyaltyAccounts("#owner-loyalty-accounts-list", "#owner-loyalty-accounts-empty", ownerLoyaltyData.accounts, t("No riders have Steadlane Bucks activity yet.", "Ningún pasajero tiene actividad de Steadlane Bucks aún."));
+  renderOwnerLoyaltySearchResults();
+  renderOwnerLoyaltyCoupons();
+  renderOwnerLoyaltyRider();
+  updateOwnerLoyaltyControls();
+}
+
+function resetOwnerLoyaltyManager() {
+  ownerLoyaltyRequestSequence += 1;
+  ownerLoyaltySearchRequestSequence += 1;
+  ownerLoyaltyData = null;
+  isLoadingOwnerLoyalty = false;
+  ownerLoyaltyAction = null;
+  selectedLoyaltyRiderId = null;
+  ownerLoyaltySearchResults = [];
+  isLoadingOwnerLoyaltySearch = false;
+  if (ownerLoyaltyManager) ownerLoyaltyManager.open = false;
+  for (const selector of ["#owner-loyalty-accounts-list", "#owner-loyalty-search-results", "#owner-loyalty-coupons-list", "#owner-loyalty-rider-ledger"]) {
+    const list = $(selector);
+    if (!list) continue;
+    list.replaceChildren();
+    list.hidden = true;
+  }
+  for (const selector of ["#owner-loyalty-settings-form", "#owner-loyalty-bucks-form", "#owner-loyalty-coupon-form", "#owner-loyalty-search-form"]) {
+    $(selector)?.reset();
+  }
+  hidden("#owner-loyalty-rider", true);
+  hidden("#owner-loyalty-rider-empty", true);
+  hidden("#owner-loyalty-rider-none", false);
+  hidden("#owner-loyalty-accounts-empty", true);
+  hidden("#owner-loyalty-coupons-empty", true);
+  hidden("#owner-loyalty-search-status", true);
+  for (const selector of [
+    "#owner-loyalty-loading", "#owner-loyalty-error", "#owner-loyalty-status",
+    "#owner-loyalty-settings-status", "#owner-loyalty-settings-error",
+    "#owner-loyalty-bucks-status", "#owner-loyalty-bucks-error",
+    "#owner-loyalty-coupon-status", "#owner-loyalty-coupon-error",
+  ]) hidden(selector, true);
+  text("#owner-loyalty-generated", t("not yet", "aún no"));
+  updateOwnerLoyaltyControls();
+}
+
+async function loadOwnerLoyalty({ quiet = false, userId = selectedLoyaltyRiderId } = {}) {
+  if (!pricingAdmin || !loyaltyEnabled || !bookingApi || !navigator.onLine || isLoadingOwnerLoyalty) return;
+  const sequence = ++ownerLoyaltyRequestSequence;
+  isLoadingOwnerLoyalty = true;
+  updateOwnerLoyaltyControls();
+  if (!quiet) {
+    hidden("#owner-loyalty-loading", false);
+    hidden("#owner-loyalty-error", true);
+  }
+  if (userId) renderOwnerLoyaltyRider();
+  try {
+    const result = await bookingApi.adminGetLoyalty({ userId: userId || null });
+    if (sequence !== ownerLoyaltyRequestSequence || !pricingAdmin) return;
+    ownerLoyaltyData = result.loyalty;
+    hidden("#owner-loyalty-error", true);
+    renderOwnerLoyalty();
+  } catch (error) {
+    if (sequence !== ownerLoyaltyRequestSequence || !pricingAdmin) return;
+    hidden("#owner-loyalty-error", false);
+    text("#owner-loyalty-error", errorMessage(error, t("We couldn’t load Steadlane Rewards. Try again.", "No pudimos cargar Steadlane Rewards. Inténtalo de nuevo.")));
+  } finally {
+    if (sequence === ownerLoyaltyRequestSequence) {
+      isLoadingOwnerLoyalty = false;
+      hidden("#owner-loyalty-loading", true);
+      renderOwnerLoyaltyRider();
+      updateOwnerLoyaltyControls();
+    }
+  }
+}
+
+async function searchOwnerLoyaltyRiders(event) {
+  event?.preventDefault();
+  if (!pricingAdmin || !loyaltyEnabled || !bookingApi || !navigator.onLine || isLoadingOwnerLoyaltySearch) return;
+  const input = $("#owner-loyalty-search");
+  const search = input?.value.trim() || "";
+  if (search.length > 120) {
+    hidden("#owner-loyalty-search-status", false);
+    text("#owner-loyalty-search-status", t("Search terms must be 120 characters or fewer.", "Los términos de búsqueda deben tener 120 caracteres o menos."));
+    return;
+  }
+  const sequence = ++ownerLoyaltySearchRequestSequence;
+  isLoadingOwnerLoyaltySearch = true;
+  hidden("#owner-loyalty-search-status", false);
+  text("#owner-loyalty-search-status", t("Searching riders…", "Buscando pasajeros…"));
+  updateOwnerLoyaltyControls();
+  try {
+    const result = await bookingApi.listAdminAccounts({ search });
+    if (sequence !== ownerLoyaltySearchRequestSequence || !pricingAdmin) return;
+    ownerLoyaltySearchResults = result.accounts;
+    renderOwnerLoyaltySearchResults();
+    const count = result.accounts.length;
+    text("#owner-loyalty-search-status", count
+      ? t(`${count} ${count === 1 ? "rider" : "riders"} found. Select one to manage rewards.`, `${count} ${count === 1 ? "pasajero encontrado" : "pasajeros encontrados"}. Selecciona uno para gestionar recompensas.`)
+      : t("No riders match this name or email.", "Ningún pasajero coincide con este nombre o correo."));
+  } catch (error) {
+    if (sequence !== ownerLoyaltySearchRequestSequence || !pricingAdmin) return;
+    ownerLoyaltySearchResults = [];
+    renderOwnerLoyaltySearchResults();
+    text("#owner-loyalty-search-status", errorMessage(error, t("We couldn’t search riders. Try again.", "No pudimos buscar pasajeros. Inténtalo de nuevo.")));
+  } finally {
+    if (sequence === ownerLoyaltySearchRequestSequence) {
+      isLoadingOwnerLoyaltySearch = false;
+      updateOwnerLoyaltyControls();
+    }
+  }
+}
+
+function selectOwnerLoyaltyRider(userId) {
+  if (!pricingAdmin || !loyaltyEnabled || typeof userId !== "string" || !userId) return;
+  selectedLoyaltyRiderId = userId;
+  const assign = $("#owner-loyalty-coupon-assign");
+  if (assign) assign.disabled = false;
+  hidden("#owner-loyalty-rider-none", true);
+  if (ownerLoyaltyData) {
+    renderOwnerLoyaltyAccounts("#owner-loyalty-accounts-list", "#owner-loyalty-accounts-empty", ownerLoyaltyData.accounts, "");
+  }
+  renderOwnerLoyaltySearchResults();
+  renderOwnerLoyaltyRider();
+  void loadOwnerLoyalty({ userId });
+}
+
+async function saveOwnerLoyaltySettings(event) {
+  event.preventDefault();
+  if (!pricingAdmin || !loyaltyEnabled || !bookingApi || !navigator.onLine || ownerLoyaltyAction) return;
+  const raw = Number($("#owner-loyalty-earn-rate").value);
+  if (!Number.isFinite(raw) || raw < 0 || raw > 25) {
+    ownerLoyaltyFormState("#owner-loyalty-settings-status", "#owner-loyalty-settings-error", "", t("Choose an earn rate from 0% to 25%.", "Elige una tasa de ganancia de 0% a 25%."));
+    $("#owner-loyalty-earn-rate")?.focus();
+    return;
+  }
+  const earnRateBps = Math.round(raw * 100);
+  ownerLoyaltyAction = "settings";
+  updateOwnerLoyaltyControls();
+  ownerLoyaltyFormState("#owner-loyalty-settings-status", "#owner-loyalty-settings-error", t("Saving earn rate…", "Guardando tasa de ganancia…"), "");
+  try {
+    const result = await bookingApi.adminUpdateLoyaltySettings({ earnRateBps });
+    if (ownerLoyaltyData) ownerLoyaltyData.earnRateBps = result.earnRateBps;
+    ownerLoyaltyFormState("#owner-loyalty-settings-status", "#owner-loyalty-settings-error", t(`Earn rate saved at ${formatLoyaltyPercent(result.earnRateBps)}%.`, `Tasa de ganancia guardada en ${formatLoyaltyPercent(result.earnRateBps)}%.`), "");
+  } catch (error) {
+    ownerLoyaltyFormState("#owner-loyalty-settings-status", "#owner-loyalty-settings-error", "", errorMessage(error, t("We couldn’t save the earn rate. Try again.", "No pudimos guardar la tasa de ganancia. Inténtalo de nuevo.")));
+  } finally {
+    ownerLoyaltyAction = null;
+    updateOwnerLoyaltyControls();
+  }
+}
+
+async function saveOwnerLoyaltyBucks(event) {
+  event.preventDefault();
+  if (!pricingAdmin || !loyaltyEnabled || !bookingApi || !navigator.onLine || ownerLoyaltyAction) return;
+  if (!selectedLoyaltyRiderId) {
+    ownerLoyaltyFormState("#owner-loyalty-bucks-status", "#owner-loyalty-bucks-error", "", t("Select a rider before giving Steadlane Bucks.", "Selecciona un pasajero antes de dar Steadlane Bucks."));
+    return;
+  }
+  const amount = parseMoneyInputCents($("#owner-loyalty-bucks-amount").value, { allowNegative: true });
+  if (!amount.valid || amount.cents === null || amount.cents === 0 || Math.abs(amount.cents) < 100 || Math.abs(amount.cents) > 100000) {
+    ownerLoyaltyFormState("#owner-loyalty-bucks-status", "#owner-loyalty-bucks-error", "", t("Choose an amount from -$1,000 to $1,000. The smallest change is $1.00.", "Elige un monto de -$1,000 a $1,000. El cambio más pequeño es $1.00."));
+    $("#owner-loyalty-bucks-amount")?.focus();
+    return;
+  }
+  const note = $("#owner-loyalty-bucks-note").value.trim();
+  if (note.length < 2 || note.length > 140) {
+    ownerLoyaltyFormState("#owner-loyalty-bucks-status", "#owner-loyalty-bucks-error", "", t("Enter a note of 2 to 140 characters.", "Escribe una nota de 2 a 140 caracteres."));
+    $("#owner-loyalty-bucks-note")?.focus();
+    return;
+  }
+  ownerLoyaltyAction = "bucks";
+  updateOwnerLoyaltyControls();
+  ownerLoyaltyFormState("#owner-loyalty-bucks-status", "#owner-loyalty-bucks-error", t("Saving Steadlane Bucks…", "Guardando Steadlane Bucks…"), "");
+  try {
+    const result = await bookingApi.adminGrantLoyaltyBucks({ userId: selectedLoyaltyRiderId, amountCents: amount.cents, note });
+    hidden("#owner-loyalty-bucks-status", true);
+    hidden("#owner-loyalty-error", true);
+    hidden("#owner-loyalty-status", false);
+    text("#owner-loyalty-status", t(`Steadlane Bucks saved. New balance: ${formatCurrency(result.account.bucksBalanceCents / 100, "USD")}.`, `Steadlane Bucks guardados. Nuevo saldo: ${formatCurrency(result.account.bucksBalanceCents / 100, "USD")}.`));
+    $("#owner-loyalty-bucks-form")?.reset();
+    await loadOwnerLoyalty({ quiet: true, userId: selectedLoyaltyRiderId });
+  } catch (error) {
+    ownerLoyaltyFormState("#owner-loyalty-bucks-status", "#owner-loyalty-bucks-error", "", errorMessage(error, t("We couldn’t save Steadlane Bucks. Try again.", "No pudimos guardar los Steadlane Bucks. Inténtalo de nuevo.")));
+  } finally {
+    ownerLoyaltyAction = null;
+    updateOwnerLoyaltyControls();
+  }
+}
+
+async function saveOwnerLoyaltyCoupon(event) {
+  event.preventDefault();
+  if (!pricingAdmin || !loyaltyEnabled || !bookingApi || !navigator.onLine || ownerLoyaltyAction) return;
+  const title = $("#owner-loyalty-coupon-title").value.trim();
+  if (title.length < 2 || title.length > 80) {
+    ownerLoyaltyFormState("#owner-loyalty-coupon-status", "#owner-loyalty-coupon-error", "", t("Enter a coupon title of 2 to 80 characters.", "Escribe un título de cupón de 2 a 80 caracteres."));
+    $("#owner-loyalty-coupon-title")?.focus();
+    return;
+  }
+  const percentText = $("#owner-loyalty-coupon-percent").value.trim();
+  const percentOff = Number(percentText);
+  if (!/^\d{1,3}$/.test(percentText) || !Number.isInteger(percentOff) || percentOff < 1 || percentOff > 100) {
+    ownerLoyaltyFormState("#owner-loyalty-coupon-status", "#owner-loyalty-coupon-error", "", t("Enter a whole percent from 1 to 100.", "Escribe un porcentaje entero de 1 a 100."));
+    $("#owner-loyalty-coupon-percent")?.focus();
+    return;
+  }
+  const max = parseMoneyInputCents($("#owner-loyalty-coupon-max").value, { allowEmpty: true });
+  if (!max.valid || (max.cents !== null && (max.cents < 50 || max.cents > 500000))) {
+    ownerLoyaltyFormState("#owner-loyalty-coupon-status", "#owner-loyalty-coupon-error", "", t("Enter a maximum discount from $0.50 to $5,000.00, or leave it blank.", "Escribe un descuento máximo de $0.50 a $5,000.00, o déjalo en blanco."));
+    $("#owner-loyalty-coupon-max")?.focus();
+    return;
+  }
+  const min = parseMoneyInputCents($("#owner-loyalty-coupon-min").value, { allowEmpty: true });
+  if (!min.valid || (min.cents !== null && min.cents > 500000)) {
+    ownerLoyaltyFormState("#owner-loyalty-coupon-status", "#owner-loyalty-coupon-error", "", t("Enter a minimum fare from $0.00 to $5,000.00, or leave it blank.", "Escribe una tarifa mínima de $0.00 a $5,000.00, o déjala en blanco."));
+    $("#owner-loyalty-coupon-min")?.focus();
+    return;
+  }
+  const expiryRaw = $("#owner-loyalty-coupon-expiry").value;
+  let expiresAt = null;
+  if (expiryRaw) {
+    const date = new Date(expiryRaw);
+    if (!Number.isFinite(date.getTime()) || date.getTime() <= Date.now()) {
+      ownerLoyaltyFormState("#owner-loyalty-coupon-status", "#owner-loyalty-coupon-error", "", t("Choose a future expiry date for this coupon.", "Elige una fecha de vencimiento futura para este cupón."));
+      $("#owner-loyalty-coupon-expiry")?.focus();
+      return;
+    }
+    expiresAt = date.toISOString();
+  }
+  const codeRaw = $("#owner-loyalty-coupon-code-input").value.trim().toUpperCase();
+  if (codeRaw && !LOYALTY_COUPON_CODE_PATTERN.test(codeRaw)) {
+    ownerLoyaltyFormState("#owner-loyalty-coupon-status", "#owner-loyalty-coupon-error", "", t("Use 4 to 24 letters, numbers, dashes, or underscores for the coupon code.", "Usa de 4 a 24 letras, números, guiones o guiones bajos para el código del cupón."));
+    $("#owner-loyalty-coupon-code-input")?.focus();
+    return;
+  }
+  const assign = $("#owner-loyalty-coupon-assign")?.checked === true && selectedLoyaltyRiderId ? selectedLoyaltyRiderId : null;
+  ownerLoyaltyAction = "coupon";
+  updateOwnerLoyaltyControls();
+  ownerLoyaltyFormState("#owner-loyalty-coupon-status", "#owner-loyalty-coupon-error", t("Creating coupon…", "Creando cupón…"), "");
+  try {
+    const result = await bookingApi.adminCreateLoyaltyCoupon({
+      riderId: assign,
+      title,
+      percentOff,
+      maxDiscountCents: max.cents,
+      minFareCents: min.cents ?? 0,
+      expiresAt,
+      code: codeRaw || null,
+    });
+    hidden("#owner-loyalty-error", true);
+    hidden("#owner-loyalty-status", false);
+    const audience = result.coupon.riderId
+      ? t(`Assigned to ${result.coupon.riderName || "the selected rider"}`, `Asignado a ${result.coupon.riderName || "el pasajero seleccionado"}`)
+      : t("Public promo code", "Código promocional público");
+    text("#owner-loyalty-status", t(`Coupon ${result.coupon.code} created. ${audience}.`, `Cupón ${result.coupon.code} creado. ${audience}.`));
+    ownerLoyaltyFormState("#owner-loyalty-coupon-status", "#owner-loyalty-coupon-error", t(`Coupon ${result.coupon.code} created.`, `Cupón ${result.coupon.code} creado.`), "");
+    $("#owner-loyalty-coupon-form")?.reset();
+    await loadOwnerLoyalty({ quiet: true, userId: selectedLoyaltyRiderId });
+  } catch (error) {
+    ownerLoyaltyFormState("#owner-loyalty-coupon-status", "#owner-loyalty-coupon-error", "", errorMessage(error, t("We couldn’t create the coupon. Check the details and try again.", "No pudimos crear el cupón. Revisa los datos e inténtalo de nuevo.")));
+  } finally {
+    ownerLoyaltyAction = null;
+    updateOwnerLoyaltyControls();
+  }
+}
+
+async function revokeOwnerLoyaltyCoupon(button) {
+  const couponId = button?.dataset.ownerLoyaltyRevoke;
+  if (!couponId || !pricingAdmin || !loyaltyEnabled || !bookingApi || !navigator.onLine || ownerLoyaltyAction) return;
+  ownerLoyaltyAction = `revoke:${couponId}`;
+  updateOwnerLoyaltyControls();
+  renderOwnerLoyaltyCoupons();
+  hidden("#owner-loyalty-error", true);
+  hidden("#owner-loyalty-status", false);
+  text("#owner-loyalty-status", t("Revoking coupon…", "Revocando cupón…"));
+  try {
+    await bookingApi.adminRevokeLoyaltyCoupon({ couponId });
+    text("#owner-loyalty-status", t("Coupon revoked. It can no longer be applied to a ride.", "Cupón revocado. Ya no se puede aplicar a un viaje."));
+    await loadOwnerLoyalty({ quiet: true, userId: selectedLoyaltyRiderId });
+  } catch (error) {
+    hidden("#owner-loyalty-status", true);
+    hidden("#owner-loyalty-error", false);
+    text("#owner-loyalty-error", errorMessage(error, t("We couldn’t revoke this coupon. Try again.", "No pudimos revocar este cupón. Inténtalo de nuevo.")));
+  } finally {
+    ownerLoyaltyAction = null;
+    updateOwnerLoyaltyControls();
+    renderOwnerLoyaltyCoupons();
+  }
+}
+
 async function reviewOwnerCashAppPayment(button) {
   const action = button?.dataset.ownerCashAppAction;
   const kind = button?.dataset.ownerCashAppKind;
@@ -6744,7 +7733,15 @@ async function loadHistory({ quiet = false } = {}) {
       fragment.querySelector("[data-history-status]").textContent = historyStatus(booking.status, booking.driverOnOtherRideAt);
       displayTravelTime(fragment.querySelector("[data-travel-meter]"), booking);
       if (currentBooking?.id === booking.id) displayTravelTime($("#booking-meter"), booking);
-      fragment.querySelector("[data-history-total]").textContent = formatCurrency(booking.fareTotal, booking.currency);
+      const historyTotal = fragment.querySelector("[data-history-total]");
+      const historyDueCents = Number.isFinite(booking.amountDueCents) ? booking.amountDueCents : null;
+      if (historyDueCents !== null && booking.loyaltyDiscountCents > 0) {
+        historyTotal.textContent = t(`${formatCurrency(historyDueCents / 100, booking.currency)} after rewards (fare ${formatCurrency(booking.fareTotal, booking.currency)})`, `${formatCurrency(historyDueCents / 100, booking.currency)} después de recompensas (tarifa ${formatCurrency(booking.fareTotal, booking.currency)})`);
+      } else if (historyDueCents !== null) {
+        historyTotal.textContent = formatCurrency(historyDueCents / 100, booking.currency);
+      } else {
+        historyTotal.textContent = formatCurrency(booking.fareTotal, booking.currency);
+      }
       fragment.querySelector("[data-history-payment]").textContent = historyPaymentCopy(booking);
       const historyItem = fragment.querySelector("li");
       historyItem.dataset.bookingId = booking.id;
@@ -6865,6 +7862,10 @@ function rideReceiptText(booking) {
     t(`Passengers: ${booking.passengerCount}`, `Pasajeros: ${booking.passengerCount}`),
     booking.driverName ? t(`Driver: ${booking.driverName}`, `Conductor: ${booking.driverName}`) : null,
     t(`Original fare: ${formatCurrency(booking.fareTotal, booking.currency)}`, `Tarifa original: ${formatCurrency(booking.fareTotal, booking.currency)}`),
+    ...(Number.isSafeInteger(booking.loyaltyDiscountCents) && booking.loyaltyDiscountCents > 0 ? [
+      t(`Rewards discount: −${formatCurrency(booking.loyaltyDiscountCents / 100, booking.currency)}`, `Descuento de recompensas: −${formatCurrency(booking.loyaltyDiscountCents / 100, booking.currency)}`),
+      t(`Amount due with rewards: ${formatCurrency((Number.isSafeInteger(booking.amountDueCents) ? booking.amountDueCents : Math.max(0, Math.round(Number(booking.fareTotal) * 100) - booking.loyaltyDiscountCents)) / 100, booking.currency)}`, `Monto a pagar con recompensas: ${formatCurrency((Number.isSafeInteger(booking.amountDueCents) ? booking.amountDueCents : Math.max(0, Math.round(Number(booking.fareTotal) * 100) - booking.loyaltyDiscountCents)) / 100, booking.currency)}`),
+    ] : []),
     ...(booking.extraTime && booking.status === "completed" ? [
       t(`Extra travel after grace: ${elapsedLabel(booking.extraSeconds)} at $0.30/min · ${formatCurrency(booking.extraCents / 100, booking.currency)}`, `Recorrido extra después de la cortesía: ${elapsedLabel(booking.extraSeconds)} a $0.30/min · ${formatCurrency(booking.extraCents / 100, booking.currency)}`),
       t(`Fare with extra time: ${formatCurrency(booking.fareTotal + booking.extraCents / 100, booking.currency)}`, `Tarifa con tiempo extra: ${formatCurrency(booking.fareTotal + booking.extraCents / 100, booking.currency)}`),
@@ -7511,7 +8512,7 @@ async function saveHistoryPlace() {
     return;
   }
   if (!bookingApi) {
-    setFormError(errorEl, t("Saved places are not ready yet. Try again in a moment.", "Los lugares guardados aún no están listos. Inténtalo en un momento."));
+    setFormError(errorEl, t("Favorite places are not ready yet. Try again in a moment.", "Los lugares favoritos aún no están listos. Inténtalo en un momento."));
     return;
   }
   historyPlaceSaveBusy = true;
@@ -7532,7 +8533,7 @@ async function saveHistoryPlace() {
       return;
     }
     setSavedPlacesStatus(result.updated
-      ? t(`Updated saved place “${result.place.name}”.`, `Se actualizó el lugar guardado “${result.place.name}”.`)
+      ? t(`Updated favorite “${result.place.name}”.`, `Se actualizó el favorito “${result.place.name}”.`)
       : t(`Saved “${result.place.name}”.`, `Se guardó “${result.place.name}”.`));
     const row = [...$$("#history-list .history-item")].find((item) => item.dataset.bookingId === request.bookingId);
     const rowStatus = row?.querySelector("[data-history-place-status]");
@@ -7826,9 +8827,17 @@ function driverStatus(status) {
   return labels[String(status || "").toLowerCase()] || t("Status unavailable", "Estado no disponible");
 }
 
+function driverPassengerDueCents(booking) {
+  if (Number.isFinite(booking?.amountDueCents)) return booking.amountDueCents;
+  const fare = Number(booking?.fareTotal);
+  return Number.isFinite(fare) ? Math.round(fare * 100) : null;
+}
+
 function driverPaymentCopy(booking) {
   const method = booking?.paymentMethod;
   const status = booking?.paymentStatus;
+  const dueCents = driverPassengerDueCents(booking);
+  const dueLabel = dueCents === null ? "" : formatCurrency(dueCents / 100, booking?.currency || "USD");
   if (status === "reconciliation_required") return t("A Stripe payment needs review. Do not collect another payment; contact Steadlane.", "Un pago de Stripe necesita revisión. No cobres otro pago; contacta a Steadlane.");
   if (method === "card") {
     if (status === "authorized") return t("Card hold confirmed. Accepting this ride starts the charge.", "Retención de tarjeta confirmada. Aceptar este viaje inicia el cobro.");
@@ -7839,6 +8848,17 @@ function driverPaymentCopy(booking) {
     if (status === "paid") return t("Stripe confirmed the card charge.", "Stripe confirmó el cobro a la tarjeta.");
     return t("Card payment status is being checked.", "Se está revisando el estado del pago con tarjeta.");
   }
+  if (method === "cash") {
+    if (status === "received") return t("Cash payment received.", "Pago en efectivo recibido.");
+    if (status === "cancelled") return t("This cash ride was cancelled. Any late cancellation fee is charged to the passenger’s backup card.", "Este viaje en efectivo fue cancelado. Cualquier cargo por cancelación tardía se cobra a la tarjeta de respaldo del pasajero.");
+    return t(`Collect ${dueLabel} in cash from the passenger on arrival. A verified backup card is on file for late cancellation fees.`, `Cobra ${dueLabel} en efectivo al pasajero al llegar. Hay una tarjeta de respaldo verificada registrada para cargos por cancelación tardía.`);
+  }
+  if (method === "wallet") return t("Paid from the passenger’s Steadlane Wallet. Do not collect a separate payment.", "Pagado con la Steadlane Wallet del pasajero. No cobres un pago separado.");
+  if (method === "paypal" || method === "venmo") {
+    const provider = method === "paypal" ? "PayPal" : "Venmo";
+    return t(`Paid through ${provider}. Do not collect a separate payment.`, `Pagado por ${provider}. No cobres un pago separado.`);
+  }
+  if (method === "cash_app") return t("Paid through Cash App and verified by Steadlane. Do not collect a separate payment.", "Pagado por Cash App y verificado por Steadlane. No cobres un pago separado.");
   return t("This ride has an unsupported payment method. Do not collect a separate payment; contact Steadlane.", "Este viaje tiene un método de pago no admitido. No cobres un pago separado; contacta a Steadlane.");
 }
 
@@ -8224,7 +9244,10 @@ function renderDriverBookings(bookings) {
     const mapShell = fragment.querySelector("[data-driver-request-map-shell]");
     if (mapShell) mapShell.hidden = true;
     displayTravelTime(fragment.querySelector("[data-travel-meter]"), booking, false);
-    fragment.querySelector("[data-request-total]").textContent = formatCurrency(booking.fareTotal, booking.currency);
+    const requestDueCents = driverPassengerDueCents(booking);
+    fragment.querySelector("[data-request-total]").textContent = requestDueCents === null
+      ? formatCurrency(booking.fareTotal, booking.currency)
+      : `${formatCurrency(requestDueCents / 100, booking.currency)}${booking.loyaltyDiscountCents > 0 ? t(` (was ${formatCurrency(booking.fareTotal, booking.currency)})`, ` (antes ${formatCurrency(booking.fareTotal, booking.currency)})`) : ""}`;
     fragment.querySelector("[data-request-payment]").textContent = driverPaymentCopy(booking);
 
     const feedback = fragment.querySelector("[data-request-feedback]");
@@ -8488,7 +9511,9 @@ function showDriverOfferDialog(bookings) {
     const tripCopy = Number.isFinite(tripMiles) && Number.isFinite(tripMinutes)
       ? t(`${tripMiles.toFixed(1)} mi · ${Math.round(tripMinutes)} min trip`, `${tripMiles.toFixed(1)} mi · ${Math.round(tripMinutes)} min de viaje`)
       : t("Trip distance unavailable", "Distancia del viaje no disponible");
-    meta.textContent = ` · ${formatCurrency(booking.fareTotal, booking.currency)} ${t("passenger fare", "tarifa del pasajero")} · ${tripCopy}`;
+    const dialogDueCents = driverPassengerDueCents(booking);
+    const dialogFareLabel = dialogDueCents === null ? formatCurrency(booking.fareTotal, booking.currency) : formatCurrency(dialogDueCents / 100, booking.currency);
+    meta.textContent = ` · ${dialogFareLabel} ${t("passenger fare", "tarifa del pasajero")}${booking.loyaltyDiscountCents > 0 ? t(" after rewards", " después de recompensas") : ""} · ${tripCopy}`;
     item.append(meta);
     const estimatePay = driverRouteEstimates.get(booking.id)?.offer;
     const offerPay = estimatePay || booking.offerBase || null;
@@ -8584,7 +9609,7 @@ async function loadDriverQueue({ quiet = false } = {}) {
           const body = newOffers.length === 1
             ? totalCopy
               ? t(`Est. take-home ${totalCopy.total}. ${totalCopy.totalNote} ${trip} trip · Pickup at ${first.pickupLabel || "the pickup point"}. Open Steadlane to review and respond.`, `Pago neto est. ${totalCopy.total}. ${totalCopy.totalNote} Viaje de ${trip} · Recogida en ${first.pickupLabel || "el punto de recogida"}. Abre Steadlane para revisar y responder.`)
-              : t(`Passenger fare ${formatCurrency(first.fareTotal, first.currency)} · ${trip} trip · Pickup at ${first.pickupLabel || "the pickup point"}. Open Steadlane to review and respond.`, `Tarifa del pasajero ${formatCurrency(first.fareTotal, first.currency)} · viaje de ${trip} · Recogida en ${first.pickupLabel || "el punto de recogida"}. Abre Steadlane para revisar y responder.`)
+              : t(`Passenger fare ${formatCurrency((driverPassengerDueCents(first) ?? Math.round(Number(first.fareTotal) * 100)) / 100, first.currency)}${first.loyaltyDiscountCents > 0 ? " after rewards" : ""} · ${trip} trip · Pickup at ${first.pickupLabel || "the pickup point"}. Open Steadlane to review and respond.`, `Tarifa del pasajero ${formatCurrency((driverPassengerDueCents(first) ?? Math.round(Number(first.fareTotal) * 100)) / 100, first.currency)}${first.loyaltyDiscountCents > 0 ? " después de recompensas" : ""} · viaje de ${trip} · Recogida en ${first.pickupLabel || "el punto de recogida"}. Abre Steadlane para revisar y responder.`)
             : t(`${newOffers.length} new ride requests. Open Steadlane to review and respond.`, `${newOffers.length} solicitudes de viaje nuevas. Abre Steadlane para revisar y responder.`);
           sendRideNotification(title, body, `steadlane-offer-${first.id}`, "/#driver-panel");
         }
@@ -9987,6 +11012,7 @@ async function initializeApplication() {
     weeklyBookingsEnabled = configuration.weeklyBookingsEnabled === true && bookingRequestsEnabled && stripePaymentsOpen();
     walletEnabled = configuration.walletEnabled === true;
     cashRidesEnabled = configuration.cashRidesEnabled === true;
+    loyaltyEnabled = configuration.loyaltyEnabled === true;
     directPaymentsEnabled = configuration.directPaymentsEnabled === true;
     paypalEnabled = configuration.paypalEnabled === true;
     venmoEnabled = configuration.venmoEnabled === true;
@@ -10005,6 +11031,7 @@ async function initializeApplication() {
     accountConfigurationUnavailable = true;
     walletEnabled = false;
     cashRidesEnabled = false;
+    loyaltyEnabled = false;
     directPaymentsEnabled = false;
     paypalEnabled = false;
     venmoEnabled = false;
@@ -10089,6 +11116,8 @@ function updateNetworkState() {
   updateOwnerAccountControls();
   updateOwnerOperationsControls();
   updateOwnerCashAppControls();
+  updateOwnerLoyaltyControls();
+  updateLoyaltyBookingControls();
   const accountExportButton = $("#account-export-button");
   if (accountExportButton) accountExportButton.disabled = !navigator.onLine || isExportingAccount;
   if (shareTripButton && !shareTripButton.hidden) shareTripButton.disabled = !navigator.onLine;
@@ -10195,7 +11224,47 @@ paymentMethodSelect.addEventListener("change", () => {
   updatePaymentMethodCopy();
   if (currentQuote) updateQuoteActions(currentQuote);
   setFormError(rideFormError, "");
+  if (paymentMethodSelect.value === "cash" && signedInRole && navigator.onLine) {
+    void loadWalletData({ quiet: true }).then(() => {
+      updatePaymentMethodCopy();
+      if (currentQuote) updateQuoteActions(currentQuote);
+    });
+  }
 });
+$("#loyalty-use-bucks")?.addEventListener("change", handleLoyaltySelectionChange);
+$("#loyalty-coupon-code")?.addEventListener("input", handleLoyaltySelectionChange);
+$("#loyalty-apply-button")?.addEventListener("click", () => void applyLoyaltyRewards());
+$("#loyalty-remove-button")?.addEventListener("click", () => {
+  const useBucks = $("#loyalty-use-bucks");
+  if (useBucks) useBucks.checked = false;
+  const couponInput = $("#loyalty-coupon-code");
+  if (couponInput) couponInput.value = "";
+  resetLoyaltyPreview();
+  const summary = $("#loyalty-booking-summary");
+  if (summary) {
+    summary.hidden = true;
+    summary.textContent = "";
+  }
+  hidden("#loyalty-booking-error", true);
+  hidden("#loyalty-booking-status", true);
+  updateLoyaltyBookingControls();
+});
+$("#loyalty-coupon-chips")?.addEventListener("click", (event) => {
+  const button = event.target.closest("[data-loyalty-coupon-code]");
+  if (!button || button.disabled) return;
+  const input = $("#loyalty-coupon-code");
+  if (input) input.value = button.dataset.loyaltyCouponCode;
+  resetLoyaltyPreview();
+  hidden("#loyalty-booking-error", true);
+  hidden("#loyalty-booking-status", true);
+  void applyLoyaltyRewards();
+});
+$("#rewards-coupons-list")?.addEventListener("click", (event) => {
+  const button = event.target.closest("[data-rewards-use-coupon]");
+  if (button && !button.disabled) useRewardsCoupon(button.dataset.rewardsUseCoupon);
+});
+$("#rewards-refresh")?.addEventListener("click", () => void loadLoyalty());
+$("#rewards-retry")?.addEventListener("click", () => void loadLoyalty());
 $("#wallet-topup-button").addEventListener("click", () => void startWalletTopup());
 $("#add-backup-card-button").addEventListener("click", () => void startBackupCardSetup());
 $("#backup-card-form").addEventListener("submit", (event) => void submitBackupCardSetup(event));
@@ -10876,6 +11945,11 @@ savedPlacesList?.addEventListener("click", (event) => {
   applySavedPlace(button.dataset.savedPlaceAction, Number(button.dataset.savedPlaceIndex));
 });
 savedPlaceShortcutsList?.addEventListener("click", (event) => {
+  const addButton = event.target.closest("[data-saved-place-add]");
+  if (addButton) {
+    openSavedPlaceForm({ prefillLabel: addButton.dataset.savedPlaceAdd === "home" ? "Home" : "Work" });
+    return;
+  }
   const button = event.target.closest("[data-saved-place-shortcut]");
   if (!button) return;
   applySavedPlace("destination", Number(button.dataset.savedPlaceShortcut));
@@ -10911,6 +11985,24 @@ $("#owner-cash-app-refresh")?.addEventListener("click", () => void loadOwnerCash
 $("#owner-cash-app-list")?.addEventListener("click", (event) => {
   const button = event.target.closest("[data-owner-cash-app-action]");
   if (button && !button.disabled) void reviewOwnerCashAppPayment(button);
+});
+ownerLoyaltyManager?.addEventListener("toggle", () => {
+  if (ownerLoyaltyManager.open && pricingAdmin && loyaltyEnabled) void loadOwnerLoyalty();
+});
+$("#owner-loyalty-refresh")?.addEventListener("click", () => void loadOwnerLoyalty({ userId: selectedLoyaltyRiderId }));
+$("#owner-loyalty-settings-form")?.addEventListener("submit", (event) => void saveOwnerLoyaltySettings(event));
+$("#owner-loyalty-search-form")?.addEventListener("submit", (event) => void searchOwnerLoyaltyRiders(event));
+for (const selector of ["#owner-loyalty-search-results", "#owner-loyalty-accounts-list"]) {
+  $(selector)?.addEventListener("click", (event) => {
+    const button = event.target.closest("[data-owner-loyalty-select]");
+    if (button && !button.disabled) selectOwnerLoyaltyRider(button.dataset.ownerLoyaltySelect);
+  });
+}
+$("#owner-loyalty-bucks-form")?.addEventListener("submit", (event) => void saveOwnerLoyaltyBucks(event));
+$("#owner-loyalty-coupon-form")?.addEventListener("submit", (event) => void saveOwnerLoyaltyCoupon(event));
+$("#owner-loyalty-coupons-list")?.addEventListener("click", (event) => {
+  const button = event.target.closest("[data-owner-loyalty-revoke]");
+  if (button && !button.disabled) void revokeOwnerLoyaltyCoupon(button);
 });
 window.addEventListener("error", (event) => {
   if (event?.message) trackClientError(event.message, event.filename || "");
