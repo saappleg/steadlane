@@ -17,6 +17,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.Divider
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -71,6 +72,7 @@ import now.steadlane.app.data.RouteGeometry
 import now.steadlane.app.data.RoutePoint
 import now.steadlane.app.data.RouteQuote
 import now.steadlane.app.data.RouteStop
+import now.steadlane.app.data.SteadlaneApi
 import now.steadlane.app.ui.components.AddressEndpoint
 import now.steadlane.app.ui.components.AddressLookup
 import now.steadlane.app.ui.components.BrandLockup
@@ -1047,6 +1049,7 @@ private fun CustomerDispatchRequestSection(
     var paymentIntent by remember(quote.id) { mutableStateOf<PaymentIntentDetails?>(null) }
     var paymentBookingId by rememberSaveable(quote.id) { mutableStateOf<String?>(null) }
     var requestError by remember(quote.id) { mutableStateOf<String?>(null) }
+    var termsAccepted by rememberSaveable(quote.id) { mutableStateOf(false) }
     var idempotencyKey by rememberSaveable(quote.id) { mutableStateOf(UUID.randomUUID().toString()) }
 
     suspend fun loadDirectory() {
@@ -1317,10 +1320,31 @@ private fun CustomerDispatchRequestSection(
                 )
             }
             requestError?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium) }
+            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Checkbox(checked = termsAccepted, onCheckedChange = { termsAccepted = it })
+                Text(
+                    trNow(
+                        "I agree to the Service terms and the cancellation and refund policy.",
+                        "Acepto los Términos del servicio y la política de cancelación y reembolso.",
+                    ),
+                    style = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+            Text(
+                trNow(
+                    "Late cancellation after a driver starts pickup costs 50% of the fare. A driver cancellation gives a full refund. Fares are in US dollars. Service terms: steadlane.now/terms#cancellation-and-refunds · Privacy Policy: steadlane.now/privacy",
+                    "La cancelación tardía después de que un conductor inicia el trayecto de recogida cuesta el 50% de la tarifa. Si el conductor cancela, recibes un reembolso completo. Las tarifas están en dólares estadounidenses. Términos del servicio: steadlane.now/terms#cancellation-and-refunds · Política de Privacidad: steadlane.now/privacy",
+                ),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
             Button(
             onClick = {
                 if (!quoteIsCurrent) {
                     requestError = trNow("Get a current, complete route estimate before requesting this ride.", "Obtén una estimación de ruta actual y completa antes de solicitar este viaje.")
+                } else if (!termsAccepted) {
+                    requestError = trNow("Agree to the Service terms before requesting this ride.", "Acepta los Términos del servicio antes de solicitar este viaje.")
                 } else {
                     requestRunning = true
                     requestError = null
@@ -1331,8 +1355,11 @@ private fun CustomerDispatchRequestSection(
                                 idempotencyKey = idempotencyKey,
                                 paymentMethod = "card",
                                 requestedDriverId = selectedDriverId,
+                                termsAccepted = termsAccepted,
+                                termsVersion = SteadlaneApi.BOOKING_TERMS_VERSION,
                             )
                             idempotencyKey = UUID.randomUUID().toString()
+                            termsAccepted = false
                             paymentBookingId = booking.id
                             try {
                                 paymentIntent = graph.api.createBookingPaymentIntent(booking.id)
@@ -1350,7 +1377,7 @@ private fun CustomerDispatchRequestSection(
                     }
                 }
             },
-            enabled = !requestRunning && paymentIntent == null && paymentBookingId == null && quoteIsCurrent,
+            enabled = !requestRunning && paymentIntent == null && paymentBookingId == null && quoteIsCurrent && termsAccepted,
             modifier = Modifier.fillMaxWidth().height(52.dp),
             ) { Text(if (requestRunning) trNow("Preparing secure authorization…", "Preparando autorización segura…") else trNow("Request and authorize ride", "Solicitar y autorizar viaje")) }
             paymentBookingId?.let { rideId ->

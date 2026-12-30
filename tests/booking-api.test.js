@@ -291,6 +291,8 @@ test("booking API supports driver preferences, directory opt-in, owner rates, an
     idempotencyKey: "idem-test",
     paymentMethod: "card",
     requestedDriverId: DRIVER_ID,
+    termsAccepted: true,
+    termsVersion: "2026-12-28",
   });
 
   assert.equal(profile.pricingAdmin, true);
@@ -347,6 +349,8 @@ test("booking API supports driver preferences, directory opt-in, owner rates, an
     idempotencyKey: "idem-test",
     paymentMethod: "card",
     requestedDriverId: DRIVER_ID,
+    termsAccepted: true,
+    termsVersion: "2026-12-28",
   });
 });
 
@@ -359,8 +363,10 @@ test("booking API validates favorite bounds, directory names, and driver identif
     visible: true, displayName: " ", hometown: "Cincinnati", languages: ["English"],
     vehicle: { make: "Honda", model: "Accord", color: "Blue" }, drivingStory: "", licensePlate: "ABC1234",
   }), /display name/);
-  await assert.rejects(() => api.createBooking({ quoteId: "q", idempotencyKey: "i", paymentMethod: "tap_to_pay", requestedDriverId: DRIVER_ID }), /Choose an available payment method/);
-  await assert.rejects(() => api.createBooking({ quoteId: "q", idempotencyKey: "i", paymentMethod: "card", requestedDriverId: "bad" }), /valid preferred driver/);
+  await assert.rejects(() => api.createBooking({ quoteId: "q", idempotencyKey: "i", paymentMethod: "card", termsVersion: "2026-12-28" }), /Agree to the Service terms/);
+  await assert.rejects(() => api.createBooking({ quoteId: "q", idempotencyKey: "i", paymentMethod: "card", termsAccepted: true, termsVersion: "current" }), /Agree to the Service terms/);
+  await assert.rejects(() => api.createBooking({ quoteId: "q", idempotencyKey: "i", paymentMethod: "tap_to_pay", requestedDriverId: DRIVER_ID, termsAccepted: true, termsVersion: "2026-12-28" }), /Choose an available payment method/);
+  await assert.rejects(() => api.createBooking({ quoteId: "q", idempotencyKey: "i", paymentMethod: "card", requestedDriverId: "bad", termsAccepted: true, termsVersion: "2026-12-28" }), /valid preferred driver/);
 });
 
 test("booking API blocks weekly ride requests before network access", async (t) => {
@@ -844,8 +850,11 @@ test("booking API rejects unknown single ride payment methods before network acc
   });
   const api = createBookingApi({ getAccessToken: async () => "android-test-token" });
   await assert.rejects(() => api.createBooking({
-    quoteId: BOOKING_ID, idempotencyKey: EVENT_ID, paymentMethod: "tap_to_pay",
+    quoteId: BOOKING_ID, idempotencyKey: EVENT_ID, paymentMethod: "tap_to_pay", termsAccepted: true, termsVersion: "2026-12-28",
   }), /Choose an available payment method/);
+  await assert.rejects(() => api.createBooking({
+    quoteId: BOOKING_ID, idempotencyKey: EVENT_ID, paymentMethod: "card",
+  }), /Agree to the Service terms/);
   assert.equal(fetchCalls, 0);
 });
 
@@ -947,7 +956,7 @@ test("booking API exposes safety, email receipt, account export, and owner opera
       case "/api/admin/operations":
         return jsonResponse({ operations: {
           generatedAt: "2026-12-27T10:00:00.000Z",
-          counts: { activeRides: 1, pendingRequests: 0, paymentReview: 1, failedExtraTime: 1, tipReconciliations: 1 },
+          counts: { activeRides: 1, pendingRequests: 0, paymentReview: 1, failedExtraTime: 1, tipReconciliations: 1, paymentRiskEvents: 1 },
           activeRides: [{
             id: BOOKING_ID, status: "in_progress", pickupLabel: "Pickup", destinationLabel: "Destination",
             pickupAt: "2026-12-27T11:00:00.000Z", paymentStatus: "authorized", paymentMethod: "card",
@@ -964,6 +973,11 @@ test("booking API exposes safety, email receipt, account export, and owner opera
           tipReconciliations: [{
             id: DRIVER_ID, bookingId: BOOKING_ID, amountCents: 500, currency: "USD",
             status: "reconciliation_required", createdAt: "2026-12-27T09:20:00.000Z",
+          }],
+          paymentRiskEvents: [{
+            id: "dp_steadlane001", kind: "dispute", bookingId: BOOKING_ID, status: "needs_response",
+            reason: "fraudulent", amountCents: 2450, currency: "USD",
+            evidenceDueBy: "2027-01-03T09:00:00.000Z", updatedAt: "2026-12-27T09:30:00.000Z",
           }],
         } });
       case "/api/admin/operations/retry":
@@ -994,6 +1008,10 @@ test("booking API exposes safety, email receipt, account export, and owner opera
   assert.equal(operations.operations.paymentReview[0].label, "Card capture needs review");
   assert.equal(operations.operations.failedExtraTime[0].amountCents, 300);
   assert.equal(operations.operations.tipReconciliations[0].status, "reconciliation_required");
+  assert.equal(operations.operations.counts.paymentRiskEvents, 1);
+  assert.equal(operations.operations.paymentRiskEvents[0].id, "dp_steadlane001");
+  assert.equal(operations.operations.paymentRiskEvents[0].kind, "dispute");
+  assert.equal(operations.operations.paymentRiskEvents[0].status, "needs_response");
   assert.deepEqual(retry, { result: { job: "tip_transfers", processed: 2 } });
   assert.deepEqual(requests.map(({ url, method }) => [url.pathname, method]), [
     [`/api/bookings/${BOOKING_ID}/safety`, "GET"],

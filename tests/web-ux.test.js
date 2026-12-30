@@ -18,7 +18,7 @@ test("every precached shell script has one matching version in the service worke
   }
   const expected = {
     "auth.js": "32",
-    "booking-api.js": "31",
+    "booking-api.js": "33",
     "map.js": "35",
     "travel-time.js": "32",
     "pricing.js": "33",
@@ -30,11 +30,19 @@ test("every precached shell script has one matching version in the service worke
     assert.ok(app.includes(`from "./${file}?v=32"`), `app.js imports versioned ${file}`);
   }
   assert.ok(app.includes('from "./map.js?v=35"'), "app.js imports versioned map.js");
-  assert.ok(app.includes('from "./booking-api.js?v=31"'));
+  assert.ok(app.includes('from "./booking-api.js?v=33"'));
   assert.ok(app.includes('from "./i18n.js"'));
-  assert.ok(sw.includes('const CACHE_NAME = "steadlane-shell-v49";'));
-  assert.ok(sw.includes('"/src/app.js?v=48"'));
+  assert.ok(sw.includes('const CACHE_NAME = "steadlane-shell-v52";'));
+  assert.ok(sw.includes('"/src/app.js?v=51"'));
   assert.ok(sw.includes('"/src/styles.css?v=35"'));
+});
+
+test("the web app and the Worker enforce the same checkout terms version", async () => {
+  const [app, worker] = await Promise.all([source("src/app.js"), source("src/worker.js")]);
+  const appVersion = /const TERMS_VERSION = "(\d{4}-\d{2}-\d{2})";/.exec(app)?.[1];
+  const workerVersion = /const TERMS_VERSION = "(\d{4}-\d{2}-\d{2})";/.exec(worker)?.[1];
+  assert.ok(appVersion, "app.js defines TERMS_VERSION");
+  assert.equal(workerVersion, appVersion, "worker.js and app.js must use the same TERMS_VERSION");
 });
 
 test("driver payment copy covers every payment method and owner tools stay out of Driver mode", async () => {

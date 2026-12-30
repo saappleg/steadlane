@@ -31,6 +31,7 @@ function makeEnv(overrides = {}) {
     ROUTE_RATE_LIMITER: { limit: async () => ({ success: true }) },
     MAP_TILE_RATE_LIMITER: { limit: async () => ({ success: true }) },
     SUPPORT_RATE_LIMITER: { limit: async () => ({ success: true }) },
+    BOOKING_RATE_LIMITER: { limit: async () => ({ success: true }) },
     ASSETS: {
       fetch() {
         throw new Error("Unexpected static asset request in Worker API test.");
@@ -1803,6 +1804,17 @@ test("booking creation atomically saves payment method and requested-driver disp
         payment_status: "authorization_pending", dispatch_status: "waiting",
       } });
     }
+    if (url.origin === SUPABASE_URL && url.pathname === "/rest/v1/rpc/record_booking_terms_consent") {
+      assert.equal(method, "POST");
+      assert.equal(headers.get("authorization"), `Bearer ${USER_TOKEN}`);
+      assert.deepEqual(JSON.parse(init.body), {
+        p_booking_id: bookingId,
+        p_terms_version: "2026-12-28",
+        p_ip: null,
+        p_email: "passenger@example.test",
+      });
+      return jsonResponse({ recorded: true, firstAcceptance: true });
+    }
     if (url.origin === SUPABASE_URL && url.pathname === "/rest/v1/booking_contacts") {
       assert.equal(headers.get("authorization"), `Bearer ${USER_TOKEN}`);
       return jsonResponse([{ booking_id: bookingId, passenger_name: "Passenger Example", passenger_phone: "+1 555 0100" }]);
@@ -1819,7 +1831,7 @@ test("booking creation atomically saves payment method and requested-driver disp
     apiRequest("/api/bookings", {
       method: "POST",
       headers: { authorization: `Bearer ${USER_TOKEN}` },
-      body: { quoteId, idempotencyKey, paymentMethod: "card", requestedDriverId },
+      body: { quoteId, idempotencyKey, paymentMethod: "card", requestedDriverId, termsAccepted: true, termsVersion: "2026-12-28" },
     }),
     makeEnv({
       BOOKING_ENABLED: "true", STRIPE_REFUNDS_ENABLED: "true", STRIPE_PAYMENTS_ENABLED: "true", STRIPE_SECRET_KEY,
@@ -2051,6 +2063,70 @@ test("passenger ride history returns saved payment status without reading privat
   ]);
 });
 
+test("passenger ride history marks a pending Cash App receipt as waiting for verification", async (t) => {
+  const pendingBookingId = "22222222-2222-4222-8222-222222222222";
+  const unpaidBookingId = "33333333-3333-4333-8333-333333333333";
+  const cardBookingId = "44444444-4444-4444-8444-444444444444";
+  const queueBookingId = "55555555-5555-4555-8555-555555555555";
+  const rpcCalls = [];
+  installFetchMock(t, async (input, init = {}) => {
+    const url = new URL(input);
+    if (url.href === `${SUPABASE_URL}/auth/v1/user`) {
+      return jsonResponse({ id: USER_ID, email: "passenger@example.test" });
+    }
+    if (url.origin === SUPABASE_URL && url.pathname === "/rest/v1/profiles") {
+      return jsonResponse([{ id: USER_ID, role: "passenger" }]);
+    }
+    if (url.origin === SUPABASE_URL && url.pathname === "/rest/v1/rpc/claim_pending_booking_payment_releases") {
+      return jsonResponse({ releases: [] });
+    }
+    if (url.origin === SUPABASE_URL && url.pathname === "/rest/v1/bookings") {
+      return jsonResponse([
+        { id: pendingBookingId, status: "pending", payment_method: "cash_app", payment_status: "authorization_pending" },
+        { id: unpaidBookingId, status: "pending", payment_method: "cash_app", payment_status: "authorization_pending" },
+        { id: cardBookingId, status: "pending", payment_method: "card", payment_status: "authorization_pending" },
+        { id: queueBookingId, status: "pending", payment_method: "cash_app", payment_status: "authorization_pending" },
+      ]);
+    }
+    if (url.origin === SUPABASE_URL && url.pathname === "/rest/v1/rpc/get_booking_dispatch_metadata") {
+      const ids = JSON.parse(init.body).p_booking_ids;
+      return jsonResponse({ metadata: ids.map((bookingId) => ({
+        bookingId, isOwnRequest: bookingId !== queueBookingId,
+        requestedDriverName: null, driverName: null, dispatchEvents: [],
+      })) });
+    }
+    if (url.origin === SUPABASE_URL && url.pathname === "/rest/v1/booking_contacts") {
+      return jsonResponse([]);
+    }
+    if (url.origin === SUPABASE_URL && url.pathname === "/rest/v1/rpc/get_direct_payment_for_booking") {
+      assert.equal(new Headers(init.headers).get("authorization"), `Bearer ${USER_TOKEN}`);
+      const { p_booking_id: bookingId } = JSON.parse(init.body);
+      rpcCalls.push(bookingId);
+      return jsonResponse({
+        found: true, paymentId: bookingId === pendingBookingId ? "66666666-6666-4666-8666-666666666666" : "77777777-7777-4777-8777-777777777777",
+        provider: "cash_app", status: bookingId === pendingBookingId ? "pending_verification" : "pending",
+        amountCents: 1990, receiptCode: "SL-ABCDEFGHIJ",
+        providerReference: bookingId === pendingBookingId ? "CA-REF-1234" : null,
+        paymentLink: "https://cash.app/$steadlane", createdAt: new Date().toISOString(),
+      });
+    }
+    assert.fail(`Unexpected mocked request: ${url.href}`);
+  }, { handleDispatchMetadata: true });
+
+  const response = await worker.fetch(
+    apiRequest("/api/bookings?limit=50", { headers: { authorization: `Bearer ${USER_TOKEN}` } }),
+    makeEnv({ STRIPE_PAYMENTS_ENABLED: "true", STRIPE_SECRET_KEY, STRIPE_WEBHOOK_SECRET }),
+  );
+  const payload = await response.json();
+
+  assert.equal(response.status, 200);
+  assert.deepEqual(rpcCalls.sort(), [pendingBookingId, unpaidBookingId].sort());
+  assert.equal(payload.bookings[0].directPaymentStatus, "pending_verification");
+  assert.equal(Object.hasOwn(payload.bookings[1], "directPaymentStatus"), false);
+  assert.equal(Object.hasOwn(payload.bookings[2], "directPaymentStatus"), false);
+  assert.equal(Object.hasOwn(payload.bookings[3], "directPaymentStatus"), false);
+});
+
 test("driver ride history marks its own customer requests without exposing profile ids", async (t) => {
   const ownBookingId = "22222222-2222-4222-8222-222222222222";
   const queueBookingId = "33333333-3333-4333-8333-333333333333";
@@ -2116,6 +2192,55 @@ test("driver ride history marks its own customer requests without exposing profi
   assert.equal(offerBase.total.payPerHourCents, 4272);
 });
 
+test("driver ride history computes offerBase from the discounted amount due", async (t) => {
+  const ownBookingId = "22222222-2222-4222-8222-222222222222";
+  const queueBookingId = "33333333-3333-4333-8333-333333333333";
+  installFetchMock(t, async (input) => {
+    const url = new URL(input);
+    if (url.href === `${SUPABASE_URL}/auth/v1/user`) {
+      return jsonResponse({ id: USER_ID, email: "driver@example.test" });
+    }
+    if (url.origin === SUPABASE_URL && url.pathname === "/rest/v1/profiles") {
+      return jsonResponse([{ id: USER_ID, role: "driver" }]);
+    }
+    if (url.origin === SUPABASE_URL && url.pathname === "/rest/v1/bookings") {
+      assert.equal(url.searchParams.get("select").split(",").includes("amount_due_cents"), true);
+      return jsonResponse([
+        { id: ownBookingId, status: "pending" },
+        {
+          id: queueBookingId, status: "pending", fare_total_cents: 2000, amount_due_cents: 1100,
+          loyalty_discount_cents: 900, currency: "USD", distance_miles: 10, duration_minutes: 20,
+        },
+      ]);
+    }
+    if (url.origin === SUPABASE_URL && url.pathname === "/rest/v1/rpc/get_booking_dispatch_metadata") {
+      return jsonResponse({ metadata: [
+        { bookingId: ownBookingId, isOwnRequest: true, requestedDriverName: null, driverName: null, dispatchEvents: [] },
+        { bookingId: queueBookingId, isOwnRequest: false, requestedDriverName: null, driverName: null, dispatchEvents: [] },
+      ] });
+    }
+    if (url.origin === SUPABASE_URL && url.pathname === "/rest/v1/booking_contacts") {
+      return jsonResponse([]);
+    }
+    assert.fail(`Unexpected mocked request: ${url.href}`);
+  }, { handleDispatchMetadata: true });
+
+  const response = await worker.fetch(
+    apiRequest("/api/bookings?limit=50", { headers: { authorization: `Bearer ${USER_TOKEN}` } }),
+    makeEnv(),
+  );
+  const payload = await response.json();
+
+  assert.equal(response.status, 200);
+  const offerBase = payload.bookings[1].offerBase;
+  assert.equal(offerBase.fareCents, 1100);
+  assert.equal(offerBase.bookingFeeCents, 100);
+  assert.equal(offerBase.stripeFeeCents, 62);
+  assert.equal(offerBase.feesCents, 162);
+  assert.equal(offerBase.trip.payCents, 938);
+  assert.equal(offerBase.total.payCents, 938);
+});
+
 test("ride history works before the payment migration and does not query payment attempts", async (t) => {
   const bookingId = "22222222-2222-4222-8222-222222222222";
   installFetchMock(t, async (input) => {
@@ -2175,6 +2300,12 @@ test("booking PaymentIntent is in test mode by default, card-only, and persisted
     const headers = new Headers(init.headers);
     calls.push({ url, method, headers, body: init.body });
     if (url.href === `${SUPABASE_URL}/auth/v1/user`) return jsonResponse({ id: USER_ID, email: "passenger@example.test" });
+    if (url.origin === SUPABASE_URL && url.pathname === "/rest/v1/bookings" && method === "GET") {
+      assert.equal(headers.get("authorization"), `Bearer ${USER_TOKEN}`);
+      assert.equal(url.searchParams.get("select"), "pickup_label,destination_label,pickup_at");
+      assert.equal(url.searchParams.get("id"), `eq.${bookingId}`);
+      return jsonResponse([{ pickup_label: "Findlay Market", destination_label: "CVG", pickup_at: "2026-12-31T18:00:00.000Z" }]);
+    }
     if (url.origin === SUPABASE_URL && url.pathname === "/rest/v1/rpc/prepare_booking_payment_intent") {
       assert.equal(headers.get("authorization"), `Bearer ${USER_TOKEN}`);
       assert.deepEqual(JSON.parse(init.body), { p_booking_id: bookingId });
@@ -2195,6 +2326,12 @@ test("booking PaymentIntent is in test mode by default, card-only, and persisted
       assert.equal(form.get("automatic_payment_methods[allow_redirects]"), "never");
       assert.equal(form.has("payment_method_types[0]"), false);
       assert.equal(form.get("metadata[steadlane_booking_id]"), bookingId);
+      assert.equal(form.get("description"), "Steadlane ride: Findlay Market to CVG");
+      assert.equal(form.get("statement_descriptor_suffix"), "RIDE");
+      assert.equal(form.get("metadata[steadlane_user_id]"), USER_ID);
+      assert.equal(form.get("metadata[steadlane_rider_email]"), "passenger@example.test");
+      assert.equal(form.get("metadata[steadlane_pickup_at]"), "2026-12-31T18:00:00.000Z");
+      assert.equal(form.has("metadata[steadlane_rider_ip]"), false);
       return jsonResponse({ id: paymentIntentId, client_secret: clientSecret, livemode: false, currency: "usd", amount: 2_800, capture_method: "manual", status: "requires_payment_method" });
     }
     if (url.origin === SUPABASE_URL && url.pathname === "/rest/v1/rpc/record_booking_payment_intent") {
@@ -2227,6 +2364,9 @@ test("card authorization failures do not expose Stripe error details to clients"
   installFetchMock(t, async (input) => {
     const url = new URL(input);
     if (url.href === `${SUPABASE_URL}/auth/v1/user`) return jsonResponse({ id: USER_ID, email: "passenger@example.test" });
+    if (url.origin === SUPABASE_URL && url.pathname === "/rest/v1/bookings") {
+      return jsonResponse([{ pickup_label: "Findlay Market", destination_label: "CVG", pickup_at: "2026-12-31T18:00:00.000Z" }]);
+    }
     if (url.origin === SUPABASE_URL && url.pathname === "/rest/v1/rpc/prepare_booking_payment_intent") {
       return jsonResponse({
         payment_attempt_id: attemptId, payment_status: "pending", amount_cents: 2_800, currency: "usd",
@@ -2894,6 +3034,146 @@ test("captured ride webhooks store the actual Stripe processing fee and retry af
   assert.equal(processCalls, 2);
   assert.equal(stripeCalls, 2);
   assert.equal(feeRecords, 1);
+});
+
+test("booking, card, extra-time, direct payment, tip, setup-intent, and wallet endpoints enforce the booking rate limiter", async (t) => {
+  const upstreamCalls = [];
+  installFetchMock(t, async (input) => {
+    const url = new URL(input);
+    upstreamCalls.push(`${url.origin}${url.pathname}`);
+    if (url.href === `${SUPABASE_URL}/auth/v1/user`) return jsonResponse({ id: USER_ID, email: "passenger@example.test" });
+    if (url.origin === SUPABASE_URL && url.pathname === "/rest/v1/profiles") return jsonResponse([{ id: USER_ID, role: "passenger" }]);
+    throw new Error(`Rate-limited booking request reached upstream ${url.href}`);
+  });
+  const keys = [];
+  const env = makeBookingEnabledTestEnv({
+    STRIPE_TIPS_ENABLED: "true",
+    BOOKING_RATE_LIMITER: {
+      limit: async ({ key }) => {
+        keys.push(key);
+        return { success: false };
+      },
+    },
+  });
+  const bookingId = "22222222-2222-4222-8222-222222222222";
+  const headers = { authorization: `Bearer ${USER_TOKEN}`, "cf-connecting-ip": "198.51.100.7" };
+  const requests = [
+    apiRequest("/api/bookings", { method: "POST", headers, body: { quoteId: "q" } }),
+    apiRequest(`/api/bookings/${bookingId}/payment-intent`, { method: "POST", headers, body: {} }),
+    apiRequest(`/api/bookings/${bookingId}/direct-payment`, { method: "POST", headers, body: {} }),
+    apiRequest(`/api/bookings/${bookingId}/direct-payment/confirm`, { method: "POST", headers, body: {} }),
+    apiRequest(`/api/bookings/${bookingId}/tip-payment-intent`, { method: "POST", headers, body: {} }),
+    apiRequest(`/api/bookings/${bookingId}/extra-time-payment`, { method: "POST", headers, body: {} }),
+    apiRequest("/api/payment-methods/setup-intent", { method: "POST", headers, body: {} }),
+    apiRequest("/api/wallet/topups", { method: "POST", headers, body: {} }),
+  ];
+  for (const request of requests) {
+    const response = await worker.fetch(request, env);
+    const payload = await response.json();
+    assert.equal(response.status, 429, `${request.url}: ${JSON.stringify(payload)}`);
+    assert.equal(payload.error.code, "rate_limit_exceeded");
+  }
+  assert.deepEqual(keys, requests.map(() => "ip:198.51.100.7"));
+  assert.equal(upstreamCalls.length, 4, "direct payment routes authenticate before the limiter");
+});
+
+test("Stripe dispute and early fraud warning webhooks update the owner risk queue and alert the owner", async (t) => {
+  const eventCreated = Math.floor(Date.now() / 1000);
+  const evidenceDueBy = eventCreated + 7 * 24 * 60 * 60;
+  const riskCalls = [];
+  const alertEmails = [];
+  const seenSources = new Set();
+  installFetchMock(t, async (input, init = {}) => {
+    const url = new URL(input);
+    const headers = new Headers(init.headers);
+    if (url.origin === SUPABASE_URL) {
+      assert.equal(headers.get("apikey"), SUPABASE_SECRET_KEY);
+      assert.equal(url.pathname, "/rest/v1/rpc/record_stripe_payment_risk_event");
+      const body = JSON.parse(init.body);
+      riskCalls.push(body);
+      const duplicate = seenSources.has(`${body.p_kind}:${body.p_source_id}`);
+      if (!duplicate) seenSources.add(`${body.p_kind}:${body.p_source_id}`);
+      return jsonResponse({
+        recorded: true, duplicate, applied: !duplicate,
+        bookingId: body.p_kind === "dispute" ? "22222222-2222-4222-8222-222222222222" : null,
+        kind: body.p_kind, status: body.p_status, evidenceDueBy: body.p_evidence_due_by,
+        previousStatus: duplicate ? body.p_status : null,
+      });
+    }
+    if (url.href === "https://api.resend.com/emails") {
+      assert.equal(headers.get("authorization"), `Bearer ${RESEND_API_KEY}`);
+      alertEmails.push(JSON.parse(init.body));
+      return jsonResponse({ id: `email_${alertEmails.length}` });
+    }
+    assert.fail(`Unexpected request: ${url.href}`);
+  });
+  const env = makeEnv({
+    STRIPE_WEBHOOK_SECRET, STRIPE_SECRET_KEY, STRIPE_MODE: "test", SUPABASE_SECRET_KEY,
+    RESEND_API_KEY, SUPPORT_ALERT_TO,
+  });
+  const send = async (event) => {
+    const rawBody = JSON.stringify(event);
+    const timestamp = Math.floor(Date.now() / 1000);
+    const signature = createHmac("sha256", STRIPE_WEBHOOK_SECRET)
+      .update(`${timestamp}.${rawBody}`, "utf8")
+      .digest("hex");
+    return worker.fetch(new Request(`${APP_ORIGIN}/api/stripe/webhook`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "stripe-signature": `t=${timestamp},v1=${signature}` },
+      body: rawBody,
+    }), env);
+  };
+  const disputeEvent = {
+    id: "evt_dpcreated001", type: "charge.dispute.created", created: eventCreated, livemode: false,
+    data: { object: {
+      id: "dp_steadlane001", livemode: false, status: "needs_response", amount: 2_800, currency: "usd",
+      reason: "fraudulent", payment_intent: "pi_steadlane001", charge: "ch_steadlane001",
+      created: eventCreated, evidence_details: { due_by: evidenceDueBy },
+    } },
+  };
+
+  const first = await send(disputeEvent);
+  assert.equal(first.status, 200);
+  assert.deepEqual(await first.json(), { received: true, duplicate: false, applied: true });
+  assert.deepEqual(riskCalls[0], {
+    p_event_id: "evt_dpcreated001", p_event_type: "charge.dispute.created", p_kind: "dispute",
+    p_source_id: "dp_steadlane001", p_payment_intent_id: "pi_steadlane001", p_charge_id: "ch_steadlane001",
+    p_amount_cents: 2_800, p_currency: "usd", p_reason: "fraudulent", p_status: "needs_response",
+    p_evidence_due_by: new Date(evidenceDueBy * 1000).toISOString(),
+    p_opened_at: new Date(eventCreated * 1000).toISOString(),
+    p_livemode: false, p_event_created_at: new Date(eventCreated * 1000).toISOString(),
+  });
+  assert.equal(alertEmails.length, 1);
+  assert.equal(alertEmails[0].to[0], SUPPORT_ALERT_TO);
+  assert.match(alertEmails[0].subject, /dispute/i);
+  assert.match(alertEmails[0].text, /dp_steadlane001 is needs_response/);
+  assert.match(alertEmails[0].text, /Booking 22222222-2222-4222-8222-222222222222/);
+
+  const replay = await send(disputeEvent);
+  assert.equal(replay.status, 200);
+  assert.deepEqual(await replay.json(), { received: true, duplicate: true, applied: false });
+  assert.equal(alertEmails.length, 1, "duplicate disputes must not alert again");
+
+  const warningEvent = {
+    id: "evt_efwwarning001", type: "radar.early_fraud_warning.created", created: eventCreated, livemode: false,
+    data: { object: {
+      id: "issfr_steadlane001", livemode: false, charge: "ch_steadlane001",
+      fraud_type: "fraudulent", created: eventCreated,
+    } },
+  };
+  const warning = await send(warningEvent);
+  assert.equal(warning.status, 200);
+  assert.deepEqual(await warning.json(), { received: true, duplicate: false, applied: true });
+  assert.deepEqual(riskCalls.at(-1), {
+    p_event_id: "evt_efwwarning001", p_event_type: "radar.early_fraud_warning.created",
+    p_kind: "early_fraud_warning", p_source_id: "issfr_steadlane001", p_payment_intent_id: null,
+    p_charge_id: "ch_steadlane001", p_amount_cents: null, p_currency: null, p_reason: "fraudulent",
+    p_status: "open", p_evidence_due_by: null, p_opened_at: new Date(eventCreated * 1000).toISOString(),
+    p_livemode: false, p_event_created_at: new Date(eventCreated * 1000).toISOString(),
+  });
+  assert.equal(alertEmails.length, 2);
+  assert.match(alertEmails[1].subject, /early fraud warning/i);
+  assert.match(alertEmails[1].text, /issfr_steadlane001 reports fraudulent on charge ch_steadlane001/);
 });
 
 test("Stripe refund webhooks send the cumulative refund amount to the server RPC", async (t) => {
@@ -4092,6 +4372,51 @@ test("driver pickup road estimates use the submitted point only for Google Route
     "/auth/v1/user", "/rest/v1/profiles", "/rest/v1/rpc/get_driver_route_estimate_target", "/rest/v1/bookings",
   ]);
   assert.equal(JSON.stringify(supabaseCalls).includes("39.1"), false);
+});
+
+test("driver pickup road estimate computes discounted offer pay from the amount due", async (t) => {
+  const bookingId = "22222222-2222-4222-8222-222222222222";
+  const calls = [];
+  installFetchMock(t, async (input, init = {}) => {
+    const url = new URL(input);
+    calls.push({ url, method: init.method || "GET", body: init.body });
+    if (url.href === `${SUPABASE_URL}/auth/v1/user`) return jsonResponse({ id: USER_ID, email: "driver@example.test" });
+    if (url.origin === SUPABASE_URL && url.pathname === "/rest/v1/profiles") return jsonResponse([{ id: USER_ID, role: "driver" }]);
+    if (url.origin === SUPABASE_URL && url.pathname === "/rest/v1/rpc/get_driver_route_estimate_target") {
+      assert.deepEqual(JSON.parse(init.body), { p_booking_id: bookingId });
+      return jsonResponse({ pickup: { latitude: 39.2, longitude: -84.4 } });
+    }
+    if (url.origin === SUPABASE_URL && url.pathname === "/rest/v1/bookings") {
+      assert.equal(url.searchParams.get("select").split(",").includes("amount_due_cents"), true);
+      assert.equal(url.searchParams.get("id"), `eq.${bookingId}`);
+      return jsonResponse([{
+        id: bookingId, fare_total_cents: 2000, amount_due_cents: 1100, currency: "USD",
+        distance_miles: 10, duration_minutes: 20,
+        pickup_distance_miles: null, pickup_rate_per_mile: 0.25, pickup_fee_cents: 0, pickup_fee_approved_at: null,
+      }]);
+    }
+    if (url.href === "https://routes.googleapis.com/directions/v2:computeRoutes") {
+      return googleRouteResponse(4_800, 420.1, [[-84.5, 39.1], [-84.4, 39.2]]);
+    }
+    assert.fail(`Unexpected request: ${url.href}`);
+  });
+  const response = await worker.fetch(apiRequest("/api/driver/route-estimate", {
+    method: "POST", headers: { authorization: `Bearer ${USER_TOKEN}` },
+    body: { bookingId, origin: { latitude: 39.1, longitude: -84.5 } },
+  }), makeEnv({ DRIVER_ROUTE_ESTIMATES_ENABLED: "true" }));
+  const payload = await response.json();
+  assert.equal(response.status, 200, JSON.stringify(payload));
+  assert.equal(payload.offer.fareCents, 1100);
+  assert.equal(payload.offer.bookingFeeCents, 100);
+  assert.equal(payload.offer.stripeFeeCents, 62);
+  assert.equal(payload.offer.feesCents, 162);
+  assert.equal(payload.offer.pickupFeeCents, 75);
+  assert.equal(payload.offer.trip.payCents, 938);
+  assert.equal(payload.offer.total.payCents, 1013);
+  const supabaseCalls = calls.filter(({ url }) => url.origin === SUPABASE_URL);
+  assert.deepEqual(supabaseCalls.map(({ url }) => url.pathname), [
+    "/auth/v1/user", "/rest/v1/profiles", "/rest/v1/rpc/get_driver_route_estimate_target", "/rest/v1/bookings",
+  ]);
 });
 
 test("ride ratings accept one-to-five stars and private driver comments without echoing text", async (t) => {

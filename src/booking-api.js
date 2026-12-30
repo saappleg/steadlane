@@ -328,6 +328,9 @@ function normalizeBooking(row) {
     status,
     paymentMethod: row.payment_method ?? row.paymentMethod ?? null,
     paymentStatus,
+    directPaymentStatus: row.directPaymentStatus === "pending_verification" || row.direct_payment_status === "pending_verification"
+      ? "pending_verification"
+      : null,
     paymentAuthorizedAt: row.payment_authorized_at ?? row.paymentAuthorizedAt ?? null,
     paymentReceivedAt: row.payment_received_at ?? row.paymentReceivedAt ?? null,
     paymentReceivedBy: row.payment_received_by ?? row.paymentReceivedBy ?? null,
@@ -746,7 +749,7 @@ function normalizeAccountExport(payload) {
   return payload;
 }
 
-const ADMIN_OPERATIONS_COUNT_KEYS = ["activeRides", "pendingRequests", "paymentReview", "failedExtraTime", "tipReconciliations"];
+const ADMIN_OPERATIONS_COUNT_KEYS = ["activeRides", "pendingRequests", "paymentReview", "failedExtraTime", "tipReconciliations", "paymentRiskEvents"];
 
 function normalizeOperationRow(row, fields) {
   if (!row || typeof row !== "object" || Array.isArray(row)) return null;
@@ -797,6 +800,11 @@ function normalizeAdminOperations(payload) {
   const safeCounts = {};
   for (const key of ADMIN_OPERATIONS_COUNT_KEYS) {
     const value = counts[key];
+    // Older Worker builds do not send payment risk counts yet.
+    if (key === "paymentRiskEvents" && (value === undefined || value === null)) {
+      safeCounts[key] = 0;
+      continue;
+    }
     if (!Number.isSafeInteger(value) || value < 0) return null;
     safeCounts[key] = value;
   }
@@ -806,13 +814,22 @@ function normalizeAdminOperations(payload) {
     paymentReview: { id: "id", bookingId: "id", kind: "requiredText", label: "text", amountCents: "amount", currency: "currency", createdAt: "date" },
     failedExtraTime: { id: "id", bookingId: "id", label: "text", amountCents: "amount", currency: "currency", createdAt: "date" },
     tipReconciliations: { id: "id", bookingId: "id", amountCents: "amount", currency: "currency", status: "requiredText", createdAt: "date" },
+    paymentRiskEvents: {
+      id: "requiredText", kind: "requiredText", bookingId: "id", status: "requiredText",
+      reason: "text", amountCents: "amount", currency: "currency", evidenceDueBy: "date", updatedAt: "date",
+    },
   };
   const normalized = { generatedAt: operations.generatedAt, counts: safeCounts };
   for (const [listName, rules] of Object.entries(listRules)) {
     const list = operations[listName];
+    if (listName === "paymentRiskEvents" && (list === undefined || list === null)) {
+      normalized[listName] = [];
+      continue;
+    }
     if (!Array.isArray(list) || list.length > 100) return null;
     const rows = list.map((row) => normalizeOperationRow(row, rules));
     if (rows.some((row) => row === null)) return null;
+    if (listName === "paymentRiskEvents" && rows.some((row) => !["dispute", "early_fraud_warning"].includes(row.kind))) return null;
     normalized[listName] = rows;
   }
   return normalized;
@@ -1445,9 +1462,12 @@ export function createBookingApi(authClient, { weeklyBookingsEnabled = false, li
       return payload?.quote ?? null;
     },
 
-    async createBooking({ quoteId, idempotencyKey, paymentMethod, requestedDriverId = null, loyaltyBucksCents = 0, couponCode = null }) {
+    async createBooking({ quoteId, idempotencyKey, paymentMethod, requestedDriverId = null, loyaltyBucksCents = 0, couponCode = null, termsAccepted = false, termsVersion = null }) {
       if (![ "card", "cash", "wallet", "paypal", "venmo", "cash_app" ].includes(paymentMethod)) {
         throw new TypeError(t("Choose an available payment method.", "Elige un método de pago disponible."));
+      }
+      if (termsAccepted !== true || typeof termsVersion !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(termsVersion)) {
+        throw new TypeError(t("Agree to the Service terms before requesting this ride.", "Acepta los Términos del servicio antes de solicitar este viaje."));
       }
       if (requestedDriverId !== null && !isUuid(requestedDriverId)) {
         throw new TypeError(t("Choose a valid preferred driver.", "Elige un conductor preferido válido."));
@@ -1465,7 +1485,7 @@ export function createBookingApi(authClient, { weeklyBookingsEnabled = false, li
           throw new TypeError(t("Enter a valid coupon code.", "Ingresa un código de cupón válido."));
         }
       }
-      const body = { quoteId, idempotencyKey, paymentMethod };
+      const body = { quoteId, idempotencyKey, paymentMethod, termsAccepted: true, termsVersion };
       if (requestedDriverId !== null) body.requestedDriverId = requestedDriverId;
       if (loyaltyBucksCents > 0) body.loyaltyBucksCents = loyaltyBucksCents;
       if (normalizedCouponCode !== null) body.couponCode = normalizedCouponCode;

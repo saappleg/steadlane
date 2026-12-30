@@ -1,7 +1,7 @@
 import { travelTime, elapsedLabel } from "./travel-time.js?v=32";
 import { createAuthClient } from "./auth.js?v=32";
 import { getLocale, quickMessageText as localizedQuickMessageText, t } from "./i18n.js";
-import { createBookingApi } from "./booking-api.js?v=31";
+import { createBookingApi } from "./booking-api.js?v=33";
 import { createRouteMap } from "./map.js?v=35";
 
 const $ = (selector) => document.querySelector(selector);
@@ -87,7 +87,9 @@ const quoteLoading = $("#quote-loading");
 const quoteError = $("#quote-error");
 const quoteExpired = $("#quote-expired");
 const quoteDetails = $("#quote-details");
+const TERMS_VERSION = "2026-12-28";
 const requestRideButton = $("#request-ride-button");
+const termsAgreeCheckbox = $("#terms-agree");
 const bookingStatus = $("#booking-status");
 const bookingStatusMessage = $("#booking-status-message");
 const cancelRideButton = $("#cancel-ride-button");
@@ -131,6 +133,18 @@ if (supportReviewParams.has("supportReview")) {
   supportReviewParams.delete("supportReview");
   const cleanUrl = new URL(window.location.href);
   cleanUrl.search = supportReviewParams.toString();
+  window.history.replaceState(null, "", `${cleanUrl.pathname}${cleanUrl.search}${cleanUrl.hash}`);
+}
+let pendingDirectReturn = null;
+const directReturnParams = new URLSearchParams(window.location.search);
+const directReturnRide = directReturnParams.get("ride");
+const directReturnOutcome = directReturnParams.get("direct");
+if (isUuidValue(directReturnRide) && ["return", "cancel"].includes(directReturnOutcome)) {
+  pendingDirectReturn = { bookingId: directReturnRide, outcome: directReturnOutcome };
+  directReturnParams.delete("ride");
+  directReturnParams.delete("direct");
+  const cleanUrl = new URL(window.location.href);
+  cleanUrl.search = directReturnParams.toString();
   window.history.replaceState(null, "", `${cleanUrl.pathname}${cleanUrl.search}${cleanUrl.hash}`);
 }
 const historyBookings = new Map();
@@ -1700,7 +1714,10 @@ function showCustomerView() {
 function switchPortalMode(mode) {
   if (signedInRole !== "driver") return;
   if (mode === "driver") showDriverView();
-  else showCustomerView();
+  else {
+    showCustomerView();
+    if (pendingDirectReturn) void completePendingDirectReturn();
+  }
 }
 
 function showRoleView(profile, email) {
@@ -2249,6 +2266,8 @@ function invalidateRouteAndQuote(message) {
   currentRecurringSeries = null;
   resetCustomerDriverPreferences();
   bookingIdempotencyKey = null;
+  if (termsAgreeCheckbox) termsAgreeCheckbox.checked = false;
+  hidden("#terms-agree-error", true);
   rideForm.removeAttribute("aria-busy");
   for (const button of rideForm.querySelectorAll("button")) button.disabled = !navigator.onLine;
   requestRideButton.disabled = true;
@@ -2600,7 +2619,7 @@ function updateQuoteActions(quote) {
   requestRideButton.textContent = paymentMethod === "card" && stripePaymentsOpen()
     ? t("Review card and request ride", "Revisar tarjeta y solicitar viaje")
     : t("Request this ride", "Solicitar este viaje");
-  requestRideButton.disabled = !canRequestRide || !signedInPassenger || !validFare || !validPaymentMethod || !navigator.onLine || hasSubmittedRide;
+  requestRideButton.disabled = !canRequestRide || !signedInPassenger || !validFare || !validPaymentMethod || !navigator.onLine || hasSubmittedRide || termsAgreeCheckbox?.checked !== true;
   const weeklyButton = $("#request-recurring-button");
   weeklyButton.hidden = !weeklyBookingsEnabled || !signedInPassenger || !recurring || !canRequestRide || hasSubmittedRide;
   weeklyButton.disabled = weeklyButton.hidden || !validFare || paymentMethod !== "card" || !stripePaymentsOpen() || !navigator.onLine || isRequestingBooking || !currentTrip?.recurrence;
@@ -3402,11 +3421,31 @@ function updatePaymentMethodCopy() {
   return method;
 }
 
-function paymentStatusCopy(status, method = "card", bookingStatus = "") {
+function isPendingCashAppVerification(booking) {
+  return booking?.paymentMethod === "cash_app" && booking?.directPaymentStatus === "pending_verification";
+}
+
+function cashAppPaymentRejected(booking) {
+  return booking?.paymentMethod === "cash_app" &&
+    ["authorization_failed", "payment_failed"].includes(String(booking?.paymentStatus || "").toLowerCase()) &&
+    booking?.directPaymentStatus !== "pending_verification";
+}
+
+function cashAppVerificationCopy() {
+  return t("Payment is waiting for Steadlane to verify the receipt reference.", "El pago espera que Steadlane verifique la referencia del recibo.");
+}
+
+function cashAppRejectedCopy() {
+  return t("Cash App did not approve this payment. Cancel this request and book a new ride to pay with Cash App.", "Cash App no aprobó este pago. Cancela esta solicitud y reserva un viaje nuevo para pagar con Cash App.");
+}
+
+function paymentStatusCopy(status, method = "card", bookingStatus = "", directPaymentStatus = null) {
   const normalized = String(status || "").toLowerCase();
   const acceptedRide = ["accepted", "assigned"].includes(String(bookingStatus || "").toLowerCase());
   if (normalized === "reconciliation_required") {
-    return t("A Stripe payment needs review. Do not pay again; contact Steadlane before sending another payment.", "Un pago de Stripe necesita revisión. No pagues de nuevo; contacta a Steadlane antes de enviar otro pago.");
+    return method === "card"
+      ? t("A Stripe payment needs review. Do not pay again; contact Steadlane before sending another payment.", "Un pago de Stripe necesita revisión. No pagues de nuevo; contacta a Steadlane antes de enviar otro pago.")
+      : t("This payment needs review. Do not pay again; contact Steadlane before sending another payment.", "Este pago necesita revisión. No pagues de nuevo; contacta a Steadlane antes de enviar otro pago.");
   }
   if (acceptedRide && normalized === "authorization_failed") {
     return t("The original card hold could not be charged. Continue Checkout to authorize the accepted ride again.", "No se pudo cobrar la retención original de la tarjeta. Continúa a Checkout para autorizar de nuevo el viaje aceptado.");
@@ -3415,6 +3454,8 @@ function paymentStatusCopy(status, method = "card", bookingStatus = "") {
     return t("The card hold expired before capture. Continue Checkout to authorize the accepted ride again.", "La retención de tarjeta venció antes del cobro. Continúa a Checkout para autorizar de nuevo el viaje aceptado.");
   }
   if (normalized === "cancelled") return t("The ride was cancelled. No further payment is due.", "El viaje fue cancelado. No se debe ningún pago adicional.");
+  if (method === "cash_app" && directPaymentStatus === "pending_verification") return cashAppVerificationCopy();
+  if (method === "cash_app" && ["authorization_failed", "payment_failed"].includes(normalized)) return cashAppRejectedCopy();
   if (method !== "card") {
     const labels = {
       method_required: t("Choose a payment method for this ride.", "Elige un método de pago para este viaje."),
@@ -3422,7 +3463,7 @@ function paymentStatusCopy(status, method = "card", bookingStatus = "") {
         ? t("Send the fare on Cash App and submit the payment reference, or start the payment to continue.", "Envía la tarifa por Cash App y envía la referencia de pago, o inicia el pago para continuar.")
         : t("Complete the direct payment to send the ride to drivers.", "Completa el pago directo para enviar el viaje a los conductores."),
       payment_pending: t("Complete the payment to send the ride to drivers.", "Completa el pago para enviar el viaje a los conductores."),
-      pending_verification: t("Cash App payment is waiting for Steadlane to verify the receipt reference.", "El pago de Cash App espera que Steadlane verifique la referencia del recibo."),
+      pending_verification: cashAppVerificationCopy(),
       authorized: method === "wallet"
         ? t("Ride credit is held for this trip. The final fare is deducted at completion.", "El crédito de viaje está retenido para este recorrido. La tarifa final se deduce al completar.")
         : method === "cash"
@@ -3463,6 +3504,8 @@ function canStartCheckout(booking) {
   if (["paypal", "venmo", "cash_app"].includes(method)) {
     return isCustomerMode() && paymentMethodEnabled(method) && bookingStatus === "requested" &&
       ["authorization_pending", "payment_pending", "authorization_failed", "payment_failed"].includes(paymentStatus) &&
+      booking?.directPaymentStatus !== "pending_verification" &&
+      !cashAppPaymentRejected(booking) &&
       !checkoutConfirmationPending.has(booking?.id);
   }
   return stripePaymentsOpen() &&
@@ -3522,7 +3565,7 @@ function displayTravelTime(element, ride, passenger = true) {
   const line = document.createElement("p");
   const detail = document.createElement("small");
   const money = cents => formatCurrency(cents / 100, "USD");
-  const original = Math.round(ride.fareTotal * 100);
+  const original = Number.isSafeInteger(ride.amountDueCents) ? ride.amountDueCents : Math.round(ride.fareTotal * 100);
   const render = () => {
     const travel = travelTime(ride);
     heading.textContent = ride.paymentStatus === "paid"
@@ -3586,15 +3629,21 @@ function renderBookingStatus(booking, { focus = false } = {}) {
   }
   cancelRideButton.hidden = status !== "requested" && !cancellationTerms(booking);
   cancelRideButton.disabled = isCancellingBooking || !navigator.onLine;
-  const paymentMessage = paymentStatusCopy(booking?.paymentStatus, booking?.paymentMethod, booking?.status);
+  const paymentMessage = paymentStatusCopy(booking?.paymentStatus, booking?.paymentMethod, booking?.status, booking?.directPaymentStatus);
   const pendingCardAuthorization = status === "requested" && booking?.paymentMethod === "card" &&
     ["authorization_pending", "authorization_failed", "authorization_expired"].includes(String(booking?.paymentStatus || "").toLowerCase());
-  const pendingDirectPayment = status === "requested" && ["paypal", "venmo", "cash_app"].includes(booking?.paymentMethod) &&
+  const pendingDirectVerification = status === "requested" && isPendingCashAppVerification(booking);
+  const rejectedCashAppPayment = status === "requested" && cashAppPaymentRejected(booking);
+  const pendingDirectPayment = !pendingDirectVerification && !rejectedCashAppPayment && status === "requested" && ["paypal", "venmo", "cash_app"].includes(booking?.paymentMethod) &&
     ["authorization_pending", "authorization_failed", "payment_pending", "payment_failed"].includes(String(booking?.paymentStatus || "").toLowerCase());
-  text("#booking-requested-step-label", pendingCardAuthorization ? t("Card authorization", "Autorización de tarjeta") : pendingDirectPayment ? t("Payment", "Pago") : t("Request sent", "Solicitud enviada"));
-  text("#booking-requested-heading", pendingCardAuthorization ? t("Complete card authorization", "Completar autorización de tarjeta") : pendingDirectPayment ? t("Complete your payment", "Completa tu pago") : t("Waiting for a driver", "Esperando a un conductor"));
+  text("#booking-requested-step-label", pendingCardAuthorization ? t("Card authorization", "Autorización de tarjeta") : (pendingDirectPayment || pendingDirectVerification || rejectedCashAppPayment) ? t("Payment", "Pago") : t("Request sent", "Solicitud enviada"));
+  text("#booking-requested-heading", pendingCardAuthorization ? t("Complete card authorization", "Completar autorización de tarjeta") : pendingDirectVerification ? t("Verification pending", "Verificación pendiente") : rejectedCashAppPayment ? t("Cash App payment not approved", "Pago de Cash App no aprobado") : pendingDirectPayment ? t("Complete your payment", "Completa tu pago") : t("Waiting for a driver", "Esperando a un conductor"));
   text("#booking-requested-description", pendingCardAuthorization
     ? t(`${paymentMessage} The driver will see the request after the hold is in place.`, `${paymentMessage} El conductor verá la solicitud cuando la retención esté aplicada.`)
+    : pendingDirectVerification
+      ? t(`${paymentMessage} The driver will see the request after Steadlane verifies it.`, `${paymentMessage} El conductor verá la solicitud después de que Steadlane la verifique.`)
+    : rejectedCashAppPayment
+      ? t(`${paymentMessage} No driver will see this request.`, `${paymentMessage} Ningún conductor verá esta solicitud.`)
     : pendingDirectPayment
       ? t(`${paymentMessage} The driver will see the request after payment is confirmed.`, `${paymentMessage} El conductor verá la solicitud cuando se confirme el pago.`)
       : t("Your request is waiting for a driver to accept.", "Tu solicitud espera que un conductor la acepte."));
@@ -3618,7 +3667,7 @@ function renderBookingStatus(booking, { focus = false } = {}) {
         ? t("No driver accepted this ride request.", "Ningún conductor aceptó esta solicitud de viaje.")
         : status === "cancelled"
           ? t("This ride request was cancelled.", "Esta solicitud de viaje fue cancelada.")
-          : pendingDirectPayment
+          : (pendingDirectPayment || pendingDirectVerification || rejectedCashAppPayment)
             ? paymentMessage
           : pendingCardAuthorization
             ? t(`Finish the card authorization before a driver can see the request. ${paymentMessage}`, `Completa la autorización de tarjeta para que un conductor pueda ver la solicitud. ${paymentMessage}`)
@@ -3672,6 +3721,20 @@ function clearEmbeddedPayment({ force = false } = {}) {
     const topupButton = $("#wallet-topup-button");
     if (topupButton) topupButton.disabled = !navigator.onLine;
     hidden("#wallet-status", true);
+  }
+  if (payment?.purpose === "ride" && !payment.confirmed) {
+    // Closing the card form without authorizing must restore the ride's payment
+    // button and status copy instead of leaving it disabled as "Opening…".
+    // Only re-render the panel when it belongs to this ride; a history-row
+    // payment must not replace the current ride panel.
+    const ride = currentBooking?.id === payment.bookingId ? currentBooking : historyBookings.get(payment.bookingId);
+    if (currentBooking?.id === payment.bookingId && ride) {
+      renderBookingStatus(ride);
+    } else {
+      const panelButton = payment.button === payForRideButton || payment.button === payForPendingRideButton;
+      if (ride && payment.button && !panelButton) setCheckoutButton(payment.button, ride);
+      if (currentBooking) renderBookingStatus(currentBooking);
+    }
   }
   for (const button of $$("#history-list [data-history-pay]")) {
     const booking = historyBookings.get(button.dataset.bookingId);
@@ -3959,7 +4022,9 @@ async function startCheckout({ bookingId, button, feedback }) {
 
   try {
     const result = await bookingApi.createBookingPaymentIntent({ bookingId });
-    const expectedAmountCents = Math.round(Number(booking.fareTotal) * 100);
+    const expectedAmountCents = Number.isSafeInteger(booking.amountDueCents)
+      ? booking.amountDueCents
+      : Math.round(Number(booking.fareTotal) * 100);
     await mountEmbeddedPayment({
       payment: result?.payment,
       bookingId,
@@ -4060,11 +4125,56 @@ async function continueRideDirectPayment(bookingId, provider) {
   const amountCents = payment.amountCents || Math.round(Number(latest?.fareTotal || 0) * 100);
   activeCheckoutBookingId = bookingId;
   const statusMessage = payment.status === "pending_verification"
-    ? t("Cash App payment is waiting for Steadlane to verify your receipt reference.", "El pago de Cash App espera que Steadlane verifique la referencia del recibo.")
+    ? cashAppVerificationCopy()
     : ["authorized", "captured"].includes(payment.status)
       ? t("Payment is approved. Your ride is now with drivers.", "El pago está aprobado. Tu viaje ya está disponible para los conductores.")
       : "";
   openExternalPaymentDialog({ kind: "ride", bookingId, provider, amountCents, payment, statusMessage });
+  if (payment.status === "pending_verification") {
+    await loadHistory({ quiet: true });
+    const latestBooking = historyBookings.get(bookingId);
+    if (latestBooking && currentBooking?.id === bookingId) renderBookingStatus(latestBooking);
+  }
+}
+
+async function completePendingDirectReturn() {
+  if (!pendingDirectReturn || !bookingApi || !signedInRole || !isCustomerMode()) return;
+  const { bookingId, outcome } = pendingDirectReturn;
+  pendingDirectReturn = null;
+  let message = "";
+  if (outcome === "return") {
+    try {
+      if (!navigator.onLine) throw new Error(t("Connect to the internet to confirm this payment.", "Conéctate a internet para confirmar este pago."));
+      let payment = (await bookingApi.getDirectPayment({ bookingId }))?.payment || null;
+      if (payment && ["paypal", "venmo"].includes(payment.provider) && payment.status === "pending") {
+        payment = (await bookingApi.confirmDirectPayment({ bookingId }))?.payment || payment;
+      }
+      if (payment && ["authorized", "captured"].includes(payment.status)) {
+        message = t("Payment approved. Your ride is now with drivers.", "El pago está aprobado. Tu viaje ya está disponible para los conductores.");
+      } else if (payment?.status === "pending_verification") {
+        message = cashAppVerificationCopy();
+      } else if (payment) {
+        const label = payment.provider === "paypal" ? "PayPal" : payment.provider === "venmo" ? "Venmo" : "Cash App";
+        message = t(`The ${label} payment was not approved. Continue payment from ride history.`, `El pago con ${label} no fue aprobado. Continúa el pago desde el historial de viajes.`);
+      } else {
+        message = t("No direct payment was started for this ride. Continue payment from ride history.", "No se inició ningún pago directo para este viaje. Continúa el pago desde el historial de viajes.");
+      }
+    } catch (error) {
+      message = errorMessage(error, t("The payment could not be confirmed. Continue from ride history.", "No se pudo confirmar el pago. Continúa desde el historial de viajes."));
+    }
+  } else {
+    message = t("The direct payment was not completed. Your ride is saved; continue payment from ride history.", "No se completó el pago directo. Tu viaje está guardado; continúa el pago desde el historial de viajes.");
+  }
+  if (!signedInRole || !isCustomerMode()) return;
+  await loadHistory({ quiet: true });
+  let booking = historyBookings.get(bookingId) || null;
+  if (!booking && navigator.onLine) {
+    const list = await bookingApi.listBookings().catch(() => []);
+    booking = normalizeBookings(list).find((item) => item.id === bookingId) || null;
+  }
+  showPassengerPanel("booking");
+  if (booking) renderBookingStatus(booking);
+  bookingStatusMessage.textContent = message;
 }
 
 async function submitExternalPayment(event) {
@@ -4501,6 +4611,13 @@ async function requestRide() {
       return;
     }
   }
+  if (!termsAgreeCheckbox?.checked) {
+    hidden("#terms-agree-error", false);
+    text("#terms-agree-error", t("Agree to the Service terms before requesting this ride.", "Acepta los Términos del servicio antes de solicitar este viaje."));
+    termsAgreeCheckbox?.focus();
+    return;
+  }
+  hidden("#terms-agree-error", true);
   const appliedRewards = currentLoyaltyApplication();
   const fareDueCents = appliedRewards
     ? appliedRewards.preview.amountDueCents
@@ -4535,6 +4652,8 @@ async function requestRide() {
       quoteId: currentQuote.id,
       idempotencyKey: bookingIdempotencyKey,
       paymentMethod,
+      termsAccepted: true,
+      termsVersion: TERMS_VERSION,
       requestedDriverId: preferredDriverId,
       ...(appliedRewards ? {
         loyaltyBucksCents: appliedRewards.preview.bucksAppliedCents,
@@ -4544,6 +4663,8 @@ async function requestRide() {
     const booking = result?.booking ?? result;
     if (!booking?.id) throw new Error(t("The ride request could not be confirmed. Please try again.", "No se pudo confirmar la solicitud de viaje. Inténtalo de nuevo."));
     bookingIdempotencyKey = null;
+    if (termsAgreeCheckbox) termsAgreeCheckbox.checked = false;
+    hidden("#terms-agree-error", true);
     resetLoyaltyPreview();
     if (loyaltyEnabled) void loadLoyalty({ quiet: true });
     renderBookingStatus(booking, { focus: true });
@@ -4616,24 +4737,90 @@ async function requestRecurringRides() {
 }
 
 function cancellationTerms(booking, driver = false) {
-  if (booking?.paymentStatus !== "paid") return null;
-  const status = booking.status === "accepted" ? "assigned" : booking.status;
+  const status = booking?.status === "accepted" ? "assigned" : booking?.status;
   if (!["assigned", "driver_en_route", "arrived", "in_progress"].includes(status)) return null;
-  if (!Number.isFinite(booking.fareTotal) || booking.fareTotal <= 0) return null;
-  const cents = Math.round(100 * booking.fareTotal);
+  const method = booking?.paymentMethod;
+  const cancellablePayment = method === "card"
+    ? booking?.paymentStatus === "paid"
+    : ["wallet", "paypal", "venmo", "cash_app"].includes(method)
+      ? booking?.paymentStatus === "authorized"
+      : method === "cash" && ["due_on_arrival", "received"].includes(booking?.paymentStatus);
+  if (!cancellablePayment) return null;
+  const cents = Number.isSafeInteger(booking.amountDueCents)
+    ? booking.amountDueCents
+    : Number.isFinite(booking.fareTotal) && booking.fareTotal > 0 ? Math.round(100 * booking.fareTotal) : null;
+  if (!cents || cents <= 0) return null;
   const feeCents = driver || status === "assigned" ? 0 : status === "driver_en_route" ? Math.floor(cents / 2) : cents;
-  const refundCents = cents - feeCents;
+  const refundCents = ["card", "wallet"].includes(method) ? cents - feeCents : 0;
   const fee = formatCurrency(feeCents / 100, "USD");
   const refund = formatCurrency(refundCents / 100, "USD");
-  const message = driver ? t(`Cancel this ride and refund the passenger ${refund}?`, `¿Cancelar este viaje y reembolsar ${refund} al pasajero?`)
-    : feeCents === 0
+  const forfeitedNote = !driver && booking.loyaltyDiscountCents > 0
+    ? t(" Applied Steadlane Bucks and any coupon will not be returned.", " Los Steadlane Bucks y cualquier cupón aplicados no se devolverán.")
+    : "";
+  let message;
+  if (driver) {
+    message = method === "card" || method === "wallet"
+      ? t(`Cancel this ride and refund the passenger ${refund}?`, `¿Cancelar este viaje y reembolsar ${refund} al pasajero?`)
+      : method === "paypal" || method === "venmo"
+        ? t("Cancel this ride for the passenger? The payment authorization will be released.", "¿Cancelar este viaje para el pasajero? Se liberará la autorización de pago.")
+        : t("Cancel this ride for the passenger? No cancellation fee will be charged.", "¿Cancelar este viaje para el pasajero? No se cobrará ningún cargo de cancelación.");
+  } else if (method === "card" || method === "wallet") {
+    message = feeCents === 0
       ? booking.driverOnOtherRideAt
         ? t(`Your driver is currently finishing another ride. Cancel for free? Your refund will be ${refund}.`, `Tu conductor está terminando otro viaje. ¿Cancelar sin costo? Tu reembolso será ${refund}.`)
         : t(`Cancel for free? Your refund will be ${refund}.`, `¿Cancelar sin costo? Tu reembolso será ${refund}.`)
       : refundCents > 0
         ? t(`Your driver has left for pickup. Cancel for a 50% fee of ${fee}? Your refund will be ${refund}.`, `Tu conductor salió a la recogida. ¿Cancelar con un cargo del 50% de ${fee}? Tu reembolso será ${refund}.`)
         : t(`Your driver has already arrived. Cancelling now charges the full fare (${fee}) with no refund. Cancel anyway?`, `Tu conductor ya llegó. Cancelar ahora cobra la tarifa completa (${fee}) sin reembolso. ¿Cancelar de todos modos?`);
-  return { message, expectedStatus: status, feeCents, refundCents };
+  } else if (method === "cash") {
+    message = feeCents === 0
+      ? t("Cancel for free? No cancellation fee will be charged.", "¿Cancelar sin costo? No se cobrará ningún cargo de cancelación.")
+      : status === "driver_en_route"
+        ? t(`Your driver has left for pickup. Cancel for a 50% fee of ${fee}? The fee will be charged to your backup card.`, `Tu conductor salió a la recogida. ¿Cancelar con un cargo del 50% de ${fee}? El cargo se cobrará a tu tarjeta de respaldo.`)
+        : t(`Your driver has already arrived. Cancelling now charges the full fare (${fee}) to your backup card with no refund. Cancel anyway?`, `Tu conductor ya llegó. Cancelar ahora cobra la tarifa completa (${fee}) a tu tarjeta de respaldo sin reembolso. ¿Cancelar de todos modos?`);
+  } else if (method === "paypal" || method === "venmo") {
+    const provider = method === "paypal" ? "PayPal" : "Venmo";
+    message = feeCents === 0
+      ? t("Cancel for free? Your payment authorization will be released.", "¿Cancelar sin costo? Se liberará tu autorización de pago.")
+      : status === "driver_en_route"
+        ? t(`Your driver has left for pickup. Cancel for a 50% fee of ${fee}? The rest of your ${provider} authorization will be released.`, `Tu conductor salió a la recogida. ¿Cancelar con un cargo del 50% de ${fee}? El resto de tu autorización de ${provider} se liberará.`)
+        : t(`Your driver has already arrived. Cancelling now charges the full fare (${fee}) with no refund. Cancel anyway?`, `Tu conductor ya llegó. Cancelar ahora cobra la tarifa completa (${fee}) sin reembolso. ¿Cancelar de todos modos?`);
+  } else {
+    message = feeCents === 0
+      ? t("Cancel for free? Steadlane will review your Cash App payment for a refund.", "¿Cancelar sin costo? Steadlane revisará tu pago de Cash App para un reembolso.")
+      : status === "driver_en_route"
+        ? t(`Your driver has left for pickup. Cancel for a 50% fee of ${fee}? Steadlane will review any remaining balance for a Cash App refund.`, `Tu conductor salió a la recogida. ¿Cancelar con un cargo del 50% de ${fee}? Steadlane revisará cualquier saldo restante para un reembolso por Cash App.`)
+        : t(`Your driver has already arrived. Cancelling now charges the full fare (${fee}) with no refund. Cancel anyway?`, `Tu conductor ya llegó. Cancelar ahora cobra la tarifa completa (${fee}) sin reembolso. ¿Cancelar de todos modos?`);
+  }
+  return { message: `${message}${forfeitedNote}`, expectedStatus: status, feeCents, refundCents, paymentMethod: method };
+}
+
+function acceptedCancellationResultCopy(terms, driver) {
+  const method = terms.paymentMethod;
+  if (driver) {
+    if (terms.refundCents > 0) return t("Ride cancelled. The passenger’s refund was requested.", "Viaje cancelado. Se solicitó el reembolso al pasajero.");
+    if (method === "paypal" || method === "venmo") return t("Ride cancelled. The passenger’s payment authorization was released.", "Viaje cancelado. Se liberó la autorización de pago del pasajero.");
+    if (method === "cash_app") return t("Ride cancelled. Steadlane will review the passenger’s Cash App payment for a refund.", "Viaje cancelado. Steadlane revisará el pago de Cash App del pasajero para un reembolso.");
+    return t("Ride cancelled. No cancellation fee was charged to the passenger.", "Viaje cancelado. No se cobró ningún cargo de cancelación al pasajero.");
+  }
+  if (terms.refundCents > 0) {
+    return method === "wallet"
+      ? t("Ride cancelled. The unused ride credit is back in your Steadlane Wallet.", "Viaje cancelado. El crédito no usado del viaje volvió a tu Cartera Steadlane.")
+      : t("Ride cancelled. Refund requested. Your bank may take time to post it.", "Viaje cancelado. Reembolso solicitado. Tu banco puede tardar en reflejarlo.");
+  }
+  if (method === "paypal" || method === "venmo") {
+    return terms.feeCents === 0
+      ? t("Ride cancelled. The payment authorization was released.", "Viaje cancelado. Se liberó la autorización de pago.")
+      : t("Ride cancelled. The cancellation fee will be charged to your authorized payment.", "Viaje cancelado. El cargo por cancelación se cobrará a tu pago autorizado.");
+  }
+  if (method === "cash_app") {
+    return terms.feeCents === 0
+      ? t("Ride cancelled. Steadlane will review your Cash App payment for a refund.", "Viaje cancelado. Steadlane revisará tu pago de Cash App para un reembolso.")
+      : t("Ride cancelled. Steadlane will review any remaining Cash App balance for a refund.", "Viaje cancelado. Steadlane revisará cualquier saldo restante de Cash App para un reembolso.");
+  }
+  if (terms.feeCents === 0) return t("Ride cancelled. No cancellation fee was charged.", "Viaje cancelado. No se cobró ningún cargo de cancelación.");
+  if (method === "cash") return t("Ride cancelled. The cancellation fee will be charged to your backup card.", "Viaje cancelado. El cargo por cancelación se cobrará a tu tarjeta de respaldo.");
+  return t("Ride cancelled. Full fare charged because the driver had already arrived.", "Viaje cancelado. Se cobró la tarifa completa porque el conductor ya había llegado.");
 }
 
 async function cancelAcceptedRide(booking, driver, button) {
@@ -4650,9 +4837,7 @@ async function cancelAcceptedRide(booking, driver, button) {
       if (currentBooking?.id === booking.id) renderBookingStatus(result.booking);
       await loadHistory({ quiet: true });
     }
-    output.textContent = terms.refundCents > 0
-      ? t("Ride cancelled. Refund requested. Your bank may take time to post it.", "Viaje cancelado. Reembolso solicitado. Tu banco puede tardar en reflejarlo.")
-      : t("Ride cancelled. Full fare charged because the driver had already arrived.", "Viaje cancelado. Se cobró la tarifa completa porque el conductor ya había llegado.");
+    output.textContent = acceptedCancellationResultCopy(terms, driver);
   } catch (error) {
     output.textContent = errorMessage(error, t("Review the latest ride status before trying again.", "Revisa el estado más reciente del viaje antes de intentarlo de nuevo."));
     button.disabled = false;
@@ -4717,7 +4902,7 @@ function historyPaymentCopy(booking) {
   if (!method) return t("Payment method unavailable", "Método de pago no disponible");
   if (method === "card" && !stripePaymentsEnabled) return t("Card authorization is not set up in this preview", "La autorización de tarjeta no está configurada en esta vista previa");
   if (!paymentMethodLabels[method]) return t("Payment method unavailable", "Método de pago no disponible");
-  const base = `${paymentMethodLabels[method] || t("Payment", "Pago")} · ${paymentStatusCopy(status, method, booking?.status)}`;
+  const base = `${paymentMethodLabels[method] || t("Payment", "Pago")} · ${paymentStatusCopy(status, method, booking?.status, booking?.directPaymentStatus)}`;
   const rewardsCents = Number.isSafeInteger(booking?.loyaltyDiscountCents) ? booking.loyaltyDiscountCents : 0;
   return rewardsCents > 0
     ? `${base} · ${t(`Rewards −${formatCurrency(rewardsCents / 100, booking.currency || "USD")}`, `Recompensas −${formatCurrency(rewardsCents / 100, booking.currency || "USD")}`)}`
@@ -6942,6 +7127,7 @@ function renderOwnerOperations(operations) {
   text("#owner-ops-count-payment-review", String(counts.paymentReview));
   text("#owner-ops-count-failed-extra-time", String(counts.failedExtraTime));
   text("#owner-ops-count-tip-reconciliations", String(counts.tipReconciliations));
+  text("#owner-ops-count-payment-risk", String(counts.paymentRiskEvents ?? 0));
   const generated = $("#owner-operations-generated");
   if (generated) {
     const date = new Date(operations.generatedAt);
@@ -6958,6 +7144,8 @@ function renderOwnerOperations(operations) {
     t(`${row.label || "Failed extra-time charge"} · ${formatOwnerOperationsAmount(row)} · Booking ${row.bookingId} · ${formatOwnerOperationsTime(row.createdAt)}`, `${row.label || t("Failed extra-time charge", "Cargo de tiempo extra fallido")} · ${formatOwnerOperationsAmount(row)} · Reserva ${row.bookingId} · ${formatOwnerOperationsTime(row.createdAt)}`));
   renderOwnerOperationsList("#owner-ops-tip-list", "#owner-ops-tip-empty", operations.tipReconciliations, (row) =>
     t(`${formatOwnerOperationsAmount(row)} · ${row.status || "status unavailable"} · Booking ${row.bookingId} · ${formatOwnerOperationsTime(row.createdAt)}`, `${formatOwnerOperationsAmount(row)} · ${row.status || t("status unavailable", "estado no disponible")} · Reserva ${row.bookingId} · ${formatOwnerOperationsTime(row.createdAt)}`));
+  renderOwnerOperationsList("#owner-ops-risk-list", "#owner-ops-risk-empty", operations.paymentRiskEvents || [], (row) =>
+    t(`${row.kind === "early_fraud_warning" ? "Early fraud warning" : "Dispute"} · ${row.id} · ${row.status || t("status unavailable", "estado no disponible")}${row.reason ? ` · ${row.reason}` : ""} · ${formatOwnerOperationsAmount(row)}${row.evidenceDueBy ? ` · Evidence due ${formatOwnerOperationsTime(row.evidenceDueBy)}` : ""}${row.bookingId ? ` · Booking ${row.bookingId}` : ""}`, `${row.kind === "early_fraud_warning" ? t("Early fraud warning", "Alerta de fraude anticipada") : t("Dispute", "Disputa")} · ${row.id} · ${row.status || t("status unavailable", "estado no disponible")}${row.reason ? ` · ${row.reason}` : ""} · ${formatOwnerOperationsAmount(row)}${row.evidenceDueBy ? ` · Evidencia vence ${formatOwnerOperationsTime(row.evidenceDueBy)}` : ""}${row.bookingId ? ` · Reserva ${row.bookingId}` : ""}`));
   const total = Object.values(counts).reduce((sum, value) => sum + value, 0);
   hidden("#owner-operations-empty", total > 0);
 }
@@ -6966,7 +7154,7 @@ function resetOwnerOperations() {
   isLoadingOwnerOperations = false;
   isRetryingOwnerOperation = false;
   if (ownerOperationsManager) ownerOperationsManager.open = false;
-  for (const listSelector of ["#owner-ops-active-list", "#owner-ops-pending-list", "#owner-ops-payment-review-list", "#owner-ops-failed-extra-list", "#owner-ops-tip-list"]) {
+  for (const listSelector of ["#owner-ops-active-list", "#owner-ops-pending-list", "#owner-ops-payment-review-list", "#owner-ops-failed-extra-list", "#owner-ops-tip-list", "#owner-ops-risk-list"]) {
     $(listSelector)?.replaceChildren();
   }
   for (const selector of [
@@ -6975,12 +7163,12 @@ function resetOwnerOperations() {
   ]) hidden(selector, true);
   for (const selector of [
     "#owner-ops-active-empty", "#owner-ops-pending-empty", "#owner-ops-payment-review-empty",
-    "#owner-ops-failed-extra-empty", "#owner-ops-tip-empty",
+    "#owner-ops-failed-extra-empty", "#owner-ops-tip-empty", "#owner-ops-risk-empty",
   ]) hidden(selector, true);
   text("#owner-operations-generated", t("not yet", "aún no"));
   for (const selector of [
     "#owner-ops-count-active-rides", "#owner-ops-count-pending-requests", "#owner-ops-count-payment-review",
-    "#owner-ops-count-failed-extra-time", "#owner-ops-count-tip-reconciliations",
+    "#owner-ops-count-failed-extra-time", "#owner-ops-count-tip-reconciliations", "#owner-ops-count-payment-risk",
   ]) text(selector, "0");
   updateOwnerOperationsControls();
 }
@@ -7714,6 +7902,7 @@ async function loadHistory({ quiet = false } = {}) {
       if (latestBooking && (
         latestBooking.status !== currentBooking.status ||
         latestBooking.paymentStatus !== currentBooking.paymentStatus ||
+        latestBooking.directPaymentStatus !== currentBooking.directPaymentStatus ||
         latestBooking.dispatchStatus !== currentBooking.dispatchStatus ||
         latestBooking.dispatchMessage !== currentBooking.dispatchMessage ||
         latestBooking.cancellationReason !== currentBooking.cancellationReason
@@ -8838,7 +9027,11 @@ function driverPaymentCopy(booking) {
   const status = booking?.paymentStatus;
   const dueCents = driverPassengerDueCents(booking);
   const dueLabel = dueCents === null ? "" : formatCurrency(dueCents / 100, booking?.currency || "USD");
-  if (status === "reconciliation_required") return t("A Stripe payment needs review. Do not collect another payment; contact Steadlane.", "Un pago de Stripe necesita revisión. No cobres otro pago; contacta a Steadlane.");
+  if (status === "reconciliation_required") {
+    return method === "card"
+      ? t("A Stripe payment needs review. Do not collect another payment; contact Steadlane.", "Un pago de Stripe necesita revisión. No cobres otro pago; contacta a Steadlane.")
+      : t("A payment needs review. Do not collect another payment; contact Steadlane.", "Un pago necesita revisión. No cobres otro pago; contacta a Steadlane.");
+  }
   if (method === "card") {
     if (status === "authorized") return t("Card hold confirmed. Accepting this ride starts the charge.", "Retención de tarjeta confirmada. Aceptar este viaje inicia el cobro.");
     if (status === "authorization_pending") return t("Complete card authorization so the accepted ride can be charged.", "Completa la autorización de tarjeta para que se pueda cobrar el viaje aceptado.");
@@ -9838,7 +10031,10 @@ async function synchronizeSession(session) {
       ownerSupportManager.open = true;
       void loadOwnerSupportConversation(conversationId);
     }
-    if (isCustomerMode()) void loadHistory({ quiet: true });
+    if (isCustomerMode()) {
+      if (pendingDirectReturn) void completePendingDirectReturn();
+      else void loadHistory({ quiet: true });
+    }
   } catch (error) {
     if (sequence !== sessionSequence) return;
     const message = errorMessage(error, t("We couldn’t verify this account.", "No pudimos verificar esta cuenta."));
@@ -11556,6 +11752,10 @@ rideForm.addEventListener("reset", () => {
 });
 
 requestRideButton.addEventListener("click", () => void requestRide());
+termsAgreeCheckbox?.addEventListener("change", () => {
+  if (termsAgreeCheckbox.checked) hidden("#terms-agree-error", true);
+  if (currentQuote) updateQuoteActions(currentQuote);
+});
 $("#request-recurring-button").addEventListener("click", () => void requestRecurringRides());
 cancelRideButton.addEventListener("click", () => void cancelRide());
 payForRideButton.addEventListener("click", () => void startCheckout({

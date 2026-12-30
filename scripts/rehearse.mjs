@@ -657,7 +657,270 @@ try {
   const lr = await rows("select has_column_privilege('authenticated','public.bookings','amount_due_cents','select') as due, has_column_privilege('authenticated','public.bookings','loyalty_coupon_id','select') as coupon, has_table_privilege('authenticated','public.loyalty_accounts','select') as accounts");
   assert.deepEqual(lr[0], { due: true, coupon: false, accounts: false });
 
-  console.log("Passed migrations, gates, permissions, support, booking, simulated payment, eight cancellation cases, ride completion, Stripe fee earnings, and Steadlane Rewards.");
+  // Discounted rides with a coupon and Steadlane Bucks on card, Cash App, and PayPal.
+  await db.exec('reset role; set role service_role');
+  const cardCoupon = await rpc('admin_create_loyalty_coupon', rider, '20% off card ride', 20, 500, 1000, couponExpiry, 'CARD20', driver);
+  const cashCoupon1 = await rpc('admin_create_loyalty_coupon', rider, '20% off first Cash App ride', 20, 500, 1000, couponExpiry, 'CASHAPP20', driver);
+  const cashCoupon2 = await rpc('admin_create_loyalty_coupon', rider, '20% off second Cash App ride', 20, 500, 1000, couponExpiry, 'CASHAPP21', driver);
+  const paypalCoupon = await rpc('admin_create_loyalty_coupon', rider, '20% off PayPal ride', 20, 500, 1000, couponExpiry, 'PAYPAL20', driver);
+
+  // Card ride: the hold, capture, late-cancel fee, and refund all use the discounted amount due.
+  const cardQuote = await mkQuote(56);
+  await asUser(rider);
+  const cardBooking = (await rpc('create_booking_with_dispatch', cardQuote, crypto.randomUUID(), 'card', null, 500, cardCoupon.code.toLowerCase())).booking;
+  assert.equal(cardBooking.payment_method, 'card');
+  assert.equal(cardBooking.payment_status, 'authorization_pending');
+  assert.equal(cardBooking.fare_total_cents, 2000);
+  assert.equal(cardBooking.loyalty_coupon_discount_cents, 400);
+  assert.equal(cardBooking.loyalty_bucks_applied_cents, 500);
+  assert.equal(cardBooking.amount_due_cents, 1100);
+  let loyaltyNow = await rpc('get_my_loyalty');
+  assert.equal(loyaltyNow.bucksBalanceCents, 4130);
+  const cardPayment = await rpc('prepare_booking_payment_intent', cardBooking.id);
+  assert.equal(cardPayment.amount_cents, 1100);
+  await db.exec('reset role; set role service_role');
+  assert.equal((await rpc('record_booking_payment_intent', cardPayment.payment_attempt_id, cardBooking.id, 'pi_carddiscount1')).recorded, true);
+  await assert.rejects(
+    rpc('process_stripe_webhook_event', 'evt_cardwrongfare', 'payment_intent.amount_capturable_updated', live,
+      cardPayment.payment_attempt_id, cardBooking.id, null, 'pi_carddiscount1', 2000, 0, 2000, null, 'usd', null, 'requires_capture', 'manual', new Date()),
+    /does not match the saved ride fare/
+  );
+  await db.exec('reset role');
+  assert.equal((await rows(`select payment_status from public.bookings where id='${cardBooking.id}'`))[0].payment_status, 'authorization_pending');
+  assert.equal((await rows(`select status from private.booking_payment_attempts where id='${cardPayment.payment_attempt_id}'`))[0].status, 'pending');
+  assert.deepEqual(await rows("select event_id from private.stripe_webhook_events where event_id='evt_cardwrongfare'"), []);
+  await db.exec('set role service_role');
+  await rpc('process_stripe_webhook_event', 'evt_cardhold', 'payment_intent.amount_capturable_updated', live,
+    cardPayment.payment_attempt_id, cardBooking.id, null, 'pi_carddiscount1', 1100, 0, 1100, null, 'usd', null, 'requires_capture', 'manual', new Date());
+  await asUser(driver);
+  assert.equal((await rpc('respond_to_booking', cardBooking.id, 'accept')).status, 'assigned');
+  await db.exec('reset role; set role service_role');
+  const cardCapture = await rpc('prepare_booking_capture', cardBooking.id);
+  assert.equal(cardCapture.should_capture, true);
+  assert.equal(cardCapture.amount_cents, 1100);
+  await assert.rejects(
+    rpc('process_stripe_webhook_event', 'evt_cardwrongcapture', 'payment_intent.succeeded', live,
+      cardPayment.payment_attempt_id, cardBooking.id, null, 'pi_carddiscount1', 1100, 2000, 0, null, 'usd', null, 'succeeded', 'manual', new Date()),
+    /does not match the saved ride fare/
+  );
+  await rpc('process_stripe_webhook_event', 'evt_cardpaid', 'payment_intent.succeeded', live,
+    cardPayment.payment_attempt_id, cardBooking.id, null, 'pi_carddiscount1', 1100, 1100, 0, null, 'usd', null, 'succeeded', 'manual', new Date());
+  await db.exec('reset role');
+  assert.deepEqual(await rows(`select status, payment_status from public.bookings where id='${cardBooking.id}'`), [{ status: 'assigned', payment_status: 'paid' }]);
+  await asUser(driver);
+  assert.equal((await rpc('update_booking_lifecycle', cardBooking.id, 'driver_en_route')).status, 'driver_en_route');
+  await asUser(rider);
+  await assert.rejects(rpc('cancel_accepted_ride', cardBooking.id, 'driver_en_route', 1000), /Ride changed/);
+  const cardCancel = await rpc('cancel_accepted_ride', cardBooking.id, 'driver_en_route', 550);
+  assert.equal(cardCancel.status, 'cancelled');
+  assert.equal(cardCancel.feeCents, 550);
+  assert.equal(cardCancel.refundCents, 550);
+  await db.exec('reset role; set role service_role');
+  const cardClaim = await rpc('claim_ride_refund');
+  assert.equal(cardClaim.paymentIntentId, 'pi_carddiscount1');
+  assert.equal(cardClaim.refundCents, 550);
+  await rpc('note_ride_refund', cardBooking.id, 're_carddiscount');
+  await rpc('process_stripe_webhook_event', 'evt_cardrefund', 'charge.refunded', live,
+    null, null, null, 'pi_carddiscount1', 1100, null, null, 550, 'usd', null, null, null, new Date(Date.now() + 5000));
+  await db.exec('reset role');
+  assert.deepEqual(await rows(`select payment_status, loyalty_released_at from public.bookings where id='${cardBooking.id}'`), [{ payment_status: 'partially_refunded', loyalty_released_at: null }]);
+  assert.equal((await rows(`select outcome from private.ride_cancellations where booking_id='${cardBooking.id}'`))[0].outcome, 'refunded');
+  assert.equal((await rows(`select status from public.loyalty_coupon_redemptions where booking_id='${cardBooking.id}'`))[0].status, 'applied');
+  assert.equal((await rows(`select count(*)::int n from public.loyalty_ledger where booking_id='${cardBooking.id}' and kind='redemption_refund'`))[0].n, 0);
+  await asUser(rider);
+  loyaltyNow = await rpc('get_my_loyalty');
+  assert.equal(loyaltyNow.bucksBalanceCents, 4130);
+  await assert.rejects(rpc('preview_booking_loyalty', 2000, 0, cardCoupon.code), /already used/);
+
+  // Cash App ride: completion captures the discounted amount and earns 10% of it.
+  const cashAppQuote1 = await mkQuote(58);
+  await asUser(rider);
+  const cashAppBooking1 = (await rpc('create_booking_with_dispatch', cashAppQuote1, crypto.randomUUID(), 'cash_app', null, 500, cashCoupon1.code)).booking;
+  assert.equal(cashAppBooking1.payment_method, 'cash_app');
+  assert.equal(cashAppBooking1.loyalty_coupon_discount_cents, 400);
+  assert.equal(cashAppBooking1.loyalty_bucks_applied_cents, 500);
+  assert.equal(cashAppBooking1.amount_due_cents, 1100);
+  const cashAppPayment1 = await rpc('prepare_direct_payment', cashAppBooking1.id, 'cash_app');
+  assert.equal(cashAppPayment1.amountCents, 1100);
+  assert.equal((await rpc('submit_direct_payment_reference', cashAppBooking1.id, 'cash_app', 'CA-DISCOUNT-REF1')).status, 'pending_verification');
+  await db.exec('reset role; set role service_role');
+  const cashAppVerified1 = await rpc('resolve_cash_app_verification', 'ride', cashAppPayment1.paymentId, true, driver);
+  assert.equal(cashAppVerified1.approved, true);
+  assert.equal(cashAppVerified1.amountCents, 1100);
+  await asUser(driver);
+  assert.equal((await rpc('respond_to_booking', cashAppBooking1.id, 'accept')).status, 'assigned');
+  for (const status of ['driver_en_route', 'arrived', 'in_progress', 'completed']) await rpc('update_booking_lifecycle', cashAppBooking1.id, status);
+  await db.exec('reset role');
+  assert.equal((await rows(`select payment_status from public.bookings where id='${cashAppBooking1.id}'`))[0].payment_status, 'paid');
+  const [cashAppPaid1] = await rows(`select status, amount_cents, captured_at from public.direct_payments where booking_id='${cashAppBooking1.id}' and provider='cash_app'`);
+  assert.equal(cashAppPaid1.status, 'captured');
+  assert.equal(cashAppPaid1.amount_cents, 1100);
+  assert.ok(cashAppPaid1.captured_at);
+  await asUser(rider);
+  loyaltyNow = await rpc('get_my_loyalty');
+  assert.equal(loyaltyNow.bucksBalanceCents, 3740);
+  const cashAppReward1 = loyaltyNow.ledger.find((entry) => entry.kind === 'ride_reward' && entry.bookingId === cashAppBooking1.id);
+  assert.equal(cashAppReward1.amountCents, 110);
+
+  // A late-cancelled Cash App ride keeps the fee from the discounted amount and needs manual refund review.
+  const cashAppQuote2 = await mkQuote(60);
+  await asUser(rider);
+  const cashAppBooking2 = (await rpc('create_booking_with_dispatch', cashAppQuote2, crypto.randomUUID(), 'cash_app', null, 500, cashCoupon2.code)).booking;
+  assert.equal(cashAppBooking2.amount_due_cents, 1100);
+  const cashAppPayment2 = await rpc('prepare_direct_payment', cashAppBooking2.id, 'cash_app');
+  assert.equal(cashAppPayment2.amountCents, 1100);
+  assert.equal((await rpc('submit_direct_payment_reference', cashAppBooking2.id, 'cash_app', 'CA-DISCOUNT-REF2')).status, 'pending_verification');
+  await db.exec('reset role; set role service_role');
+  assert.equal((await rpc('resolve_cash_app_verification', 'ride', cashAppPayment2.paymentId, true, driver)).approved, true);
+  await asUser(driver);
+  assert.equal((await rpc('respond_to_booking', cashAppBooking2.id, 'accept')).status, 'assigned');
+  await rpc('update_booking_lifecycle', cashAppBooking2.id, 'driver_en_route');
+  await asUser(rider);
+  await assert.rejects(rpc('cancel_accepted_ride', cashAppBooking2.id, 'driver_en_route', 1000), /Ride changed/);
+  const cashAppCancel = await rpc('cancel_accepted_ride', cashAppBooking2.id, 'driver_en_route', 550);
+  assert.equal(cashAppCancel.status, 'cancelled');
+  assert.equal(cashAppCancel.feeCents, 550);
+  assert.equal(cashAppCancel.refundCents, 0);
+  await db.exec('reset role');
+  const [cashAppCancelled] = await rows(`select payment_status, cancellation_reason from public.bookings where id='${cashAppBooking2.id}'`);
+  assert.equal(cashAppCancelled.payment_status, 'paid');
+  assert.equal(cashAppCancelled.cancellation_reason, 'Cancellation fee retained from Cash App payment. Review any remaining balance for refund.');
+  assert.equal((await rows(`select status from public.direct_payments where booking_id='${cashAppBooking2.id}' and provider='cash_app'`))[0].status, 'captured');
+  assert.equal((await rows(`select status from public.loyalty_coupon_redemptions where booking_id='${cashAppBooking2.id}'`))[0].status, 'applied');
+  await asUser(rider);
+  assert.equal((await rpc('get_my_loyalty')).bucksBalanceCents, 3240);
+
+  // PayPal ride: a wrong-amount confirmation is refused, then $11 is authorized, captured, and rewarded.
+  const paypalQuote = await mkQuote(62);
+  await asUser(rider);
+  const paypalBooking = (await rpc('create_booking_with_dispatch', paypalQuote, crypto.randomUUID(), 'paypal', null, 500, paypalCoupon.code)).booking;
+  assert.equal(paypalBooking.payment_method, 'paypal');
+  assert.equal(paypalBooking.payment_status, 'authorization_pending');
+  assert.equal(paypalBooking.loyalty_coupon_discount_cents, 400);
+  assert.equal(paypalBooking.loyalty_bucks_applied_cents, 500);
+  assert.equal(paypalBooking.amount_due_cents, 1100);
+  const paypalPayment = await rpc('prepare_direct_payment', paypalBooking.id, 'paypal');
+  assert.equal(paypalPayment.amountCents, 1100);
+  assert.equal(paypalPayment.status, 'pending');
+  await db.exec('reset role; set role service_role');
+  assert.equal((await rpc('record_direct_payment_order', paypalPayment.paymentId, 'ORDER-DISCOUNT1', 'https://www.sandbox.paypal.com/checkoutnow?token=ORDER-DISCOUNT1')).recorded, true);
+  assert.deepEqual(await rpc('confirm_direct_payment', paypalPayment.paymentId, 'AUTH-DISCOUNT-WRONG', 2000), { recorded: false, reason: 'not_payable' });
+  await db.exec('reset role');
+  assert.equal((await rows(`select status from public.direct_payments where id='${paypalPayment.paymentId}'`))[0].status, 'pending');
+  assert.equal((await rows(`select payment_status from public.bookings where id='${paypalBooking.id}'`))[0].payment_status, 'authorization_pending');
+  await db.exec('set role service_role');
+  const paypalConfirmed = await rpc('confirm_direct_payment', paypalPayment.paymentId, 'AUTH-DISCOUNT1', 1100);
+  assert.equal(paypalConfirmed.recorded, true);
+  assert.equal(paypalConfirmed.duplicate, false);
+  assert.equal((await rpc('confirm_direct_payment', paypalPayment.paymentId, 'AUTH-DISCOUNT1', 1100)).duplicate, true);
+  await asUser(driver);
+  const paypalAccepted = await rpc('respond_to_booking', paypalBooking.id, 'accept');
+  assert.equal(paypalAccepted.status, 'assigned');
+  assert.equal(paypalAccepted.payment_status, 'authorized');
+  for (const status of ['driver_en_route', 'arrived', 'in_progress', 'completed']) await rpc('update_booking_lifecycle', paypalBooking.id, status);
+  await db.exec('reset role; set role service_role');
+  const paypalSettlements = await rpc('claim_direct_settlements');
+  const paypalCapture = paypalSettlements.find((item) => item.bookingId === paypalBooking.id && item.kind === 'capture');
+  assert.ok(paypalCapture);
+  assert.equal(paypalCapture.amountCents, 1100);
+  assert.equal(paypalCapture.provider, 'paypal');
+  assert.equal(paypalCapture.providerAuthorizationId, 'AUTH-DISCOUNT1');
+  assert.equal((await rpc('complete_direct_settlement', paypalCapture.queueId, 'CAPTURE-DISCOUNT1')).recorded, true);
+  await db.exec('reset role');
+  assert.equal((await rows(`select payment_status from public.bookings where id='${paypalBooking.id}'`))[0].payment_status, 'paid');
+  assert.equal((await rows(`select status from public.direct_payments where id='${paypalPayment.paymentId}'`))[0].status, 'captured');
+  await asUser(rider);
+  loyaltyNow = await rpc('get_my_loyalty');
+  assert.equal(loyaltyNow.bucksBalanceCents, 2850);
+  const paypalReward = loyaltyNow.ledger.find((entry) => entry.kind === 'ride_reward' && entry.bookingId === paypalBooking.id);
+  assert.equal(paypalReward.amountCents, 110);
+
+  // Driver earnings use the collected amount due after rewards, not the gross fare.
+  await asUser(driver);
+  const discountedEarnings = await rpc('get_driver_earnings');
+  const paypalEarning = discountedEarnings.activity.find((row) => row.bookingId === paypalBooking.id);
+  assert.ok(paypalEarning);
+  assert.equal(paypalEarning.grossFareCents, 1100);
+  assert.equal(paypalEarning.stripeFeeCents, 62);
+  assert.equal(paypalEarning.takeHomePayCents, 938);
+  const cashAppEarning = discountedEarnings.activity.find((row) => row.bookingId === cashAppBooking1.id);
+  assert.ok(cashAppEarning);
+  assert.equal(cashAppEarning.grossFareCents, 1100);
+  assert.equal(cashAppEarning.takeHomePayCents, 938);
+  assert.equal(discountedEarnings.activity.some((row) => row.bookingId === cardBooking.id), false);
+
+  // Checkout terms consent proof stays with the first acceptance.
+  await asUser(rider);
+  assert.deepEqual(
+    await rpc('record_booking_terms_consent', paypalBooking.id, '2026-12-28', '203.0.113.9', 'rider@example.test'),
+    { recorded: true, firstAcceptance: true },
+  );
+  assert.deepEqual(
+    await rpc('record_booking_terms_consent', paypalBooking.id, '2026-12-29', '203.0.113.10', 'rider@example.test'),
+    { recorded: true, firstAcceptance: false },
+  );
+  await db.exec('reset role');
+  const consentRow = (await rows(`select terms_version, terms_accepted_ip, terms_accepted_email, terms_accepted_at from public.bookings where id='${paypalBooking.id}'`))[0];
+  assert.equal(consentRow.terms_version, '2026-12-28');
+  assert.equal(consentRow.terms_accepted_ip, '203.0.113.9');
+  assert.equal(consentRow.terms_accepted_email, 'rider@example.test');
+  assert.ok(consentRow.terms_accepted_at);
+  await asUser(driver);
+  await assert.rejects(
+    rpc('record_booking_terms_consent', paypalBooking.id, '2026-12-28', '203.0.113.9', 'driver@example.test'),
+    /Booking not found/,
+  );
+
+  // Stripe dispute and early fraud warning events dedupe, map to the ride, and stay owner-only.
+  await db.exec('reset role');
+  const liveMode = (await rows("select private.ride_mode() as live"))[0].live === true;
+  await db.exec('set role service_role');
+  const riskNow = Math.floor(Date.now() / 1000);
+  const riskAt = (offsetSeconds = 0) => new Date((riskNow + offsetSeconds) * 1000).toISOString();
+  const disputeArgs = (eventId, eventType, status, createdAt = riskAt()) => [
+    eventId, eventType, 'dispute', 'dp_rehearse001', 'pi_carddiscount1', 'ch_rehearse001',
+    1100, 'usd', 'fraudulent', status, riskAt(7 * 86400), riskAt(), liveMode, createdAt,
+  ];
+  await assert.rejects(
+    rpc('record_stripe_payment_risk_event', 'evt_dprehearse0', 'charge.dispute.created', 'dispute', 'dp_relive', 'pi_carddiscount1',
+      'ch_rehearse001', 1100, 'usd', 'fraudulent', 'needs_response', riskAt(7 * 86400), riskAt(), !liveMode, riskAt()),
+    /Payment risk event is invalid/,
+  );
+  const disputeFirst = await rpc('record_stripe_payment_risk_event', ...disputeArgs('evt_dprehearse1', 'charge.dispute.created', 'needs_response'));
+  assert.equal(disputeFirst.recorded, true);
+  assert.equal(disputeFirst.duplicate, false);
+  assert.equal(disputeFirst.applied, true);
+  assert.equal(disputeFirst.bookingId, cardBooking.id);
+  assert.equal(disputeFirst.kind, 'dispute');
+  assert.equal(disputeFirst.status, 'needs_response');
+  const disputeReplay = await rpc('record_stripe_payment_risk_event', ...disputeArgs('evt_dprehearse1', 'charge.dispute.created', 'needs_response'));
+  assert.equal(disputeReplay.duplicate, true);
+  assert.equal(disputeReplay.applied, false);
+  const disputeStale = await rpc('record_stripe_payment_risk_event', ...disputeArgs('evt_dprehearse0', 'charge.dispute.updated', 'under_review', riskAt(-60)));
+  assert.equal(disputeStale.duplicate, true);
+  assert.equal(disputeStale.applied, false);
+  assert.equal(disputeStale.status, 'needs_response');
+  const disputeUpdated = await rpc('record_stripe_payment_risk_event', ...disputeArgs('evt_dprehearse2', 'charge.dispute.updated', 'under_review', riskAt(1)));
+  assert.equal(disputeUpdated.duplicate, false);
+  assert.equal(disputeUpdated.applied, true);
+  assert.equal(disputeUpdated.status, 'under_review');
+  const warningSaved = await rpc('record_stripe_payment_risk_event',
+    'evt_efwrehearse1', 'radar.early_fraud_warning.created', 'early_fraud_warning', 'issfr_rehearse001',
+    null, 'ch_rehearse001', null, null, 'fraudulent', 'open', null, riskAt(), liveMode, riskAt());
+  assert.equal(warningSaved.applied, true);
+  assert.equal(warningSaved.bookingId, null);
+  assert.equal(warningSaved.kind, 'early_fraud_warning');
+  const riskList = await rpc('list_payment_risk_events', 20);
+  assert.equal(riskList.length, 2);
+  const listedDispute = riskList.find((item) => item.sourceId === 'dp_rehearse001');
+  assert.equal(listedDispute.status, 'under_review');
+  assert.equal(listedDispute.bookingId, cardBooking.id);
+  assert.ok(riskList.some((item) => item.sourceId === 'issfr_rehearse001' && item.kind === 'early_fraud_warning'));
+  await asUser(rider);
+  await assert.rejects(rpc('list_payment_risk_events', 20), /permission denied/i);
+  await assert.rejects(rpc('record_stripe_payment_risk_event', ...disputeArgs('evt_dprehearse3', 'charge.dispute.updated', 'won')), /permission denied/i);
+
+  console.log("Passed migrations, gates, permissions, support, booking, simulated payment, eight cancellation cases, ride completion, Stripe fee earnings, Steadlane Rewards, discounted card, Cash App, and PayPal rides, discounted driver earnings, checkout terms proof, and payment risk events.");
 } catch (error) {
   console.error(error.message, error.position ?? "");
   process.exitCode = 1;

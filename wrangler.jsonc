@@ -59,6 +59,11 @@
       "name": "EVENT_RATE_LIMITER",
       "namespace_id": "84001905",
       "simple": { "limit": 30, "period": 60 }
+    },
+    {
+      "name": "BOOKING_RATE_LIMITER",
+      "namespace_id": "84001906",
+      "simple": { "limit": 10, "period": 60 }
     }
   ],
   "previews": {
@@ -114,6 +119,11 @@
         "name": "EVENT_RATE_LIMITER",
         "namespace_id": "84002905",
         "simple": { "limit": 30, "period": 60 }
+      },
+      {
+        "name": "BOOKING_RATE_LIMITER",
+        "namespace_id": "84002906",
+        "simple": { "limit": 10, "period": 60 }
       }
     ]
   },

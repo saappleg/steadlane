@@ -187,6 +187,7 @@ function makeEnv(overrides = {}) {
     CASH_APP_CASHTAG: "steadlane",
     CASH_APP_PAYMENT_LINK: "https://cash.app/$steadlane",
     ADDRESS_RATE_LIMITER: { limit: async () => ({ success: true }) },
+    BOOKING_RATE_LIMITER: { limit: async () => ({ success: true }) },
     ...overrides,
   };
 }
