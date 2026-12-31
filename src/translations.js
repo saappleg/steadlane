@@ -1,5 +1,12 @@
 // Spanish UI copy. English is the source language; keys match visible English text.
 export const staticTranslations = {
+  "Block this driver": "Bloquear a este conductor",
+  "Block this rider": "Bloquear a este pasajero",
+  "Rate your rider": "Califica a tu pasajero",
+  "Stars": "Estrellas",
+  "1": "1", "2": "2", "3": "3", "4": "4", "5": "5",
+  "Choose stars": "Elige estrellas",
+  "Private comment": "Comentario privado",
   "Choose a six-digit boarding PIN": "Elige un PIN de abordaje de seis dígitos",
   "Enter exactly six digits.": "Ingresa exactamente seis dígitos.",
   "Require a boarding PIN for this ride": "Solicitar un PIN de abordaje para este viaje",

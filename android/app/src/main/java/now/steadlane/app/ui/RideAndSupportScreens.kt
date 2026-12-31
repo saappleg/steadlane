@@ -1325,8 +1325,150 @@ internal fun RideDetailScreen(
             if (!driverMode && ride.isOwnRequest == true) {
                 RideCompletionActions(graph, ride) { updated -> booking = updated }
             }
+            if (ride.status == "completed" && (isAssignedDriver || (!driverMode && ride.isOwnRequest == true))) {
+                if (isAssignedDriver && graph.config.driverFeedbackEnabled) {
+                    DriverRiderRatingPanel(graph, ride.id)
+                }
+                RideParticipantBlockPanel(graph, ride.id)
+            }
             TextButton(onClick = ::refreshRide, enabled = !loading, modifier = Modifier.height(48.dp)) { Text(translate(language, "Refresh ride details", "Actualizar detalles del viaje")) }
         }
+    }
+}
+
+@Composable
+private fun DriverRiderRatingPanel(graph: AppGraph, bookingId: String) {
+    val language = LocalAppLanguage.current
+    val scope = rememberCoroutineScope()
+    var loading by remember(bookingId) { mutableStateOf(true) }
+    var loaded by remember(bookingId) { mutableStateOf(false) }
+    var savedStars by remember(bookingId) { mutableStateOf<Int?>(null) }
+    var selectedStars by remember(bookingId) { mutableStateOf(0) }
+    var comment by remember(bookingId) { mutableStateOf("") }
+    var busy by remember(bookingId) { mutableStateOf(false) }
+    var error by remember(bookingId) { mutableStateOf<String?>(null) }
+    var attempt by remember(bookingId) { mutableStateOf(0) }
+    LaunchedEffect(bookingId, attempt) {
+        loading = true
+        error = null
+        try {
+            savedStars = graph.api.getRiderRating(bookingId)?.stars
+            loaded = true
+        } catch (cause: Exception) {
+            loaded = false
+            error = cause.message ?: translate(language, "Could not check the rider rating.", "No se pudo consultar la calificación del pasajero.")
+        } finally {
+            loading = false
+        }
+    }
+    SolidPanel {
+        Text(translate(language, "Rate your rider", "Califica a tu pasajero"), style = MaterialTheme.typography.titleLarge)
+        when {
+            loading -> LoadingMessage(translate(language, "Checking rating…", "Comprobando calificación…"))
+            !loaded -> {
+                error?.let { ErrorMessage(it) }
+                TextButton(onClick = { attempt++ }, modifier = Modifier.height(48.dp)) {
+                    Text(translate(language, "Try again", "Reintentar"))
+                }
+            }
+            savedStars != null -> Text(
+                "${"★".repeat(savedStars ?: 0)}${"☆".repeat(5 - (savedStars ?: 0))}",
+                style = MaterialTheme.typography.headlineMedium,
+                color = MaterialTheme.colorScheme.primary,
+            )
+            else -> {
+                Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                    (1..5).forEach { stars ->
+                        TextButton(
+                            onClick = { selectedStars = stars; error = null },
+                            enabled = !busy,
+                            modifier = Modifier.size(52.dp).semantics {
+                                contentDescription = translate(language, "Rate rider $stars out of 5 stars", "Califica al pasajero con $stars de 5 estrellas")
+                            },
+                        ) {
+                            Text(if (selectedStars >= stars) "★" else "☆", style = MaterialTheme.typography.headlineMedium, color = MaterialTheme.colorScheme.primary)
+                        }
+                    }
+                }
+                OutlinedTextField(
+                    value = comment,
+                    onValueChange = { comment = it.take(1_000); error = null },
+                    label = { Text(translate(language, "Comment (optional)", "Comentario (opcional)")) },
+                    modifier = Modifier.fillMaxWidth(),
+                    enabled = !busy,
+                    minLines = 2,
+                )
+                error?.let { ErrorMessage(it) }
+                Button(
+                    onClick = {
+                        busy = true
+                        error = null
+                        scope.launch {
+                            try {
+                                savedStars = graph.api.submitRiderRating(bookingId, selectedStars, comment).stars
+                            } catch (cause: Exception) {
+                                error = cause.message ?: translate(language, "Could not save the rating.", "No se pudo guardar la calificación.")
+                            } finally {
+                                busy = false
+                            }
+                        }
+                    },
+                    enabled = selectedStars in 1..5 && !busy,
+                    modifier = Modifier.fillMaxWidth().height(48.dp),
+                ) { Text(if (busy) translate(language, "Saving…", "Guardando…") else translate(language, "Submit rating", "Enviar calificación")) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun RideParticipantBlockPanel(graph: AppGraph, bookingId: String) {
+    val language = LocalAppLanguage.current
+    val scope = rememberCoroutineScope()
+    var dialog by remember(bookingId) { mutableStateOf(false) }
+    var busy by remember(bookingId) { mutableStateOf(false) }
+    var blocked by remember(bookingId) { mutableStateOf(false) }
+    var error by remember(bookingId) { mutableStateOf<String?>(null) }
+    SolidPanel {
+        Text(translate(language, "Ride safety", "Seguridad del viaje"), style = MaterialTheme.typography.titleLarge)
+        if (blocked) {
+            Text(translate(language, "This participant has been blocked.", "Este participante se ha bloqueado."), color = MaterialTheme.colorScheme.primary)
+        } else {
+            error?.let { ErrorMessage(it) }
+            OutlinedButton(onClick = { error = null; dialog = true }, modifier = Modifier.height(48.dp)) {
+                Text(translate(language, "Block participant", "Bloquear participante"))
+            }
+        }
+    }
+    if (dialog) {
+        AlertDialog(
+            onDismissRequest = { if (!busy) dialog = false },
+            title = { Text(translate(language, "Block this participant?", "¿Bloquear a este participante?")) },
+            text = { Text(translate(language, "This prevents future matching with this participant.", "Esto evita futuras asignaciones con este participante.")) },
+            confirmButton = {
+                TextButton(
+                    enabled = !busy,
+                    onClick = {
+                        busy = true
+                        scope.launch {
+                            try {
+                                graph.api.blockRideParticipant(bookingId)
+                                blocked = true
+                                dialog = false
+                            } catch (cause: Exception) {
+                                error = cause.message ?: translate(language, "Could not block this participant.", "No se pudo bloquear a este participante.")
+                                dialog = false
+                            } finally {
+                                busy = false
+                            }
+                        }
+                    },
+                ) { Text(if (busy) translate(language, "Blocking…", "Bloqueando…") else translate(language, "Block", "Bloquear")) }
+            },
+            dismissButton = {
+                TextButton(onClick = { dialog = false }, enabled = !busy) { Text(translate(language, "Cancel", "Cancelar")) }
+            },
+        )
     }
 }
 

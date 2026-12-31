@@ -26,12 +26,14 @@
     "WALLET_ENABLED": "true",
     "CASH_RIDES_ENABLED": "true",
     "DIRECT_PAYMENTS_ENABLED": "true",
+    "CASH_APP_CASHTAG": "$steadlane",
+    "ZELLE_RECIPIENT": "5133025418",
     "VENMO_RECIPIENT": "StevenApplegate",
     "PAYPAL_VENMO_ENABLED": "true",
     "LOYALTY_ENABLED": "true",
     "SUPPORT_AI_ENABLED": "false",
     "VAPID_PUBLIC_KEY": "BJWWRXn6rvQnLFbcvbICuxlN74GnXDZHAQl80Ya9FY69cwVPqWk7d9Ukk2Iw92OO9s3klOASFdqKsv_gtGArV1s",
-    "ANDROID_LATEST_TAG": "v0.1.0-beta.40"
+    "ANDROID_LATEST_TAG": "v0.1.0-beta.41"
   },
   "triggers": { "crons": ["*/5 * * * *"] },
   "ai": { "binding": "AI" },
@@ -93,7 +95,7 @@
       "PAYPAL_VENMO_ENABLED": "false",
       "LOYALTY_ENABLED": "false",
       "SUPPORT_AI_ENABLED": "false",
-      "ANDROID_LATEST_TAG": "v0.1.0-beta.40"
+      "ANDROID_LATEST_TAG": "v0.1.0-beta.41"
     },
     "ratelimits": [
       {

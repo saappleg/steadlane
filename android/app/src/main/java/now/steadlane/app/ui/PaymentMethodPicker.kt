@@ -185,9 +185,19 @@ internal fun DirectRideCheckout(graph: AppGraph, bookingId: String, provider: St
                         }
                             ?: Text(trNow("Venmo recipient is unavailable. Contact support.", "El destinatario de Venmo no está disponible. Contacta con soporte."))
                     }
-                    if (provider == "zelle") {
-                        current.recipient?.let { Text(trNow("Send to $it using your bank’s Zelle service.", "Envía a $it mediante Zelle de tu banco.")) }
-                            ?: Text(trNow("Zelle recipient is unavailable. Contact support.", "El destinatario de Zelle no está disponible. Contacta con soporte."))
+                    if (provider == "zelle" || provider == "cash_app") {
+                        val name = if (provider == "zelle") "Zelle" else "Cash App"
+                        val amount = formatMoneyCents(current.amountCents.toLong())
+                        if (current.recipient != null) {
+                            Text(trNow("Send $amount to ${current.recipient} using $name. Verify the recipient before paying.", "Envía $amount a ${current.recipient} mediante $name. Verifica el destinatario antes de pagar."))
+                        } else if (provider == "cash_app" && current.paymentLink != null) {
+                            Text(trNow("Send $amount using the Cash App payment link.", "Envía $amount mediante el enlace de Cash App."))
+                        } else {
+                            Text(trNow("$name recipient is unavailable. Contact support.", "El destinatario de $name no está disponible. Contacta con soporte."))
+                        }
+                        current.receiptCode?.let { code ->
+                            Text(trNow("Use $code as the payment note.", "Usa $code como nota del pago."))
+                        }
                     }
                     current.paymentLink?.let { link ->
                         Text(trNow("Complete the payment in the provider app or browser, then return here to confirm.", "Completa el pago en la app o el navegador del proveedor y vuelve aquí para confirmar."))
@@ -198,7 +208,12 @@ internal fun DirectRideCheckout(graph: AppGraph, bookingId: String, provider: St
                     }
                     if (manual) OutlinedTextField(value = reference, onValueChange = { reference = it.take(80) },
                         label = { Text(trNow("Transfer receipt reference", "Referencia del recibo de transferencia")) }, singleLine = true)
-                    Button(enabled = !busy && (!manual || reference.matches(Regex("[A-Za-z0-9._-]{4,80}"))), onClick = {
+                    val recipientAvailable = when (provider) {
+                        "zelle", "venmo_manual" -> !current.recipient.isNullOrBlank()
+                        "cash_app" -> !current.recipient.isNullOrBlank() || current.paymentLink != null
+                        else -> true
+                    }
+                    Button(enabled = !busy && recipientAvailable && (!manual || reference.matches(Regex("[A-Za-z0-9._-]{4,80}"))), onClick = {
                         busy = true
                         scope.launch {
                             try {

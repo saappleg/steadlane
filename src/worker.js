@@ -2003,6 +2003,45 @@ async function submitRideRating(request, env, user, bookingId) {
   return { rating: { stars: result.rating.stars, createdAt: result.rating.createdAt } };
 }
 
+async function driverRiderRating(request, env, user, bookingId) {
+  if (!validUuid(bookingId)) fail(400, "invalid_booking_id", "The ride request ID is invalid.");
+  let body;
+  if (request.method === "POST") {
+    body = await readJson(request);
+    if (Object.hasOwn(body, "comment") && body.comment !== null && typeof body.comment !== "string") {
+      fail(400, "invalid_ride_rating", "Choose one to five stars and an optional comment of up to 1,000 characters.");
+    }
+    const comment = typeof body.comment === "string" ? body.comment.replace(/\r\n?/g, "\n").trim() : null;
+    if (Object.keys(body).some((key) => !["rating", "comment"].includes(key)) ||
+      !Number.isInteger(body.rating) || body.rating < 1 || body.rating > 5 ||
+      (comment !== null && (comment.length > 1000 || /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(comment)))) {
+      fail(400, "invalid_ride_rating", "Choose one to five stars and an optional comment of up to 1,000 characters.");
+    }
+    body = { p_booking_id: bookingId, p_stars: body.rating, p_comment: comment || null };
+  }
+  const result = await supabaseRequest(env, `/rest/v1/rpc/${body ? "submit_driver_rider_rating" : "get_driver_rider_rating"}`, {
+    method: "POST", accessToken: user.token, body: body || { p_booking_id: bookingId },
+  });
+  if (!isPlainObject(result) || !(result.rating === null && !body ||
+    isPlainObject(result.rating) && Number.isInteger(result.rating.stars) && result.rating.stars >= 1 &&
+      result.rating.stars <= 5 && (!body || result.rating.stars === body.p_stars) &&
+      Number.isFinite(Date.parse(result.rating.createdAt)))) {
+    fail(502, "rating_invalid_response", "The ride rating could not be confirmed.");
+  }
+  return { rating: result.rating === null ? null : { stars: result.rating.stars, createdAt: result.rating.createdAt } };
+}
+
+async function blockRideParticipant(request, env, user, bookingId) {
+  if (!validUuid(bookingId)) fail(400, "invalid_booking_id", "The ride request ID is invalid.");
+  const body = await readJson(request);
+  if (Object.keys(body).length) fail(400, "invalid_ride_block", "The block request is invalid.");
+  const result = await supabaseRequest(env, "/rest/v1/rpc/block_ride_participant", {
+    method: "POST", accessToken: user.token, body: { p_booking_id: bookingId },
+  });
+  if (result?.blocked !== true) fail(502, "block_invalid_response", "The block could not be confirmed.");
+  return { blocked: true };
+}
+
 async function getDriverFeedback(request, env, user) {
   const profile = await getProfile(user, env);
   if (profile.role !== "driver") fail(403, "driver_required", "Invited driver access is required for this action.");
@@ -8762,6 +8801,27 @@ async function handleApiRequest(request, env) {
       fail(400, "invalid_booking_id", "The ride request ID is invalid.");
     }
     return jsonResponse(await assignedDriverProfile(env, user, bookingId));
+  }
+
+  const riderRatingMatch = /^\/api\/bookings\/([^/]+)\/rider-rating$/.exec(path);
+  if (riderRatingMatch && ["GET", "POST"].includes(request.method)) {
+    requireFeatureEnabled(env, "DRIVER_FEEDBACK_ENABLED", "driver_feedback_not_enabled", "Ride ratings are not available yet.");
+    const user = await requireUser(request, env);
+    let bookingId;
+    try { bookingId = decodeURIComponent(riderRatingMatch[1]); } catch {
+      fail(400, "invalid_booking_id", "The ride request ID is invalid.");
+    }
+    return jsonResponse(await driverRiderRating(request, env, user, bookingId), request.method === "POST" ? 201 : 200);
+  }
+
+  const blockMatch = /^\/api\/bookings\/([^/]+)\/block$/.exec(path);
+  if (blockMatch && request.method === "POST") {
+    const user = await requireUser(request, env);
+    let bookingId;
+    try { bookingId = decodeURIComponent(blockMatch[1]); } catch {
+      fail(400, "invalid_booking_id", "The ride request ID is invalid.");
+    }
+    return jsonResponse(await blockRideParticipant(request, env, user, bookingId));
   }
 
   const bookingRatingMatch = /^\/api\/bookings\/([^/]+)\/rating$/.exec(path);

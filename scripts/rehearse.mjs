@@ -995,6 +995,36 @@ try {
   assert.equal((await rpc('update_booking_lifecycle', pinBooking.id, 'in_progress', pinToken)).status, 'in_progress');
   await rpc('update_booking_lifecycle', pinBooking.id, 'completed');
 
+  // Two-way feedback and private pair blocking affect future assignments only.
+  await db.exec("reset role; update private.live_ride_feature_flags set driver_feedback_enabled=true");
+  const futureQuote = await mkQuote(73);
+  await asUser(rider);
+  const future = (await rpc('create_booking_with_dispatch', futureQuote, crypto.randomUUID(), 'cash', null)).booking;
+  await assert.rejects(rpc('submit_driver_rider_rating', pinBooking.id, 5, null), /Driver access required/);
+  await assert.rejects(rpc('get_driver_rider_rating', pinBooking.id), /Completed ride not found/);
+  await assert.rejects(rpc('block_ride_participant', future.id), /Completed ride not found/);
+  await asUser(driver);
+  assert.deepEqual(await rpc('get_driver_rider_rating', pinBooking.id), { rating: null });
+  const feedback = await rpc('submit_driver_rider_rating', pinBooking.id, 4, 'On time');
+  assert.equal(feedback.rating.stars, 4);
+  assert.equal((await rpc('get_driver_rider_rating', pinBooking.id)).rating.stars, 4);
+  await assert.rejects(rpc('submit_driver_rider_rating', pinBooking.id, 4, null), /already has a rating/);
+  await asUser(other);
+  await assert.rejects(rpc('block_ride_participant', future.id), /Completed ride not found/);
+  await asUser(rider);
+  assert.deepEqual(await rpc('block_ride_participant', pinBooking.id), { blocked: true });
+  assert.deepEqual(await rpc('block_ride_participant', pinBooking.id), { blocked: true });
+  await asUser(driver);
+  await assert.rejects(rpc('respond_to_booking', future.id, 'accept'), /available|candidate|unavailable|not found/i);
+  assert.equal(await rpc('is_current_booking_dispatch_candidate', future.id), false);
+  assert.deepEqual(await rpc('block_ride_participant', pinBooking.id), { blocked: true });
+  await db.exec('reset role');
+  assert.equal((await rows(`select private.driver_available_for_booking('${future.id}', '${driver}') available`))[0].available, false);
+  assert.equal((await rows(`select count(*)::int n from private.driver_rider_blocks where driver_id='${driver}' and passenger_id='${rider}'`))[0].n, 2);
+  assert.deepEqual(await rows(`select relname from pg_class where oid in ('private.driver_rider_feedback'::regclass,
+    'private.driver_rider_blocks'::regclass) and (not relrowsecurity or has_table_privilege('authenticated',oid,'select')
+    or has_table_privilege('service_role',oid,'select'))`), []);
+
   console.log("Passed migrations, gates, permissions, support, booking, simulated payment, eight cancellation cases, ride completion, Stripe fee earnings, Steadlane Rewards, discounted card, Cash App, and PayPal rides, discounted driver earnings, checkout terms proof, and payment risk events.");
 } catch (error) {
   console.error(error.message, error.position ?? "");

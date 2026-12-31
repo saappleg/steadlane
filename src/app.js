@@ -1,7 +1,7 @@
 import { travelTime, elapsedLabel } from "./travel-time.js?v=32";
 import { createAuthClient } from "./auth.js?v=32";
 import { getLocale, quickMessageText as localizedQuickMessageText, t } from "./i18n.js";
-import { createBookingApi } from "./booking-api.js?v=35";
+import { createBookingApi } from "./booking-api.js?v=36";
 import { createRouteMap } from "./map.js?v=35";
 
 const $ = (selector) => document.querySelector(selector);
@@ -269,6 +269,7 @@ let recentPlaces = [];
 let savedPlaces = [];
 let historyPlaceSave = null;
 let historyPlaceSaveBusy = false;
+const riderRatingStates = new Map();
 const passengerSafetyByBooking = new Map();
 const passengerSafetyRequests = new Set();
 let driverOnline = null;
@@ -1486,6 +1487,7 @@ function clearPassengerSessionState() {
   historyBookings.clear();
   checkoutConfirmationPending.clear();
   cachedTrackingByBooking.clear();
+  riderRatingStates.clear();
   passengerSafetyByBooking.clear();
   passengerSafetyRequests.clear();
   quickMessagesByBooking.clear();
@@ -4172,6 +4174,12 @@ function openExternalPaymentDialog(context) {
   const isCashApp = provider === "cash_app";
   const isManualVenmo = provider === "venmo_manual";
   const isManual = isCashApp || provider === "zelle" || isManualVenmo;
+  if (provider === "zelle" && !payment.zelleRecipient) {
+    throw new Error(t("Zelle payment instructions are unavailable. Contact Steadlane support.", "Las instrucciones de pago por Zelle no están disponibles. Contacta a soporte de Steadlane."));
+  }
+  if (isCashApp && !cashtag && !link) {
+    throw new Error(t("Cash App payment instructions are unavailable. Contact Steadlane support.", "Las instrucciones de pago por Cash App no están disponibles. Contacta a soporte de Steadlane."));
+  }
   const done = context.done === true || ["authorized", "captured", "pending_verification", "paid", "voided", "failed"].includes(payment.status);
   const isTopup = context.kind === "topup";
   text("#external-payment-label", isTopup ? t("Wallet top-up", "Recarga de cartera") : t("Ride payment", "Pago del viaje"));
@@ -8145,6 +8153,7 @@ async function loadHistory({ quiet = false } = {}) {
       const driverDetailsButton = fragment.querySelector("[data-history-driver-details]");
       driverDetailsButton.dataset.bookingId = booking.id;
       driverDetailsButton.hidden = !driverProfilesEnabled || !assigned;
+      fragment.querySelector("[data-block-participant]").hidden = !completed || !booking.driverName;
       const ratingSection = fragment.querySelector("[data-ride-feedback]");
       const ratingForm = fragment.querySelector("[data-rating-form]");
       ratingSection.hidden = !driverFeedbackEnabled || !completed;
@@ -8488,6 +8497,44 @@ async function loadAssignedDriverProfile(bookingId) {
     hidden("#assigned-driver-dialog-error", false);
     text("#assigned-driver-dialog-error", errorMessage(error, t("We couldn’t load the assigned driver details.", "No pudimos cargar los datos del conductor asignado.")));
     hidden("#assigned-driver-dialog-retry", false);
+  }
+}
+
+async function blockRideParticipant(button) {
+  const row = button.closest("[data-booking-id]");
+  const bookingId = row?.dataset.bookingId;
+  const status = row?.querySelector("[data-block-status]");
+  if (!bookingId || !status || !bookingApi || !navigator.onLine) return;
+  if (!window.confirm(t("Block this person from future rides?", "¿Bloquear a esta persona para viajes futuros?"))) return;
+  button.disabled = true;
+  status.hidden = false;
+  try {
+    await bookingApi.blockParticipant({ bookingId });
+    status.textContent = t("Participant blocked.", "Participante bloqueado.");
+  } catch (error) {
+    status.textContent = errorMessage(error, t("Could not block this participant.", "No se pudo bloquear a este participante."));
+    button.disabled = false;
+  }
+}
+
+async function submitRiderRatingForm(event) {
+  event.preventDefault();
+  const form = event.target;
+  const row = form.closest("[data-booking-id]");
+  const bookingId = row?.dataset.bookingId;
+  const status = row?.querySelector("[data-block-status]");
+  const button = form.querySelector("button[type=submit]");
+  if (!bookingId || !status || !bookingApi || !navigator.onLine || !form.reportValidity()) return;
+  button.disabled = true;
+  status.hidden = false;
+  try {
+    await bookingApi.submitRiderRating({ bookingId, rating: Number(form.elements.rating.value), comment: form.elements.comment.value });
+    riderRatingStates.set(bookingId, { rated: true });
+    form.hidden = true;
+    status.textContent = t("Rider rating sent.", "Calificación del pasajero enviada.");
+  } catch (error) {
+    status.textContent = errorMessage(error, t("Could not send the rider rating.", "No se pudo enviar la calificación del pasajero."));
+    button.disabled = false;
   }
 }
 
@@ -9710,6 +9757,19 @@ function renderDriverBookings(bookings) {
     const locationError = fragment.querySelector("[data-driver-location-error]");
     locationError.textContent = sharing ? driverLocationSession.displayError || "" : "";
     locationError.hidden = !sharing || !driverLocationSession.displayError;
+    fragment.querySelector("[data-rider-feedback]").hidden = routeStatusValue !== "completed";
+    if (routeStatusValue === "completed") {
+      const form = fragment.querySelector("[data-rider-rating-form]");
+      form.hidden = riderRatingStates.get(booking.id)?.rated === true;
+      if (!riderRatingStates.has(booking.id) && bookingApi && navigator.onLine) {
+        riderRatingStates.set(booking.id, { loading: true });
+        void bookingApi.getRiderRating({ bookingId: booking.id }).then((result) => {
+          riderRatingStates.set(booking.id, { rated: Boolean(result.rating) });
+          const row = [...$("#driver-list").querySelectorAll("[data-driver-request]")].find((item) => item.dataset.bookingId === booking.id);
+          if (row) row.querySelector("[data-rider-rating-form]").hidden = Boolean(result.rating);
+        }).catch(() => { riderRatingStates.delete(booking.id); });
+      }
+    }
     const pinInput = fragment.querySelector("[data-driver-boarding-pin]");
     if (pinInput && routeStatusValue === "arrived") pinInput.value = pendingPins.get(booking.id) || "";
     list.append(fragment);
@@ -9963,7 +10023,7 @@ async function loadDriverQueue({ quiet = false } = {}) {
     if (driverView.hidden || activePortalMode !== "driver" || signedInRole !== "driver") return;
     const bookings = normalizeBookings(result).filter((booking) =>
       !booking.isOwnRequest &&
-      ["pending", "accepted", "assigned", "driver_en_route", "arrived", "in_progress"].includes(String(booking.status || "").toLowerCase()),
+      ["pending", "accepted", "assigned", "driver_en_route", "arrived", "in_progress", "completed"].includes(String(booking.status || "").toLowerCase()),
     );
     const pendingBookings = bookings.filter((booking) => String(booking.status || "").toLowerCase() === "pending");
     const pendingIds = new Set(pendingBookings.map((booking) => booking.id));
@@ -12006,6 +12066,13 @@ $("#customer-favorites-list").addEventListener("click", (event) => {
 });
 $("#customer-drivers-retry").addEventListener("click", () => {
   if (currentTrip) void loadCustomerDriverPreferences(currentTrip.pickupAt);
+});
+document.addEventListener("click", (event) => {
+  const button = event.target.closest("[data-block-participant]");
+  if (button && !button.disabled) void blockRideParticipant(button);
+});
+$("#driver-list").addEventListener("submit", (event) => {
+  if (event.target.matches("[data-rider-rating-form]")) void submitRiderRatingForm(event);
 });
 $("#history-list").addEventListener("click", (event) => void handleHistoryAction(event));
 $("#history-list").addEventListener("submit", (event) => {

@@ -267,13 +267,13 @@ test("every public page has one accessible language selector with native languag
 
 test("web asset versions and service worker precache match the release", async () => {
   const [index, sw, oldSw] = await Promise.all([pageSource("index.html"), pageSource("service-worker.js"), pageSource("privacy.html")]);
-  assert.match(index, /<script type="module" src="\.\/src\/app\.js\?v=53"><\/script>/);
+  assert.match(index, /<script type="module" src="\.\/src\/app\.js\?v=54"><\/script>/);
   assert.match(index, /href="\.\/src\/styles\.css\?v=36"/);
   assert.match(oldSw, /href="\.\/src\/styles\.css\?v=36"/);
-  assert.ok(sw.includes('const CACHE_NAME = "steadlane-shell-v54";'));
+  assert.ok(sw.includes('const CACHE_NAME = "steadlane-shell-v55";'));
   for (const asset of [
-    '"/src/app.js?v=53"',
-    '"/src/booking-api.js?v=35"',
+    '"/src/app.js?v=54"',
+    '"/src/booking-api.js?v=36"',
     '"/src/map.js?v=35"',
     '"/src/styles.css?v=36"',
     '"/src/i18n.js"',

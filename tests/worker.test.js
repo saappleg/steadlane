@@ -6316,3 +6316,47 @@ test("booking rejects non-boolean boarding PIN preference", async t => {
   assert.equal(response.status, 400);
   assert.equal((await response.json()).error.code, "invalid_booking");
 });
+
+test("driver rider ratings and participant blocks use authenticated RPCs", async t => {
+  const bookingId = "22222222-2222-4222-8222-222222222222";
+  const createdAt = "2026-12-09T18:00:00+00:00";
+  const calls = [];
+  installFetchMock(t, async (input, init = {}) => {
+    const url = new URL(input);
+    if (url.href === `${SUPABASE_URL}/auth/v1/user`) return jsonResponse({ id: USER_ID, email: "driver@example.test" });
+    if (url.pathname.startsWith("/rest/v1/rpc/")) {
+      assert.equal(new Headers(init.headers).get("authorization"), `Bearer ${USER_TOKEN}`);
+      calls.push({ path: url.pathname, body: JSON.parse(init.body) });
+      if (url.pathname.endsWith("/get_driver_rider_rating")) return jsonResponse({ rating: null });
+      if (url.pathname.endsWith("/submit_driver_rider_rating")) return jsonResponse({ rating: { stars: 4, createdAt } });
+      if (url.pathname.endsWith("/block_ride_participant")) return jsonResponse({ blocked: true });
+    }
+    assert.fail(`Unexpected request: ${url.href}`);
+  });
+  const headers = { authorization: `Bearer ${USER_TOKEN}` };
+  const env = makeEnv({ DRIVER_FEEDBACK_ENABLED: "true" });
+  const get = await worker.fetch(apiRequest(`/api/bookings/${bookingId}/rider-rating`, { headers }), env);
+  assert.deepEqual(await get.json(), { rating: null });
+  const post = await worker.fetch(apiRequest(`/api/bookings/${bookingId}/rider-rating`, {
+    method: "POST", headers, body: { rating: 4, comment: "On time" },
+  }), env);
+  assert.equal(post.status, 201);
+  assert.deepEqual(await post.json(), { rating: { stars: 4, createdAt } });
+  const invalid = await worker.fetch(apiRequest(`/api/bookings/${bookingId}/rider-rating`, {
+    method: "POST", headers, body: { rating: 6 },
+  }), env);
+  assert.equal(invalid.status, 400);
+  const block = await worker.fetch(apiRequest(`/api/bookings/${bookingId}/block`, {
+    method: "POST", headers, body: {},
+  }), makeEnv());
+  assert.deepEqual(await block.json(), { blocked: true });
+  const invalidBlock = await worker.fetch(apiRequest(`/api/bookings/${bookingId}/block`, {
+    method: "POST", headers, body: { driverId: USER_ID },
+  }), env);
+  assert.equal(invalidBlock.status, 400);
+  assert.deepEqual(calls, [
+    { path: "/rest/v1/rpc/get_driver_rider_rating", body: { p_booking_id: bookingId } },
+    { path: "/rest/v1/rpc/submit_driver_rider_rating", body: { p_booking_id: bookingId, p_stars: 4, p_comment: "On time" } },
+    { path: "/rest/v1/rpc/block_ride_participant", body: { p_booking_id: bookingId } },
+  ]);
+});
