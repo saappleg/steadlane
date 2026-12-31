@@ -21,7 +21,7 @@ Reviewed December 31, 2026, against the source at the start of this work and the
 | Pickup identity | Riders may choose a six-digit PIN at booking. When selected, the driver must enter it before starting the ride. The Worker and database verify it with a five-attempt lockout. Riders can decline the feature. A recovery process for a forgotten PIN still needs operational review. | Implemented with rider opt-in |
 | Trip sharing and emergency help | Ride safety panels and `/api/trip-share` support expiring trip links and an emergency call link. See `RideAndSupportScreens.kt` and `src/worker.js`. No staffed emergency dispatch integration or automated unusual-trip check-in was found. | Partial |
 | Safety reporting and support | Support conversations, safety escalation and owner review exist in `src/worker.js` and `src/app.js`. Feature gates and staffing are required; the last runbook records support switches off. No guaranteed round-the-clock incident response is established. | Partial |
-| Driver and rider ratings | Driver profiles, passenger ratings and driver feedback use `src/worker.js` and `supabase/migrations/20261210023500_steadlane_driver_profiles_feedback.sql`. No driver-to-rider rating or mutual block/rematch workflow was found. | Partial |
+| Driver and rider ratings | Riders can rate drivers, and drivers can rate riders after completed rides. Either participant can block future matching with the other. The solo driver and a blocked rider cannot book each other. See the two-way ratings migration, Worker routes and web/Android ride details. | Implemented for solo matching |
 | Rider communication | Preset in-ride messages are implemented in `src/worker.js`, `src/app.js` and Android `ui/QuickMessages.kt`. No free-text chat, delivery receipts or message push are recorded in the runbook. | Partial |
 | Earnings and payment history | `getDriverEarnings` in `src/worker.js`, Android `DriverScreens.kt`, and web `src/app.js` show fare and fee breakdowns. Displayed take-home can be estimated. Cash commission and provider reconciliation require operational handling. | Implemented for summaries |
 | Payouts, cashout and tax | Stripe Connect onboarding and status exist in `src/worker.js`. A complete production scheduled payout, instant cashout, payout failure and tax document workflow was not established. A displayed earnings balance is not a bank payout. | Partial |
@@ -52,13 +52,13 @@ Reviewed December 31, 2026, against the source at the start of this work and the
 
 1. Confirm local operating authority, insurance, vehicle and driver screening with qualified operators. Record renewal dates and block expired eligibility. Do not treat owner attestation as automated verification.
 2. Define emergency escalation ownership, coverage hours, response targets and incident retention. Verify emergency contact and location sharing behavior with consent. Never promise a staffed emergency service without one.
-3. If requiring PIN verification, separate the rider secret from driver display, rate-limit attempts, verify on the server before starting the ride and provide an audited recovery path. Exercise unauthorized, replay and offline cases.
+3. Keep rider-selected PIN verification optional. Verify the server lockout and review a recovery process for a forgotten PIN. Exercise unauthorized, replay and offline cases.
 4. Define online/offline availability and dispatch rules, including active rides and reservations. Test background delivery, stale offers, duplicate acceptance and simultaneous requests. Preserve existing solo restrictions until multi-driver rollout is approved.
 5. Reconcile live payments, driver balances, payouts, failed transfers and refunds with provider records. Verify the operator can recover without duplicate charges or transfers. Confirm tax responsibilities and the payout provider’s production approval.
 
 ### P1 — Improve driver trust and reliability
 
-1. Add two-way ratings and blocking with privacy controls and dispatch enforcement. Review safety reports separately from routine ratings.
+1. Two-way ratings and participant blocking are implemented for completed rides. Verify live device behavior and review blocked-pair booking messages. Keep safety reports separate from routine ratings.
 2. Test navigation handoff, location permission revocation, loss of service, app termination and recovery on physical devices. Add reliable offer expiry and status reconciliation where needed.
 3. Expand reservation reminders and conflict handling. Add driver-facing support and incident workflows with explicit acknowledgement and escalation status.
 4. Provide document renewal and training workflows, payout statements and provider-supported bank payout status. Test accessibility and Spanish parity throughout.
