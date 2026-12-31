@@ -30,7 +30,7 @@
     "LOYALTY_ENABLED": "true",
     "SUPPORT_AI_ENABLED": "false",
     "VAPID_PUBLIC_KEY": "BJWWRXn6rvQnLFbcvbICuxlN74GnXDZHAQl80Ya9FY69cwVPqWk7d9Ukk2Iw92OO9s3klOASFdqKsv_gtGArV1s",
-    "ANDROID_LATEST_TAG": "v0.1.0-beta.38"
+    "ANDROID_LATEST_TAG": "v0.1.0-beta.39"
   },
   "triggers": { "crons": ["*/5 * * * *"] },
   "ai": { "binding": "AI" },
@@ -92,7 +92,7 @@
       "PAYPAL_VENMO_ENABLED": "false",
       "LOYALTY_ENABLED": "false",
       "SUPPORT_AI_ENABLED": "false",
-      "ANDROID_LATEST_TAG": "v0.1.0-beta.38"
+      "ANDROID_LATEST_TAG": "v0.1.0-beta.39"
     },
     "ratelimits": [
       {
