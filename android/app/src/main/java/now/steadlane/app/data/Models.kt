@@ -10,6 +10,13 @@ data class WorkerConfig(
     val stripeTestMode: Boolean? = null,
     val stripePublishableKey: String? = null,
     val stripePaymentsEnabled: Boolean = false,
+    val cashRidesEnabled: Boolean = false,
+    val paypalEnabled: Boolean = false,
+    val venmoEnabled: Boolean = false,
+    val venmoManualEnabled: Boolean = false,
+    val venmoRecipient: String? = null,
+    val cashAppEnabled: Boolean = false,
+    val zelleEnabled: Boolean = false,
     val rideLifecycleEnabled: Boolean = false,
     val driverTrackingEnabled: Boolean = false,
     val driverEarningsEnabled: Boolean = false,
@@ -116,6 +123,7 @@ data class Booking(
     val extraRefund: Int = 0,
     val serverClockOffset: Long = 0L,
     val offerBase: DriverOfferPay? = null,
+    val boardingPinRequired: Boolean = false,
 )
 
 data class AndroidReleaseInfo(
@@ -237,6 +245,32 @@ data class PaymentIntentDetails(
     val currency: String,
     val testMode: Boolean,
     val tipId: String? = null,
+    val savedCardStatus: String? = null,
+)
+
+data class SavedCard(
+    val id: String,
+    val brand: String,
+    val last4: String,
+    val expMonth: Int,
+    val expYear: Int,
+    val isDefault: Boolean,
+)
+
+data class CardSetupDetails(
+    val setupIntentId: String,
+    val clientSecret: String,
+    val publishableKey: String,
+    val testMode: Boolean,
+)
+
+data class DirectRidePayment(
+    val provider: String,
+    val status: String,
+    val paymentLink: String?,
+    val recipient: String?,
+    val amountCents: Int,
+    val receiptCode: String? = null,
 )
 
 data class SupportAssistantReply(
@@ -395,7 +429,7 @@ data class RideTracking(
 )
 
 data class BookingSafety(
-    val boardingCode: String,
+    val boardingCode: String?,
     val shareUrl: String,
     val shareExpiresAt: String?,
 )

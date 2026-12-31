@@ -326,6 +326,7 @@ function normalizeBooking(row) {
       : Number(fareStopCents) / 100,
     currency: row.currency || "USD",
     status,
+    boardingPinRequired: (row.boarding_pin_required ?? row.boardingPinRequired) === true,
     paymentMethod: row.payment_method ?? row.paymentMethod ?? null,
     paymentStatus,
     directPaymentStatus: row.directPaymentStatus === "pending_verification" || row.direct_payment_status === "pending_verification"
@@ -708,7 +709,7 @@ function normalizeBookingSafety(payload) {
   const safety = payload?.safety;
   if (
     !safety || typeof safety !== "object" || Array.isArray(safety) ||
-    typeof safety.boardingCode !== "string" || !/^\d{4}$/.test(safety.boardingCode) ||
+    (safety.boardingCode !== null && (typeof safety.boardingCode !== "string" || !/^\d{4}(?:\d{2})?$/.test(safety.boardingCode))) ||
     typeof safety.shareUrl !== "string" || safety.shareUrl.length > 2048 ||
     typeof safety.shareExpiresAt !== "string" || !Number.isFinite(Date.parse(safety.shareExpiresAt))
   ) return null;
@@ -946,7 +947,7 @@ function normalizeBackupMethod(method) {
 
 function normalizeDirectPayment(payment) {
   if (!payment || typeof payment !== "object" || Array.isArray(payment) || !isUuid(payment.paymentId) ||
-    ![ "paypal", "venmo", "cash_app" ].includes(payment.provider) ||
+    ![ "paypal", "venmo", "venmo_manual", "cash_app", "zelle" ].includes(payment.provider) ||
     ![ "pending", "pending_verification", "authorized", "captured", "voided", "failed" ].includes(payment.status) ||
     !Number.isSafeInteger(payment.amountCents) || payment.amountCents < 1 || payment.amountCents > 500_000 ||
     typeof payment.receiptCode !== "string" || !/^SL-[A-Z0-9]{10}$/.test(payment.receiptCode)) return null;
@@ -959,6 +960,17 @@ function normalizeDirectPayment(payment) {
   if (typeof payment.providerReference === "string" && /^[A-Za-z0-9._-]{4,160}$/.test(payment.providerReference)) result.providerReference = payment.providerReference;
   if (typeof payment.providerOrderId === "string" && /^[A-Za-z0-9_-]{4,80}$/.test(payment.providerOrderId)) result.providerOrderId = payment.providerOrderId;
   if (typeof payment.cashtag === "string" && /^\$[A-Za-z][A-Za-z0-9_-]{1,20}$/.test(payment.cashtag)) result.cashtag = payment.cashtag;
+  if (typeof payment.venmoRecipient === "string" && /^[A-Za-z0-9_-]{1,30}$/.test(payment.venmoRecipient)) {
+    result.venmoRecipient = payment.venmoRecipient;
+  }
+  if (payment.provider === "venmo_manual" && result.paymentLink) {
+    let link;
+    try { link = new URL(result.paymentLink); } catch { return null; }
+    if (!result.venmoRecipient || link.protocol !== "https:" || link.hostname !== "venmo.com" ||
+      link.username || link.password || link.port || link.pathname.toLowerCase() !== `/u/${result.venmoRecipient.toLowerCase()}` ||
+      link.search || link.hash) return null;
+  }
+  if (typeof payment.zelleRecipient === "string" && payment.zelleRecipient.length >= 3 && payment.zelleRecipient.length <= 254) result.zelleRecipient = payment.zelleRecipient;
   return result;
 }
 
@@ -1126,6 +1138,7 @@ function normalizeAdminLoyalty(payload) {
 
 function normalizeAdminDirectPayment(row) {
   if (!row || typeof row !== "object" || Array.isArray(row) ||
+    !(row.provider === undefined || ["cash_app", "zelle", "venmo_manual"].includes(row.provider)) ||
     !["ride", "wallet_topup"].includes(row.kind) || !isUuid(row.id) || !isUuid(row.userId) ||
     !Number.isSafeInteger(row.amountCents) || row.amountCents < 1 || row.amountCents > 500_000 ||
     typeof row.reference !== "string" || !/^[A-Za-z0-9._-]{4,80}$/.test(row.reference) ||
@@ -1139,6 +1152,7 @@ function normalizeAdminDirectPayment(row) {
   }
   return {
     kind: row.kind, id: row.id, userId: row.userId, amountCents: row.amountCents,
+    ...(row.provider ? { provider: row.provider } : {}),
     reference: row.reference, receiptCode: row.receiptCode,
     bookingId: row.bookingId, topupId: row.topupId, createdAt: row.createdAt,
   };
@@ -1462,8 +1476,8 @@ export function createBookingApi(authClient, { weeklyBookingsEnabled = false, li
       return payload?.quote ?? null;
     },
 
-    async createBooking({ quoteId, idempotencyKey, paymentMethod, requestedDriverId = null, loyaltyBucksCents = 0, couponCode = null, termsAccepted = false, termsVersion = null }) {
-      if (![ "card", "cash", "wallet", "paypal", "venmo", "cash_app" ].includes(paymentMethod)) {
+    async createBooking({ quoteId, idempotencyKey, paymentMethod, requestedDriverId = null, loyaltyBucksCents = 0, couponCode = null, termsAccepted = false, termsVersion = null, boardingPinRequired = false, boardingPin = null }) {
+      if (![ "card", "cash", "wallet", "paypal", "venmo", "venmo_manual", "cash_app", "zelle" ].includes(paymentMethod)) {
         throw new TypeError(t("Choose an available payment method.", "Elige un método de pago disponible."));
       }
       if (termsAccepted !== true || typeof termsVersion !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(termsVersion)) {
@@ -1485,7 +1499,16 @@ export function createBookingApi(authClient, { weeklyBookingsEnabled = false, li
           throw new TypeError(t("Enter a valid coupon code.", "Ingresa un código de cupón válido."));
         }
       }
+      if (typeof boardingPinRequired !== "boolean") throw new TypeError("Choose a valid boarding PIN setting.");
+      if (boardingPinRequired && (typeof boardingPin !== "string" || !/^\d{6}$/.test(boardingPin))) {
+        throw new TypeError(t("Enter exactly six digits for the boarding PIN.", "Ingresa exactamente seis dígitos para el PIN de abordaje."));
+      }
+      if (!boardingPinRequired && boardingPin !== null) throw new TypeError("A boarding PIN requires opt-in.");
       const body = { quoteId, idempotencyKey, paymentMethod, termsAccepted: true, termsVersion };
+      if (boardingPinRequired) {
+        body.boardingPinRequired = true;
+        body.boardingPin = boardingPin;
+      }
       if (requestedDriverId !== null) body.requestedDriverId = requestedDriverId;
       if (loyaltyBucksCents > 0) body.loyaltyBucksCents = loyaltyBucksCents;
       if (normalizedCouponCode !== null) body.couponCode = normalizedCouponCode;
@@ -1569,11 +1592,19 @@ export function createBookingApi(authClient, { weeklyBookingsEnabled = false, li
       return { profile };
     },
 
-    async createBookingPaymentIntent({ bookingId }) {
+    async createBookingPaymentIntent({ bookingId, savedPaymentMethodId = null }) {
       if (!isUuid(bookingId)) throw new TypeError(t("The ride request ID is invalid.", "El ID de la solicitud de viaje no es válido."));
-      const payload = await request(`/api/bookings/${encodeURIComponent(bookingId)}/payment-intent`, { method: "POST", body: {} });
+      if (savedPaymentMethodId !== null && !isUuid(savedPaymentMethodId)) throw new TypeError("The saved card ID is invalid.");
+      const payload = await request(`/api/bookings/${encodeURIComponent(bookingId)}/payment-intent`, { method: "POST", body: savedPaymentMethodId ? { savedPaymentMethodId } : {} });
       const payment = normalizePaymentIntent(payload, { live });
       if (!payment) throw new Error(t("The payment service returned an invalid test payment.", "El servicio de pagos devolvió un pago de prueba no válido."));
+      if (savedPaymentMethodId) {
+        if (payload.payment.savedPaymentMethodSelected !== true || !["requires_action", "requires_capture", "processing"].includes(payload.payment.status)) {
+          throw new Error("The saved card authorization was not confirmed. Refresh the ride before retrying.");
+        }
+        payment.savedPaymentMethodSelected = true;
+        payment.status = payload.payment.status;
+      }
       return { payment };
     },
 
@@ -1962,12 +1993,28 @@ export function createBookingApi(authClient, { weeklyBookingsEnabled = false, li
       return { booking: normalizeBooking(payload?.booking) };
     },
 
-    async updateBookingLifecycle({ bookingId, status }) {
+    async updateBookingLifecycle({ bookingId, status, pin = null }) {
+      if (pin !== null && (typeof pin !== "string" || !/^\d{6}$/.test(pin))) {
+        throw new TypeError("Enter the six-digit boarding PIN from the rider.");
+      }
       const payload = await request(`/api/bookings/${encodeURIComponent(bookingId)}/lifecycle`, {
         method: "POST",
-        body: { status },
+        body: { status, ...(status === "in_progress" && pin !== null ? { pin } : {}) },
       });
       return { booking: normalizeBooking(payload?.booking) };
+    },
+
+    async getDriverOnline() {
+      const payload = await request("/api/driver/online");
+      if (typeof payload?.online !== "boolean") throw new Error("The driver availability response is invalid.");
+      return { online: payload.online };
+    },
+
+    async setDriverOnline({ online }) {
+      if (typeof online !== "boolean") throw new TypeError("Choose online or offline.");
+      const payload = await request("/api/driver/online", { method: "PUT", body: { online } });
+      if (typeof payload?.online !== "boolean" || payload.online !== online) throw new Error("Driver availability was not confirmed.");
+      return { online: payload.online };
     },
 
     async setDriverOnOtherRide({ bookingId, onOtherRide = true }) {
@@ -2392,7 +2439,7 @@ export function createBookingApi(authClient, { weeklyBookingsEnabled = false, li
     },
 
     async startDirectPayment({ bookingId, provider }) {
-      if (!isUuid(bookingId) || ![ "paypal", "venmo", "cash_app" ].includes(provider)) {
+      if (!isUuid(bookingId) || ![ "paypal", "venmo", "venmo_manual", "cash_app", "zelle" ].includes(provider)) {
         throw new TypeError(t("Choose a valid ride and direct payment method.", "Elige un viaje y método de pago directo válidos."));
       }
       const payload = await request(`/api/bookings/${encodeURIComponent(bookingId)}/direct-payment`, {

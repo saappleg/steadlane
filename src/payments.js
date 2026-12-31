@@ -42,6 +42,12 @@ export function venmoConfigured(env) {
   return paypalConfigured(env) && env?.PAYPAL_VENMO_ENABLED === "true";
 }
 
+// Direct transfers require the owner to verify receipt in Venmo.
+export function venmoRecipient(env) {
+  const recipient = typeof env?.VENMO_RECIPIENT === "string" ? env.VENMO_RECIPIENT.trim().replace(/^@/, "") : "";
+  return /^[A-Za-z0-9][A-Za-z0-9_-]{3,28}[A-Za-z0-9]$/.test(recipient) ? recipient : null;
+}
+
 export function cashAppDetails(env) {
   let cashtag = typeof env?.CASH_APP_CASHTAG === "string" ? env.CASH_APP_CASHTAG.trim() : "";
   if (cashtag && !cashtag.startsWith("$")) cashtag = "$" + cashtag;
@@ -61,6 +67,13 @@ export function cashAppDetails(env) {
 
 export function cashAppConfigured(env) {
   return cashAppDetails(env) !== null;
+}
+
+// Zelle transfers are confirmed by an owner after checking the receiving account.
+export function zelleRecipient(env) {
+  const recipient = typeof env?.ZELLE_RECIPIENT === "string" ? env.ZELLE_RECIPIENT.trim() : "";
+  if (recipient.length > 254) return null;
+  return /^(?:[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}|\+?1?[2-9]\d{9})$/.test(recipient) ? recipient : null;
 }
 
 async function paypalAccessToken(env) {

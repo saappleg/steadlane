@@ -1,5 +1,21 @@
 # Steadlane production runbook
 
+## Solo release checklist — December 31, 2026
+
+The local release adds Zelle review, driver availability and rider-selected optional boarding PINs. These changes have not been deployed. The public `/api/config` check on December 31 reported live Stripe and cash enabled, with PayPal, Venmo and Cash App disabled. Zelle is not available in the deployed configuration.
+
+### Direct Venmo
+
+The manual Venmo option uses the public `VENMO_RECIPIENT` username. Riders send the quoted amount in Venmo, include the Steadlane receipt code and submit the transaction reference. The owner checks the actual incoming payment and approves it in payment review before the driver can accept. Refunds require manual handling in Venmo.
+
+Verify that the configured username belongs to the intended business profile before launch. For an eligible personal profile, Venmo requires the sender to tag the payment as a purchase. Do not include pickup addresses or other private details in payment notes. See [Venmo’s buying and selling guidance](https://help.venmo.com/cs/articles/buying-and-selling-on-venmo-faq-vhel138).
+
+1. Confirm a hosted backup and compare the hosted migration ledger before applying `20261231000100_zelle_manual_payment.sql` and `20261231000200_driver_online_and_boarding_pin.sql` in order. Review `supabase/launch-audit.sql` first.
+2. Configure live PayPal credentials and webhook, and the receiving Cash App cashtag and link. Configure `ZELLE_RECIPIENT` with the receiving account. Cash App and Zelle require the owner to verify receipt before approving the ride payment. Provider account vaulting requires separate provider approval.
+3. Keep `TRIP_SHARE_SECRET` stable and at least 32 characters. It also protects boarding PINs. Rotating it while PIN-enabled rides are active prevents their PINs from being read or verified.
+4. After the reviewed Worker release, verify push delivery with the driver's opted-in browser or Android device. The driver must go online and keep the driver home open to renew the five-minute availability lease. Verify a test ride remains unaccepted until payment is authorized or manually verified.
+5. Verify saved cards, cash backup cards, provider approval and rejection, rider PIN opt-in and opt-out, wrong-PIN lockout, and offline behavior on a real device. Live payments, refunds and push delivery require an owner-approved test.
+
 Last updated: December 30, 2026. This runbook describes the live Worker at `https://steadlane.now`. Re-check live state before you act. Do not paste secrets, tokens, or customer data into chat, tickets, or commits.
 
 ## 1. Production state and source of truth
@@ -196,7 +212,7 @@ Support alerts also need `SUPPORT_ALERT_TO` and support gates. Email receipt tes
 - `GET /api/account/export` gives a signed-in user their own profile, email, and booking records as JSON. The web and Android apps offer a download.
 - Account deletion is a request by email to `support@steadlane.now` or `privacy@steadlane.now`. Verify the sender's control of the account email. Keep records needed for open disputes, payments, or legal duties. Do not promise instant deletion.
 - Trip-share links are optional, expire after 12 hours, and show limited ride status without passenger contact details or live coordinates. Treat a link as a bearer secret while it is valid.
-- Boarding codes are a 4-digit pickup check aid, not identity verification.
+- Boarding PINs are optional, rider-selected six-digit pickup checks, not identity verification.
 - Quick messages are preset-only, stored with the ride, and visible only to the ride's passenger and assigned driver. Free text, delivery receipts, and message push notifications are not part of this feature. Sending is limited to six messages per sender per ride per minute.
 
 ## 11. Remaining gaps after this release

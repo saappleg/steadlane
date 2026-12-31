@@ -148,7 +148,7 @@ function appendRiderEvidence(body, { accountId = null, receiptEmail = null, ride
 /** Create a card-only manual authorization for an in-app ride payment sheet. */
 export async function createStripeRidePaymentIntent(env, {
   paymentAttemptId, bookingId, amountCents, receiptEmail = null,
-  accountId = null, riderIp = null, description = null, pickupAt = null,
+  accountId = null, riderIp = null, description = null, pickupAt = null, savedCard = null,
 }) {
   if (!uuid(paymentAttemptId) || !uuid(bookingId) || !Number.isSafeInteger(amountCents) || amountCents < 1 || amountCents > 500_000) {
     throw new Error("Ride payment details are invalid.");
@@ -165,6 +165,16 @@ export async function createStripeRidePaymentIntent(env, {
     "metadata[booking_id]": bookingId,
     statement_descriptor_suffix: "RIDE",
   });
+  if (savedCard) {
+    if (!/^cus_[A-Za-z0-9]+$/.test(savedCard.customerId) || !/^pm_[A-Za-z0-9]+$/.test(savedCard.paymentMethodId)) {
+      throw new Error("Saved card details are invalid.");
+    }
+    body.delete("automatic_payment_methods[enabled]");
+    body.delete("automatic_payment_methods[allow_redirects]");
+    body.set("payment_method_types[0]", "card");
+    body.set("customer", savedCard.customerId);
+    body.set("payment_method", savedCard.paymentMethodId);
+  }
   const safeDescription = typeof description === "string" ? description.replace(/\s+/g, " ").trim().slice(0, 300) : "";
   if (safeDescription) body.set("description", safeDescription);
   if (typeof pickupAt === "string" && Number.isFinite(Date.parse(pickupAt))) {
@@ -176,7 +186,13 @@ export async function createStripeRidePaymentIntent(env, {
     body,
     idempotencyKey: `steadlane-ride-${paymentAttemptId}`,
   }), { amountCents, live: liveRides(env), captureMethod: "manual" });
+  if (savedCard && (paymentIntent.customer !== savedCard.customerId ||
+    paymentIntent.payment_method !== savedCard.paymentMethodId ||
+    !["requires_confirmation"].includes(paymentIntent.status))) {
+    throw new Error("Stripe did not confirm the selected saved card.");
+  }
   return {
+    ...(savedCard ? { status: paymentIntent.status, savedPaymentMethodSelected: true } : {}),
     paymentIntentId: paymentIntent.id,
     clientSecret: paymentIntent.client_secret,
     amountCents,
@@ -185,7 +201,7 @@ export async function createStripeRidePaymentIntent(env, {
 }
 
 /** Retrieve an existing manual authorization for PaymentSheet reuse. */
-export async function retrieveStripeRidePaymentIntent(env, paymentIntentId, amountCents) {
+export async function retrieveStripeRidePaymentIntent(env, paymentIntentId, amountCents, savedCard = null) {
   if (typeof paymentIntentId !== "string" || !/^pi_[A-Za-z0-9]+$/.test(paymentIntentId) || !Number.isSafeInteger(amountCents)) {
     throw new Error("Ride payment details are invalid.");
   }
@@ -195,15 +211,41 @@ export async function retrieveStripeRidePaymentIntent(env, paymentIntentId, amou
     amountCents,
     live: liveRides(env), captureMethod: "manual",
   });
+  if (savedCard && (validated.customer !== savedCard.customerId ||
+    validated.payment_method !== savedCard.paymentMethodId ||
+    !["requires_confirmation", "requires_action", "requires_capture"].includes(validated.status))) {
+    throw new Error("The existing authorization does not match the selected card.");
+  }
   if (!["requires_payment_method", "requires_confirmation", "requires_action", "requires_capture"].includes(validated.status)) {
     throw new Error("The saved ride payment is no longer available for confirmation.");
   }
   return {
+    ...(savedCard ? { status: validated.status, savedPaymentMethodSelected: true } : {}),
     paymentIntentId: validated.id,
     clientSecret: validated.client_secret,
     amountCents,
     currency: "usd",
   };
+}
+
+/** Confirm only after the intent is recorded in the booking ledger. */
+export async function confirmSavedStripeRidePayment(env, { paymentIntentId, amountCents, savedCard }) {
+  if (!/^pi_[A-Za-z0-9]+$/.test(paymentIntentId) ||
+    !/^cus_[A-Za-z0-9]+$/.test(savedCard?.customerId) ||
+    !/^pm_[A-Za-z0-9]+$/.test(savedCard?.paymentMethodId) ||
+    !Number.isSafeInteger(amountCents) || amountCents < 1 || amountCents > 500000) {
+    throw new Error("Saved ride payment details are invalid.");
+  }
+  const intent = validatePaymentIntent(await stripeRequest(env, `/v1/payment_intents/${paymentIntentId}/confirm`, {
+    method: "POST", body: new URLSearchParams({ use_stripe_sdk: "true" }),
+    idempotencyKey: `steadlane-confirm-${paymentIntentId}`,
+  }), { expectedId: paymentIntentId, amountCents, live: liveRides(env), captureMethod: "manual" });
+  if (intent.customer !== savedCard.customerId || intent.payment_method !== savedCard.paymentMethodId ||
+    !["requires_action", "requires_capture"].includes(intent.status)) {
+    throw new Error("Stripe did not confirm the selected saved card.");
+  }
+  return { paymentIntentId: intent.id, clientSecret: intent.client_secret, amountCents, currency: "usd",
+    status: intent.status, savedPaymentMethodSelected: true };
 }
 
 /** Create a card-only automatically captured post-ride tip intent. */

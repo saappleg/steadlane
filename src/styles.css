@@ -7576,4 +7576,8 @@ body.map-expanded { overflow: hidden; }
   .wallet-balance {
     color: var(--brand-text);
   }
+
+  .route-summary dd {
+    color: var(--brand-text);
+  }
 }

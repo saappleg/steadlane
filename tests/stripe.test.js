@@ -4,6 +4,7 @@ import {
   createStripeConnectAccount,
   createStripeConnectOnboardingLink,
   createStripeRidePaymentIntent,
+  confirmSavedStripeRidePayment,
   createStripeTipPaymentIntent,
   createStripeTipTransfer,
   createStripeWalletTopupIntent,
@@ -254,4 +255,48 @@ test("solo card authorization requires explicit mode, matching key and matching 
   assert.equal((await createStripeRidePaymentIntent(env, input)).paymentIntentId, "pi_solo");
   await assert.rejects(createStripeRidePaymentIntent(env, input));
   assert.equal(calls, 2);
+});
+
+test("saved ride card is recorded before confirmation and rejects mismatched Stripe responses", async (t) => {
+  const savedCard = { customerId: "cus_rider001", paymentMethodId: "pm_rider001" };
+  let customer = savedCard.customerId;
+  installStripeFetch(t, async (input, init) => {
+    const path = new URL(input).pathname;
+    const form = new URLSearchParams(init.body);
+    if (path === "/v1/payment_intents") {
+      assert.equal(form.get("customer"), savedCard.customerId);
+      assert.equal(form.get("payment_method"), savedCard.paymentMethodId);
+      assert.equal(form.has("confirm"), false);
+      assert.equal(form.get("payment_method_types[0]"), "card");
+      assert.equal(form.has("automatic_payment_methods[enabled]"), false);
+    } else {
+      assert.equal(path, "/v1/payment_intents/pi_saved001/confirm");
+      assert.equal(form.get("use_stripe_sdk"), "true");
+    }
+    return stripeResponse({
+      id: "pi_saved001", client_secret: "pi_saved001_secret_example",
+      livemode: false, currency: "usd", amount: 2800, capture_method: "manual",
+      customer, payment_method: savedCard.paymentMethodId,
+      status: path === "/v1/payment_intents" ? "requires_confirmation" : "requires_action",
+    });
+  });
+  const env = { STRIPE_SECRET_KEY: SECRET_KEY };
+  const input = { paymentAttemptId: PAYMENT_ATTEMPT_ID, bookingId: BOOKING_ID, amountCents: 2800, savedCard };
+  const created = await createStripeRidePaymentIntent(env, input);
+  assert.equal(created.status, "requires_confirmation");
+  const payment = await confirmSavedStripeRidePayment(env, { paymentIntentId: created.paymentIntentId, amountCents: 2800, savedCard });
+  assert.equal(payment.savedPaymentMethodSelected, true);
+  assert.equal(payment.status, "requires_action");
+  customer = "cus_other001";
+  await assert.rejects(() => confirmSavedStripeRidePayment(env, { paymentIntentId: created.paymentIntentId, amountCents: 2800, savedCard }), /selected saved card/);
+});
+
+test("saved ride card retries reject a different Stripe payment method", async (t) => {
+  installStripeFetch(t, async () => stripeResponse({
+    id: "pi_saved001", client_secret: "pi_saved001_secret_example",
+    livemode: false, currency: "usd", amount: 2800, capture_method: "manual",
+    customer: "cus_rider001", payment_method: "pm_other001", status: "requires_capture",
+  }));
+  await assert.rejects(() => retrieveStripeRidePaymentIntent({ STRIPE_SECRET_KEY: SECRET_KEY },
+    "pi_saved001", 2800, { customerId: "cus_rider001", paymentMethodId: "pm_rider001" }), /does not match/);
 });

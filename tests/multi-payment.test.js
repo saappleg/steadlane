@@ -449,7 +449,7 @@ test("PayPal and Cash App ride payments authorize through direct merchant routes
     method: "POST", body: { reference: "x" },
   }), makeEnv());
   assert.equal(badReference.status, 400);
-  assert.equal((await badReference.json()).error.code, "invalid_cash_app_reference");
+  assert.equal((await badReference.json()).error.code, "invalid_payment_reference");
 });
 
 test("cash backup card setup, Cash App owner verification, and driver ledger routes", async (t) => {

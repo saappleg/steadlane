@@ -18,7 +18,7 @@ test("every precached shell script has one matching version in the service worke
   }
   const expected = {
     "auth.js": "32",
-    "booking-api.js": "33",
+    "booking-api.js": "35",
     "map.js": "35",
     "travel-time.js": "32",
     "pricing.js": "33",
@@ -30,11 +30,11 @@ test("every precached shell script has one matching version in the service worke
     assert.ok(app.includes(`from "./${file}?v=32"`), `app.js imports versioned ${file}`);
   }
   assert.ok(app.includes('from "./map.js?v=35"'), "app.js imports versioned map.js");
-  assert.ok(app.includes('from "./booking-api.js?v=33"'));
+  assert.ok(app.includes('from "./booking-api.js?v=35"'));
   assert.ok(app.includes('from "./i18n.js"'));
-  assert.ok(sw.includes('const CACHE_NAME = "steadlane-shell-v52";'));
-  assert.ok(sw.includes('"/src/app.js?v=51"'));
-  assert.ok(sw.includes('"/src/styles.css?v=35"'));
+  assert.ok(sw.includes('const CACHE_NAME = "steadlane-shell-v54";'));
+  assert.ok(sw.includes('"/src/app.js?v=53"'));
+  assert.ok(sw.includes('"/src/styles.css?v=36"'));
 });
 
 test("the web app and the Worker enforce the same checkout terms version", async () => {
@@ -194,7 +194,7 @@ test("quick pickup time choices honor the minimum and show the CVG hint only whe
   assert.match(app, /Cincinnati\\\/Northern Kentucky International Airport/);
 });
 
-test("trip safety shows a boarding code, shares only from passenger tracking, and driver cards show a code", async () => {
+test("trip safety supports optional rider PIN and passenger-only sharing", async () => {
   const [html, app, api] = await Promise.all([
     source("index.html"), source("src/app.js"), source("src/booking-api.js"),
   ]);
@@ -203,7 +203,14 @@ test("trip safety shows a boarding code, shares only from passenger tracking, an
   assert.match(html, /Show this code to your driver before boarding\./);
   assert.match(html, /id="share-trip-button"/);
   assert.match(html, /data-driver-safety hidden/);
-  assert.match(html, /Ask the rider for this code before starting\./);
+  assert.match(html, /id="boarding-pin-opt-in"[^>]*type="checkbox"/);
+  assert.doesNotMatch(html, /id="boarding-pin-opt-in"[^>]*checked/);
+  assert.match(html, /data-driver-boarding-pin[^>]*inputmode="numeric"[^>]*pattern="\[0-9\]\{6\}"/);
+  assert.match(html, /Ask the rider for their PIN before starting\./);
+  assert.match(app, /const boardingPinRequired = \$\("#boarding-pin-opt-in"\)\?\.checked === true/);
+  assert.match(html, /id="boarding-pin-value"[^>]*type="password"[^>]*pattern="\[0-9\]\{6\}"/);
+  assert.match(app, /boardingPin: boardingPinInput\.value/);
+  assert.match(app, /status === "in_progress" && booking\?\.boardingPinRequired/);
   assert.match(app, /async function loadPassengerRideSafety\(/);
   assert.match(app, /function renderDriverRideSafety\(/);
   assert.match(app, /async function shareCurrentTrip\(\)/);
@@ -215,7 +222,7 @@ test("trip safety shows a boarding code, shares only from passenger tracking, an
   assert.match(api, /async getBookingSafety\(\{ bookingId \}\)/);
   assert.match(api, /\/api\/bookings\/\$\{encodeURIComponent\(bookingId\)\}\/safety/);
   assert.match(api, /function normalizeBookingSafety\(/);
-  assert.match(api, /\/\^\\d\{4\}\$\//);
+  assert.ok(api.includes("safety.boardingCode !== null"));
 });
 
 test("email receipts fall back to the existing receipt dialog and unsupported forms stay hidden", async () => {
@@ -580,4 +587,16 @@ test("loyalty panels, booking rewards, and cash backup guidance are wired", asyn
   assert.match(css, /\.payment-method-note--warning\s*\{/);
   assert.match(css, /\.owner-loyalty__section\s*\{/);
   assert.match(css, /\.rewards-balance\s*\{/);
+});
+
+test("driver online control renews only while the driver page is visible", async () => {
+  const [html, app, api] = await Promise.all([source("index.html"), source("src/app.js"), source("src/booking-api.js")]);
+  assert.match(html, /id="driver-online-status"[^>]*role="status"/);
+  assert.match(html, /id="driver-online-button"[^>]*aria-pressed="false"/);
+  assert.match(app, /function startDriverOnlineTimer\(/);
+  assert.match(app, /void setDriverOnline\(true\);[\s\S]*?60_000/);
+  assert.match(app, /if \(document\.hidden\) \{\s*stopDriverOnline\(\);/);
+  assert.match(app, /bookingApi\.setDriverOnline\(\{ online: false \}\)/);
+  assert.match(api, /async getDriverOnline\(\)/);
+  assert.match(api, /async setDriverOnline\(\{ online \}\)/);
 });

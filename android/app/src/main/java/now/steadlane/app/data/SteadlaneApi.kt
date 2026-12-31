@@ -55,6 +55,14 @@ private val tipReconciliationErrorCodes = setOf(
 
 class ApiException(val code: String?, message: String) : IllegalStateException(message)
 
+internal fun isTrustedManualVenmoLink(value: String, recipient: String?): Boolean {
+    if (recipient == null || !recipient.matches(Regex("[A-Za-z0-9_-]{1,30}"))) return false
+    val uri = runCatching { URI(value) }.getOrNull() ?: return false
+    return uri.scheme == "https" && uri.host?.lowercase() == "venmo.com" &&
+        uri.userInfo == null && uri.port in listOf(-1, 443) && uri.query == null && uri.fragment == null &&
+        uri.path.equals("/u/$recipient", ignoreCase = true)
+}
+
 private fun validTripShareUrl(value: String): Boolean {
     if (value.length > 2_048) return false
     val uri = runCatching { URI(value) }.getOrNull() ?: return false
@@ -664,12 +672,17 @@ class SteadlaneApi internal constructor(
         requestedDriverId: String?,
         termsAccepted: Boolean,
         termsVersion: String,
+        boardingPinRequired: Boolean = false,
+        boardingPin: String? = null,
     ): Booking {
         requireUuid(quoteId)
         requireUuid(idempotencyKey)
         require(paymentMethod in PAYMENT_METHODS) { "Choose a supported payment method." }
         require(termsAccepted && TERMS_VERSION_PATTERN.matches(termsVersion)) {
             "Agree to the Service terms before requesting this ride."
+        }
+        require(if (boardingPinRequired) boardingPin?.matches(Regex("[0-9]{6}")) == true else boardingPin == null) {
+            "Enter a six-digit boarding PIN only when boarding PIN is enabled."
         }
         requestedDriverId?.let(::requireUuid)
         val payload = request(
@@ -681,6 +694,8 @@ class SteadlaneApi internal constructor(
                 put("requestedDriverId", requestedDriverId?.let { JsonPrimitive(it) } ?: JsonNull)
                 put("termsAccepted", true)
                 put("termsVersion", termsVersion)
+                if (boardingPinRequired) put("boardingPinRequired", true)
+                if (boardingPinRequired && boardingPin != null) put("boardingPin", boardingPin)
             },
         )
         return booking(requiredObject(payload, "booking"))
@@ -710,10 +725,93 @@ class SteadlaneApi internal constructor(
         }
     }
 
-    suspend fun createBookingPaymentIntent(bookingId: String): PaymentIntentDetails {
+    suspend fun createBookingPaymentIntent(bookingId: String, savedCardId: String? = null): PaymentIntentDetails {
         requireUuid(bookingId)
-        val payload = request("/api/bookings/$bookingId/payment-intent", buildJsonObject { })
+        savedCardId?.let(::requireUuid)
+        val payload = request("/api/bookings/$bookingId/payment-intent", buildJsonObject {
+            if (savedCardId != null) put("savedPaymentMethodId", savedCardId)
+        })
         return paymentIntent(requiredObject(payload, "payment"), expectedTip = false)
+    }
+
+    suspend fun listSavedCards(): List<SavedCard> {
+        val rows = request("/api/payment-methods")["methods"] as? JsonArray
+            ?: error("Saved cards could not be loaded.")
+        require(rows.size <= 20) { "Too many saved cards." }
+        return rows.map { value ->
+            val item = value.objectOrNull() ?: error("Invalid saved card.")
+            val id = item.stringOrNull("id")?.takeIf(::isUuid) ?: error("Invalid saved card.")
+            val brand = item.stringOrNull("brand")?.takeIf { it.length in 1..30 } ?: error("Invalid card brand.")
+            val last4 = item.stringOrNull("last4")?.takeIf { it.matches(Regex("[0-9]{4}")) } ?: error("Invalid card number suffix.")
+            val month = item.intOrNull("expMonth")?.takeIf { it in 1..12 } ?: error("Invalid card expiry.")
+            val year = item.intOrNull("expYear")?.takeIf { it in 2024..2100 } ?: error("Invalid card expiry.")
+            SavedCard(id, brand, last4, month, year, item.boolean("isDefault"))
+        }
+    }
+
+    suspend fun createCardSetup(): CardSetupDetails {
+        val item = requiredObject(request("/api/payment-methods/setup-intent", buildJsonObject { }), "setup")
+        val id = item.stringOrNull("setupIntentId")?.takeIf { it.matches(Regex("seti_[A-Za-z0-9]+")) }
+            ?: error("Invalid card setup.")
+        val secret = item.stringOrNull("clientSecret")?.takeIf { it.startsWith("${id}_secret_") }
+            ?: error("Invalid card setup.")
+        val test = item.booleanOrNull("testMode") ?: error("Invalid card setup mode.")
+        val key = item.stringOrNull("publishableKey")?.takeIf {
+            it == paymentConfig.stripePublishableKey && test == paymentConfig.stripeTestMode &&
+                it.startsWith(if (test) "pk_test_" else "pk_live_")
+        } ?: error("Payment configuration changed. Reopen Steadlane.")
+        return CardSetupDetails(id, secret, key, test)
+    }
+
+    suspend fun saveCard(setupId: String) {
+        require(setupId.matches(Regex("seti_[A-Za-z0-9]+")))
+        requiredObject(request("/api/payment-methods", buildJsonObject { put("setupIntentId", setupId) }), "method")
+    }
+
+    suspend fun removeCard(cardId: String) {
+        requireUuid(cardId)
+        val result = request("/api/payment-methods/$cardId", method = Method.DELETE)
+        require(result.boolean("removed")) { "The saved card could not be removed." }
+    }
+
+    suspend fun startDirectRidePayment(bookingId: String, provider: String): DirectRidePayment {
+        requireUuid(bookingId)
+        require(provider in setOf("paypal", "venmo", "venmo_manual", "cash_app", "zelle"))
+        val item = requiredObject(request("/api/bookings/$bookingId/direct-payment", buildJsonObject {
+            put("provider", provider)
+        }), "payment")
+        return directRidePayment(item, provider)
+    }
+
+    suspend fun confirmDirectRidePayment(bookingId: String, provider: String, reference: String? = null): DirectRidePayment {
+        requireUuid(bookingId)
+        require(provider in setOf("paypal", "venmo", "venmo_manual", "cash_app", "zelle"))
+        if (provider in setOf("venmo_manual", "cash_app", "zelle")) require(reference?.matches(Regex("[A-Za-z0-9._-]{4,80}")) == true) {
+            "Enter the payment reference from your receipt."
+        }
+        val item = requiredObject(request("/api/bookings/$bookingId/direct-payment/confirm", buildJsonObject {
+            if (reference != null) put("reference", reference)
+        }), "payment")
+        return directRidePayment(item, provider)
+    }
+
+    private fun directRidePayment(item: JsonObject, provider: String): DirectRidePayment {
+        require(item.stringOrNull("provider") == provider) { "Invalid payment provider." }
+        val status = item.stringOrNull("status")?.takeIf {
+            it in setOf("pending", "pending_verification", "authorized", "captured", "failed", "rejected", "voided")
+        } ?: error("Invalid payment status.")
+        val recipient = item.stringOrNull("venmoRecipient", "zelleRecipient", "cashtag")
+        val link = item.stringOrNull("paymentLink")?.takeIf { value ->
+            if (provider == "venmo_manual") return@takeIf isTrustedManualVenmoLink(value, recipient)
+            val uri = runCatching { URI(value) }.getOrNull()
+            val host = uri?.host?.lowercase().orEmpty()
+            uri?.scheme == "https" && uri.userInfo == null && uri.port in listOf(-1, 443) &&
+                ((provider in setOf("paypal", "venmo") && (host == "paypal.com" || host.endsWith(".paypal.com"))) ||
+                    (provider == "cash_app" && host == "cash.app"))
+        }
+        val amount = item.intOrNull("amountCents")?.takeIf { it in 1..50_000_000 } ?: error("Invalid payment amount.")
+        val receiptCode = item.stringOrNull("receiptCode")?.takeIf { it.matches(Regex("[A-Za-z0-9-]{1,40}")) }
+        return DirectRidePayment(provider, status, link, recipient, amount, receiptCode)
     }
 
     suspend fun createTipPaymentIntent(bookingId: String, amountCents: Int): PaymentIntentDetails {
@@ -965,12 +1063,23 @@ class SteadlaneApi internal constructor(
         return getAdminSupportConversation(conversationId)
     }
 
-    suspend fun updateLifecycle(bookingId: String, status: String): Booking {
+    suspend fun getDriverOnline(): Boolean {
+        val payload = request("/api/driver/online")
+        return payload.booleanOrNull("online") ?: error("Driver availability could not be verified.")
+    }
+
+    suspend fun setDriverOnline(online: Boolean): Boolean {
+        val payload = request("/api/driver/online", buildJsonObject { put("online", online) }, Method.PUT)
+        return payload.booleanOrNull("online") ?: error("Driver availability could not be verified.")
+    }
+
+    suspend fun updateLifecycle(bookingId: String, status: String, pin: String? = null): Booking {
         requireUuid(bookingId)
         require(status in LIFECYCLE_STATUSES)
+        require(pin == null || (status == "in_progress" && pin.matches(Regex("[0-9]{6}")))) { "Enter a valid six-digit boarding PIN." }
         val payload = request(
             "/api/bookings/$bookingId/lifecycle",
-            buildJsonObject { put("status", status) },
+            buildJsonObject { put("status", status); if (pin != null) put("pin", pin) },
         )
         return booking(requiredObject(payload, "booking"))
             ?: throw IllegalStateException("The service returned an incomplete ride update.")
@@ -1102,9 +1211,9 @@ class SteadlaneApi internal constructor(
     suspend fun getBookingSafety(bookingId: String): BookingSafety {
         requireUuid(bookingId)
         val safety = requiredObject(request("/api/bookings/$bookingId/safety"), "safety")
-        val boardingCode = safety.stringOrNull("boardingCode")?.trim()
-            ?.takeIf { it.matches(Regex("^\\d{4}$")) }
-            ?: throw IllegalStateException("Steadlane returned an invalid boarding code.")
+        val boardingCode = safety.stringOrNull("boardingCode")?.trim()?.also {
+            require(it.matches(Regex("^[0-9]{6}$"))) { "Steadlane returned an invalid boarding code." }
+        }
         val shareUrl = safety.stringOrNull("shareUrl")?.trim()?.takeIf(::validTripShareUrl)
             ?: throw IllegalStateException("Steadlane returned an invalid trip link.")
         val expiresAt = safety.stringOrNull("shareExpiresAt")?.takeIf { runCatching { Instant.parse(it) }.isSuccess }
@@ -1392,6 +1501,7 @@ class SteadlaneApi internal constructor(
             routeGeometry = geometry,
             stops = stopRows,
             isOwnRequest = item.booleanOrNull("isOwnRequest", "is_own_request"),
+            boardingPinRequired = item.boolean("boardingPinRequired", "boarding_pin_required"),
             requestedDriverName = item.stringOrNull("requestedDriverName", "requested_driver_name")
                 ?.trim()?.takeIf(String::isNotEmpty),
             driverName = item.stringOrNull("driverName", "driver_name")?.trim()?.takeIf(String::isNotEmpty),
@@ -1448,7 +1558,11 @@ class SteadlaneApi internal constructor(
         val tipId = item.stringOrNull("tipId")?.takeIf(::isUuid)
         if (expectedTip && tipId == null) throw IllegalStateException("Stripe did not return a valid tip payment.")
         if (!expectedTip && tipId != null) throw IllegalStateException("Stripe returned an invalid ride payment.")
-        return PaymentIntentDetails(id, clientSecret, publishableKey, amountCents, currency, test, tipId)
+        val savedStatus = if (item.boolean("savedPaymentMethodSelected")) {
+            item.stringOrNull("status")?.takeIf { it in setOf("requires_action", "requires_capture", "succeeded") }
+                ?: error("Invalid saved card status.")
+        } else null
+        return PaymentIntentDetails(id, clientSecret, publishableKey, amountCents, currency, test, tipId, savedStatus)
     }
 
     private fun supportConversation(item: JsonObject): SupportConversation? {
@@ -1695,7 +1809,7 @@ class SteadlaneApi internal constructor(
     companion object {
         private val LIFECYCLE_STATUSES = setOf("driver_en_route", "arrived", "in_progress", "completed")
         private val SUPPORT_CATEGORIES = setOf("safety", "ride", "payment", "account", "other")
-        private val PAYMENT_METHODS = setOf("card")
+        private val PAYMENT_METHODS = setOf("card", "cash", "paypal", "venmo", "venmo_manual", "cash_app", "zelle")
         const val BOOKING_TERMS_VERSION = "2026-12-28"
         private val TERMS_VERSION_PATTERN = Regex("^[0-9]{4}-[0-9]{2}-[0-9]{2}$")
         private val TIP_STATUSES = setOf("pending", "transfer_pending", "transferred", "failed", "refunded", "reconciliation_required")

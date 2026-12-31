@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { createHmac, generateKeyPairSync } from "node:crypto";
+import { createDecipheriv, createHmac, generateKeyPairSync } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
 import { createBookingApi } from "../src/booking-api.js";
@@ -177,7 +177,10 @@ test("GET /api/config exposes only the public Supabase URL and publishable key",
     directPaymentsEnabled: false,
     paypalEnabled: false,
     venmoEnabled: false,
+    venmoManualEnabled: false,
+    venmoRecipient: null,
     cashAppEnabled: false,
+    zelleEnabled: false,
     cashAppCashtag: null,
     cashAppPaymentLink: null,
     supportAssistantEnabled: false,
@@ -1791,14 +1794,23 @@ test("booking creation atomically saves payment method and requested-driver disp
     if (url.origin === SUPABASE_URL && url.pathname === "/rest/v1/rpc/create_booking_with_dispatch") {
       assert.equal(method, "POST");
       assert.equal(headers.get("authorization"), `Bearer ${USER_TOKEN}`);
-      assert.deepEqual(JSON.parse(init.body), {
+      const { p_boarding_pin_sealed, ...bookingArgs } = JSON.parse(init.body);
+      assert.deepEqual(bookingArgs, {
         p_quote_id: quoteId,
         p_idempotency_key: idempotencyKey,
         p_payment_method: "card",
         p_requested_driver_id: requestedDriverId,
         p_loyalty_bucks_cents: 0,
         p_coupon_code: null,
+        p_boarding_pin_required: true,
+        p_boarding_pin_token: createHmac("sha256", SUPABASE_SECRET_KEY).update("steadlane-boarding-token-v1:123456").digest("base64url"),
       });
+      const sealed = Buffer.from(p_boarding_pin_sealed, "base64url");
+      const key = createHmac("sha256", SUPABASE_SECRET_KEY).update("steadlane-boarding-encryption-v1").digest();
+      const decipher = createDecipheriv("aes-256-gcm", key, sealed.subarray(0, 12));
+      decipher.setAAD(Buffer.from(`steadlane-boarding-v1:${USER_ID}`));
+      decipher.setAuthTag(sealed.subarray(-16));
+      assert.equal(Buffer.concat([decipher.update(sealed.subarray(12, -16)), decipher.final()]).toString(), "123456");
       return jsonResponse({ booking: {
         id: bookingId, passenger_id: USER_ID, status: "pending", payment_method: "card",
         payment_status: "authorization_pending", dispatch_status: "waiting",
@@ -1831,7 +1843,7 @@ test("booking creation atomically saves payment method and requested-driver disp
     apiRequest("/api/bookings", {
       method: "POST",
       headers: { authorization: `Bearer ${USER_TOKEN}` },
-      body: { quoteId, idempotencyKey, paymentMethod: "card", requestedDriverId, termsAccepted: true, termsVersion: "2026-12-28" },
+      body: { quoteId, idempotencyKey, paymentMethod: "card", requestedDriverId, termsAccepted: true, termsVersion: "2026-12-28", boardingPinRequired: true, boardingPin: "123456" },
     }),
     makeEnv({
       BOOKING_ENABLED: "true", STRIPE_REFUNDS_ENABLED: "true", STRIPE_PAYMENTS_ENABLED: "true", STRIPE_SECRET_KEY,
@@ -2880,12 +2892,16 @@ test("a confirmed card hold sends the new-ride push to the driver", async (t) =>
     private_key: privateKey.export({ type: "pkcs8", format: "pem" }),
   });
   const pushCalls = [];
+  let cancelPaymentIntent = false;
   installFetchMock(t, async (input, init = {}) => {
     const url = new URL(input);
     const headers = new Headers(init.headers);
+    if (url.origin === "https://api.stripe.com" && url.pathname === `/v1/payment_intents/${paymentIntentId}`) {
+      return jsonResponse({ id: paymentIntentId, livemode: false, capture_method: "manual", currency: "usd", status: "canceled" });
+    }
     if (url.origin === SUPABASE_URL && url.pathname === "/rest/v1/rpc/process_stripe_webhook_event") {
       assert.equal(headers.get("apikey"), SUPABASE_SECRET_KEY);
-      return jsonResponse({ duplicate: false, applied: true, should_capture: false, cancel_payment_intent: false, booking_id: bookingId });
+      return jsonResponse({ duplicate: false, applied: true, should_capture: false, cancel_payment_intent: cancelPaymentIntent, booking_id: bookingId });
     }
     if (url.origin === SUPABASE_URL && url.pathname === "/rest/v1/rpc/get_booking_push_recipients") {
       assert.equal(headers.get("apikey"), SUPABASE_SECRET_KEY);
@@ -2949,6 +2965,21 @@ test("a confirmed card hold sends the new-ride push to the driver", async (t) =>
   assert.match(pushCalls[0].notification.body, /^Est\. take-home \$25\.89 after \$2\.11 fees\. Pickup at Union Terminal\. Open Steadlane to see trip details and respond\.$/);
   assert.equal(pushCalls[0].data.bookingId, bookingId);
   assert.equal(pushCalls[0].android.notification.channel_id, "steadlane_ride_updates");
+  cancelPaymentIntent = true;
+  event.id = "evt_steadlaneholdlate";
+  const lateBody = JSON.stringify(event);
+  const lateSignature = createHmac("sha256", STRIPE_WEBHOOK_SECRET)
+    .update(`${timestamp}.${lateBody}`, "utf8").digest("hex");
+  const late = await worker.fetch(new Request(`${APP_ORIGIN}/api/stripe/webhook`, {
+    method: "POST",
+    headers: { "content-type": "application/json", "stripe-signature": `t=${timestamp},v1=${lateSignature}` },
+    body: lateBody,
+  }), makeEnv({
+    STRIPE_WEBHOOK_SECRET, STRIPE_SECRET_KEY, STRIPE_MODE: "test", SUPABASE_SECRET_KEY,
+    FCM_SERVICE_ACCOUNT_JSON: fcmAccount,
+  }));
+  assert.equal(late.status, 200);
+  assert.equal(pushCalls.length, 1, "a late authorization being cancelled must not notify the driver");
 });
 
 test("captured ride webhooks store the actual Stripe processing fee and retry after a fee failure", async (t) => {
@@ -6105,4 +6136,183 @@ test("Google autocomplete drops suggestions that clearly name an out-of-area sta
     { placeId: "gp_illinoisave1", label: "123 N Illinois Ave, Cincinnati, OH 45241, USA" },
     { placeId: "gp_nostate12345", label: "Union" },
   ]);
+});
+
+test("Zelle is available only with a valid receiving account and submits references for review", async (t) => {
+  const bookingId = "22222222-2222-4222-8222-222222222222";
+  const paymentId = "33333333-3333-4333-8333-333333333333";
+  let submitted = false;
+  installFetchMock(t, async (input, init = {}) => {
+    const url = new URL(input);
+    if (url.href === `${SUPABASE_URL}/auth/v1/user`) return jsonResponse({ id: USER_ID, email: "rider@example.test" });
+    if (url.pathname === "/rest/v1/profiles") return jsonResponse([{ id: USER_ID, role: "passenger" }]);
+    if (url.pathname === "/rest/v1/rpc/prepare_direct_payment") {
+      assert.deepEqual(JSON.parse(init.body), { p_booking_id: bookingId, p_provider: "zelle" });
+      return jsonResponse({ paymentId, provider: "zelle", status: "pending", amountCents: 1990, receiptCode: "SL-ABCDEFGHIJ" });
+    }
+    if (url.pathname === "/rest/v1/rpc/get_direct_payment_for_booking") {
+      return jsonResponse({ found: true, paymentId, provider: "zelle", status: "pending", amountCents: 1990, receiptCode: "SL-ABCDEFGHIJ" });
+    }
+    if (url.pathname === "/rest/v1/rpc/submit_direct_payment_reference") {
+      assert.deepEqual(JSON.parse(init.body), { p_booking_id: bookingId, p_provider: "zelle", p_reference: "ZELLE-1234" });
+      submitted = true;
+      return jsonResponse({ status: "pending_verification", receiptCode: "SL-ABCDEFGHIJ" });
+    }
+    assert.fail(`Unexpected request: ${url.href}`);
+  });
+  const env = makeEnv({ DIRECT_PAYMENTS_ENABLED: "true", ZELLE_RECIPIENT: "owner@example.test" });
+  const config = await worker.fetch(apiRequest("/api/config"), env);
+  assert.equal((await config.json()).zelleEnabled, true);
+  const invalid = await worker.fetch(apiRequest("/api/config"), makeEnv({ DIRECT_PAYMENTS_ENABLED: "true", ZELLE_RECIPIENT: "invalid" }));
+  assert.equal((await invalid.json()).zelleEnabled, false);
+  const headers = { authorization: `Bearer ${USER_TOKEN}` };
+  const start = await worker.fetch(apiRequest(`/api/bookings/${bookingId}/direct-payment`, {
+    method: "POST", headers, body: { provider: "zelle" },
+  }), env);
+  assert.equal(start.status, 201);
+  assert.equal((await start.json()).payment.zelleRecipient, "owner@example.test");
+  const confirm = await worker.fetch(apiRequest(`/api/bookings/${bookingId}/direct-payment/confirm`, {
+    method: "POST", headers, body: { reference: "ZELLE-1234" },
+  }), env);
+  assert.equal(confirm.status, 200);
+  assert.equal((await confirm.json()).payment.status, "pending_verification");
+  assert.equal(submitted, true);
+});
+
+test("direct Venmo requires a valid username and submits references for owner review", async (t) => {
+  const bookingId = "22222222-2222-4222-8222-222222222222";
+  const paymentId = "33333333-3333-4333-8333-333333333333";
+  let submitted = false;
+  installFetchMock(t, async (input, init = {}) => {
+    const url = new URL(input);
+    if (url.href === `${SUPABASE_URL}/auth/v1/user`) return jsonResponse({ id: USER_ID, email: "rider@example.test" });
+    if (url.pathname === "/rest/v1/profiles") return jsonResponse([{ id: USER_ID, role: "passenger" }]);
+    if (url.pathname === "/rest/v1/rpc/prepare_direct_payment") {
+      assert.deepEqual(JSON.parse(init.body), { p_booking_id: bookingId, p_provider: "venmo_manual" });
+      return jsonResponse({ paymentId, provider: "venmo_manual", status: "pending", amountCents: 1990, receiptCode: "SL-ABCDEFGHIJ" });
+    }
+    if (url.pathname === "/rest/v1/rpc/get_direct_payment_for_booking") {
+      return jsonResponse({ found: true, paymentId, provider: "venmo_manual", status: "pending", amountCents: 1990, receiptCode: "SL-ABCDEFGHIJ" });
+    }
+    if (url.pathname === "/rest/v1/rpc/submit_direct_payment_reference") {
+      assert.deepEqual(JSON.parse(init.body), { p_booking_id: bookingId, p_provider: "venmo_manual", p_reference: "VENMO-1234" });
+      submitted = true;
+      return jsonResponse({ status: "pending_verification", receiptCode: "SL-ABCDEFGHIJ" });
+    }
+    assert.fail(`Unexpected request: ${url.href}`);
+  });
+  const env = makeEnv({ DIRECT_PAYMENTS_ENABLED: "true", VENMO_RECIPIENT: "@StevenApplegate" });
+  const config = await worker.fetch(apiRequest("/api/config"), env);
+  assert.equal((await config.json()).venmoManualEnabled, true);
+  const invalid = await worker.fetch(apiRequest("/api/config"), makeEnv({ DIRECT_PAYMENTS_ENABLED: "true", VENMO_RECIPIENT: "invalid/redirect" }));
+  assert.equal((await invalid.json()).venmoManualEnabled, false);
+  const headers = { authorization: `Bearer ${USER_TOKEN}` };
+  const start = await worker.fetch(apiRequest(`/api/bookings/${bookingId}/direct-payment`, {
+    method: "POST", headers, body: { provider: "venmo_manual" },
+  }), env);
+  assert.equal(start.status, 201);
+  const payment = (await start.json()).payment;
+  assert.equal(payment.venmoRecipient, "StevenApplegate");
+  assert.equal(payment.paymentLink, "https://venmo.com/u/StevenApplegate");
+  assert.equal(payment.receiptCode, "SL-ABCDEFGHIJ");
+  const confirm = await worker.fetch(apiRequest(`/api/bookings/${bookingId}/direct-payment/confirm`, {
+    method: "POST", headers, body: { reference: "VENMO-1234" },
+  }), env);
+  assert.equal(confirm.status, 200);
+  assert.equal((await confirm.json()).payment.status, "pending_verification");
+  assert.equal(submitted, true);
+});
+
+test("driver online state uses the authenticated driver's RPC and validates changes", async t => {
+  const calls = [];
+  installFetchMock(t, async (input, init = {}) => {
+    const url = new URL(input);
+    if (url.href === `${SUPABASE_URL}/auth/v1/user`) return jsonResponse({ id: USER_ID, email: "driver@example.test" });
+    if (url.pathname === "/rest/v1/profiles") return jsonResponse([{ id: USER_ID, role: "driver" }]);
+    if (url.pathname === "/rest/v1/rpc/get_driver_online" || url.pathname === "/rest/v1/rpc/set_driver_online") {
+      assert.equal(new Headers(init.headers).get("authorization"), `Bearer ${USER_TOKEN}`);
+      calls.push({ path: url.pathname, body: JSON.parse(init.body) });
+      return jsonResponse({ online: url.pathname.endsWith("set_driver_online") });
+    }
+    assert.fail(`Unexpected request: ${url.href}`);
+  });
+  const headers = { authorization: `Bearer ${USER_TOKEN}` };
+  const get = await worker.fetch(apiRequest("/api/driver/online", { headers }), makeEnv());
+  assert.deepEqual(await get.json(), { online: false });
+  const put = await worker.fetch(apiRequest("/api/driver/online", { method: "PUT", headers, body: { online: true } }), makeEnv());
+  assert.deepEqual(await put.json(), { online: true });
+  const invalid = await worker.fetch(apiRequest("/api/driver/online", { method: "PUT", headers, body: { online: "true" } }), makeEnv());
+  assert.equal(invalid.status, 400);
+  assert.equal((await invalid.json()).error.code, "invalid_driver_online");
+  assert.deepEqual(calls, [
+    { path: "/rest/v1/rpc/get_driver_online", body: {} },
+    { path: "/rest/v1/rpc/set_driver_online", body: { p_online: true } },
+  ]);
+});
+
+test("passengers cannot change driver online state", async t => {
+  installFetchMock(t, async input => {
+    const url = new URL(input);
+    if (url.href === `${SUPABASE_URL}/auth/v1/user`) return jsonResponse({ id: USER_ID, email: "rider@example.test" });
+    if (url.pathname === "/rest/v1/profiles") return jsonResponse([{ id: USER_ID, role: "passenger" }]);
+    assert.fail(`Unexpected request: ${url.href}`);
+  });
+  const response = await worker.fetch(apiRequest("/api/driver/online", {
+    method: "PUT", headers: { authorization: `Bearer ${USER_TOKEN}` }, body: { online: true },
+  }), makeEnv());
+  assert.equal(response.status, 403);
+  assert.equal((await response.json()).error.code, "driver_required");
+});
+
+test("boarding PIN failure is mapped without exposing the code", async t => {
+  const bookingId = "22222222-2222-4222-8222-222222222222";
+  installFetchMock(t, async (input, init = {}) => {
+    const url = new URL(input);
+    if (url.href === `${SUPABASE_URL}/auth/v1/user`) return jsonResponse({ id: USER_ID, email: "driver@example.test" });
+    if (url.pathname === "/rest/v1/profiles") return jsonResponse([{ id: USER_ID, role: "driver" }]);
+    if (url.pathname === "/rest/v1/rpc/update_booking_lifecycle") {
+      assert.deepEqual(JSON.parse(init.body), { p_booking_id: bookingId, p_status: "in_progress",
+        p_pin_token: createHmac("sha256", SUPABASE_SECRET_KEY).update("steadlane-boarding-token-v1:123456").digest("base64url") });
+      return jsonResponse({ pinVerified: false, attemptsRemaining: 0, retryAfterSeconds: 900 });
+    }
+    assert.fail(`Unexpected request: ${url.href}`);
+  });
+  const response = await worker.fetch(apiRequest(`/api/bookings/${bookingId}/lifecycle`, {
+    method: "POST", headers: { authorization: `Bearer ${USER_TOKEN}` }, body: { status: "in_progress", pin: "123456" },
+  }), makeEnv({ RIDE_LIFECYCLE_ENABLED: "true" }));
+  assert.equal(response.status, 409);
+  const payload = await response.json();
+  assert.equal(payload.error.code, "boarding_pin_invalid");
+  assert.doesNotMatch(JSON.stringify(payload), /123456/);
+});
+
+test("boarding PIN is rejected on other lifecycle actions and must have six digits", async t => {
+  installFetchMock(t, async input => {
+    const url = new URL(input);
+    if (url.href === `${SUPABASE_URL}/auth/v1/user`) return jsonResponse({ id: USER_ID, email: "driver@example.test" });
+    if (url.pathname === "/rest/v1/profiles") return jsonResponse([{ id: USER_ID, role: "driver" }]);
+    assert.fail(`Unexpected request: ${url.href}`);
+  });
+  for (const body of [{ status: "arrived", pin: "123456" }, { status: "in_progress", pin: "1234" }]) {
+    const response = await worker.fetch(apiRequest("/api/bookings/22222222-2222-4222-8222-222222222222/lifecycle", {
+      method: "POST", headers: { authorization: `Bearer ${USER_TOKEN}` }, body,
+    }), makeEnv({ RIDE_LIFECYCLE_ENABLED: "true" }));
+    assert.equal(response.status, 400);
+    assert.equal((await response.json()).error.code, "invalid_lifecycle_status");
+  }
+});
+
+test("booking rejects non-boolean boarding PIN preference", async t => {
+  installFetchMock(t, async input => {
+    const url = new URL(input);
+    if (url.href === `${SUPABASE_URL}/auth/v1/user`) return jsonResponse({ id: USER_ID, email: "rider@example.test" });
+    if (url.pathname === "/rest/v1/profiles") return jsonResponse([{ id: USER_ID, role: "passenger" }]);
+    assert.fail(`Unexpected request: ${url.href}`);
+  });
+  const response = await worker.fetch(apiRequest("/api/bookings", {
+    method: "POST", headers: { authorization: `Bearer ${USER_TOKEN}` },
+    body: { quoteId: "33333333-3333-4333-8333-333333333333", idempotencyKey: "44444444-4444-4444-8444-444444444444", boardingPinRequired: "true" },
+  }), makeBookingEnabledTestEnv());
+  assert.equal(response.status, 400);
+  assert.equal((await response.json()).error.code, "invalid_booking");
 });

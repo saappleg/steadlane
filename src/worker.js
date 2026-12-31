@@ -9,6 +9,7 @@ import {
   createStripeConnectAccount,
   createStripeConnectOnboardingLink,
   createStripeRidePaymentIntent,
+  confirmSavedStripeRidePayment,
   createStripeTipPaymentIntent,
   createStripeTipTransfer,
   createStripeCustomer,
@@ -32,6 +33,8 @@ import {
   venmoConfigured,
   cashAppConfigured,
   cashAppDetails,
+  zelleRecipient,
+  venmoRecipient,
   createPayPalOrder,
   getPayPalOrder,
   authorizePayPalOrder,
@@ -74,7 +77,7 @@ const SITEMAP_CONTENT = [
   "",
 ].join("\n");
 const WEEKLY_SCHEDULE_TIME_ZONE = "America/New_York";
-const PAYMENT_METHODS = new Set(["card", "cash", "wallet", "paypal", "venmo", "cash_app"]);
+const PAYMENT_METHODS = new Set(["card", "cash", "wallet", "paypal", "venmo", "venmo_manual", "cash_app", "zelle"]);
 const WALLET_TOPUP_AMOUNTS = new Set([2500, 5000, 10000]);
 const SUPPORT_ALERT_FROM = "Steadlane Support <no-reply@steadlane.now>";
 const SUPPORT_ALERT_RECIPIENT_PATTERN = /^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]{1,64}@[A-Za-z0-9](?:[A-Za-z0-9.-]{0,188}[A-Za-z0-9])?\.[A-Za-z]{2,63}$/;
@@ -141,6 +144,7 @@ const US_STATE_NAMES_BY_CODE = new Map([
 const US_STATE_CODES_BY_NAME = new Map([...US_STATE_NAMES_BY_CODE].map(([code, name]) => [name, code]));
 const BOOKING_COLUMNS = [
   "id",
+  "boarding_pin_required",
   "pickup_label",
   "destination_label",
   "pickup_at",
@@ -429,6 +433,8 @@ function directProviderIsEnabled(env, provider) {
   if (provider === "paypal") return paypalConfigured(env);
   if (provider === "venmo") return venmoConfigured(env);
   if (provider === "cash_app") return cashAppConfigured(env);
+  if (provider === "zelle") return zelleRecipient(env) !== null;
+  if (provider === "venmo_manual") return venmoRecipient(env) !== null;
   return false;
 }
 
@@ -436,7 +442,7 @@ function paymentMethodIsEnabled(env, method) {
   if (method === "card" || method === "stripe") return stripePaymentsAreEnabled(env);
   if (method === "cash") return cashRidesAreEnabled(env);
   if (method === "wallet") return walletIsEnabled(env);
-  if (["paypal", "venmo", "cash_app"].includes(method)) return directProviderIsEnabled(env, method);
+  if (["paypal", "venmo", "venmo_manual", "cash_app", "zelle"].includes(method)) return directProviderIsEnabled(env, method);
   return false;
 }
 
@@ -922,6 +928,7 @@ async function supabaseRequest(env, path, { method = "GET", accessToken, secretK
     "/rest/v1/rpc/get_wallet_topup_context",
     "/rest/v1/rpc/record_rider_stripe_customer",
     "/rest/v1/rpc/save_rider_payment_method",
+    "/rest/v1/rpc/get_saved_ride_card",
     "/rest/v1/rpc/get_rider_payment_method_context",
     "/rest/v1/rpc/record_direct_payment_order",
     "/rest/v1/rpc/confirm_direct_payment",
@@ -2066,11 +2073,23 @@ async function requireSoloReadiness(env) {
   if (ready !== true) fail(503, "solo_service_closed", "Ride requests are closed.");
 }
 
-async function createBookingPaymentIntent(env, user, bookingId, request) {
+async function createBookingPaymentIntent(env, user, bookingId, request, savedPaymentMethodId = null) {
   requireBookingRequestsEnabled(env);
   await requireSoloReadiness(env);
   requireStripeKey(env);
   if (!validUuid(bookingId)) fail(400, "invalid_booking_id", "The ride request ID is invalid.");
+  let savedCard = null;
+  if (savedPaymentMethodId !== null) {
+    if (!validUuid(savedPaymentMethodId)) fail(400, "invalid_payment_method_id", "The saved card ID is invalid.");
+    savedCard = await supabaseRequest(env, "/rest/v1/rpc/get_saved_ride_card", {
+      method: "POST", secretKey: requireSupabaseSecretKey(env),
+      body: { p_user_id: user.id, p_method_id: savedPaymentMethodId },
+    });
+    if (!isPlainObject(savedCard) || !/^cus_[A-Za-z0-9]+$/.test(savedCard.customerId) ||
+      !/^pm_[A-Za-z0-9]+$/.test(savedCard.paymentMethodId)) {
+      fail(404, "saved_card_unavailable", "This saved card is unavailable or expired.");
+    }
+  }
   const raw = await supabaseRequest(env, "/rest/v1/rpc/prepare_booking_payment_intent", {
     method: "POST", accessToken: user.token, body: { p_booking_id: bookingId },
   });
@@ -2102,12 +2121,13 @@ async function createBookingPaymentIntent(env, user, bookingId, request) {
   let payment;
   try {
     payment = prepared.payment_intent_id
-      ? await retrieveStripeRidePaymentIntent(env, prepared.payment_intent_id, prepared.amount_cents)
+      ? await retrieveStripeRidePaymentIntent(env, prepared.payment_intent_id, prepared.amount_cents, savedCard)
       : await createStripeRidePaymentIntent(env, {
         paymentAttemptId: prepared.payment_attempt_id,
         bookingId,
         amountCents: prepared.amount_cents,
         receiptEmail: user.email,
+        savedCard,
         accountId: user.id,
         riderIp: request?.headers?.get("cf-connecting-ip")?.trim() || null,
         description,
@@ -2136,7 +2156,18 @@ async function createBookingPaymentIntent(env, user, bookingId, request) {
       fail(502, "payment_storage_unavailable", "The ride authorization could not be saved. Refresh the ride before trying again.");
     }
   }
+  if (savedCard && payment.status === "requires_confirmation") {
+    try {
+      payment = await confirmSavedStripeRidePayment(env, {
+        paymentIntentId: payment.paymentIntentId, amountCents: prepared.amount_cents, savedCard,
+      });
+    } catch (cause) {
+      failProvider("confirm_saved_card_failed", cause, "card_confirmation_failed",
+        "The saved card could not be authorized. Refresh the ride and try another card if needed.");
+    }
+  }
   return { payment: {
+    ...(savedCard ? { savedPaymentMethodSelected: true, status: payment.status } : {}),
     paymentIntentId: payment.paymentIntentId,
     clientSecret: payment.clientSecret,
     publishableKey: env.STRIPE_PUBLISHABLE_KEY.trim(),
@@ -3748,6 +3779,25 @@ async function getDriverAvailability(user, env) {
   };
 }
 
+async function driverOnline(request, user, env) {
+  const profile = await getProfile(user, env);
+  if (profile.role !== "driver") fail(403, "driver_required", "Invited driver access is required for this action.");
+  let body = {};
+  if (request.method === "PUT") {
+    body = await readJson(request);
+    if (Object.keys(body).some((key) => key !== "online") || typeof body.online !== "boolean") {
+      fail(400, "invalid_driver_online", "Choose whether to go online or offline.");
+    }
+  }
+  const result = await supabaseRequest(env, `/rest/v1/rpc/${request.method === "PUT" ? "set_driver_online" : "get_driver_online"}`, {
+    method: "POST", accessToken: user.token, body: request.method === "PUT" ? { p_online: body.online } : {},
+  });
+  if (!isPlainObject(result) || typeof result.online !== "boolean") {
+    fail(502, "driver_online_unavailable", "Driver availability could not be loaded.");
+  }
+  return { online: result.online };
+}
+
 async function saveDriverAvailability(request, user, env) {
   const profile = await getProfile(user, env);
   if (profile.role !== "driver") fail(403, "driver_required", "Invited driver access is required for this action.");
@@ -3941,7 +3991,11 @@ async function createBooking(request, env, user) {
   const body = await readJson(request);
   const hasRequestedDriver = Object.hasOwn(body, "requestedDriverId");
   if (
-    Object.keys(body).some((key) => !["quoteId", "idempotencyKey", "paymentMethod", "requestedDriverId", "loyaltyBucksCents", "couponCode", "termsAccepted", "termsVersion"].includes(key)) ||
+    Object.keys(body).some((key) => !["quoteId", "idempotencyKey", "paymentMethod", "requestedDriverId", "loyaltyBucksCents", "couponCode", "termsAccepted", "termsVersion", "boardingPinRequired", "boardingPin"].includes(key)) ||
+    (Object.hasOwn(body, "boardingPinRequired") && typeof body.boardingPinRequired !== "boolean") ||
+    (body.boardingPinRequired === true
+      ? typeof body.boardingPin !== "string" || !/^\d{6}$/.test(body.boardingPin)
+      : Object.hasOwn(body, "boardingPin")) ||
     !validUuid(body.quoteId) || !validUuid(body.idempotencyKey) ||
     (hasRequestedDriver && body.requestedDriverId !== null && !validUuid(body.requestedDriverId)) ||
     (validUuid(body.requestedDriverId) && body.requestedDriverId === user.id)
@@ -3981,6 +4035,11 @@ async function createBooking(request, env, user) {
       p_requested_driver_id: body.requestedDriverId ?? null,
       p_loyalty_bucks_cents: loyaltyBucksCents,
       p_coupon_code: couponCode,
+      ...(body.boardingPinRequired === true ? {
+        p_boarding_pin_required: true,
+        p_boarding_pin_token: await boardingPinToken(tripSafetySecret(env), body.boardingPin),
+        p_boarding_pin_sealed: await sealBoardingPin(tripSafetySecret(env), user.id, body.boardingPin),
+      } : {}),
     },
   });
   if (!isPlainObject(result?.booking) || !validUuid(result.booking.id)) {
@@ -4186,7 +4245,8 @@ async function updateBookingLifecycle(request, env, user, bookingId) {
   if (!validUuid(bookingId)) fail(400, "invalid_booking_id", "The ride request ID is invalid.");
   const body = await readJson(request);
   if (
-    Object.keys(body).some((key) => key !== "status") ||
+    Object.keys(body).some((key) => !["status", "pin"].includes(key)) ||
+    (Object.hasOwn(body, "pin") && (body.status !== "in_progress" || typeof body.pin !== "string" || !/^\d{6}$/.test(body.pin))) ||
     typeof body.status !== "string" ||
     !RIDE_LIFECYCLE_STATUSES.has(body.status)
   ) {
@@ -4206,8 +4266,14 @@ async function updateBookingLifecycle(request, env, user, bookingId) {
   const result = await supabaseRequest(env, "/rest/v1/rpc/update_booking_lifecycle", {
     method: "POST",
     accessToken: user.token,
-    body: { p_booking_id: bookingId, p_status: body.status },
+    body: { p_booking_id: bookingId, p_status: body.status,
+      ...(body.pin ? { p_pin_token: await boardingPinToken(tripSafetySecret(env), body.pin) } : {}) },
   });
+  if (isPlainObject(result) && result.pinVerified === false) {
+    fail(409, "boarding_pin_invalid", result.retryAfterSeconds > 0
+      ? "Too many incorrect boarding codes. Wait 15 minutes before trying again."
+      : "The boarding code did not match. Ask the rider for their code and try again.");
+  }
   if (!isPlainObject(result) || result.id !== bookingId || !BOOKING_STATUSES.has(result.status)) {
     fail(502, "booking_invalid_response", "The lifecycle service returned an invalid ride status.");
   }
@@ -5720,13 +5786,13 @@ async function submitWalletTopupReference(request, env, user, topupId) {
   const body = await readJson(request);
   const reference = typeof body.reference === "string" ? body.reference.trim() : "";
   if (Object.keys(body).some((key) => key !== "reference") || !/^[A-Za-z0-9._-]{4,80}$/.test(reference)) {
-    fail(400, "invalid_cash_app_reference", "Enter the payment reference from your Cash App receipt.");
+    fail(400, "invalid_cash_app_reference", "Enter the payment reference from your receipt.");
   }
   const result = await supabaseRequest(env, "/rest/v1/rpc/submit_wallet_topup_reference", {
     method: "POST", accessToken: user.token, body: { p_topup_id: topupId, p_reference: reference },
   });
   if (!isPlainObject(result) || result.topupId !== topupId || result.status !== "pending_verification") {
-    fail(502, "wallet_invalid_response", "The Cash App reference could not be saved.");
+    fail(502, "wallet_invalid_response", "The payment reference could not be saved.");
   }
   return { topup: {
     topupId, provider: "cash_app", status: "pending_verification", amountCents: result.amountCents,
@@ -5738,7 +5804,7 @@ function directPaymentSummary(found, raw) {
   if (!found) return { payment: null };
   if (
     !isPlainObject(raw) || !validUuid(raw.paymentId) ||
-    !["paypal", "venmo", "cash_app"].includes(raw.provider) ||
+    !["paypal", "venmo", "venmo_manual", "cash_app", "zelle"].includes(raw.provider) ||
     !["pending", "pending_verification", "authorized", "captured", "voided", "failed"].includes(raw.status) ||
     !Number.isSafeInteger(raw.amountCents) || raw.amountCents < 1 ||
     typeof raw.receiptCode !== "string" || !/^SL-[A-Z0-9]{10}$/.test(raw.receiptCode)
@@ -5759,12 +5825,18 @@ async function getBookingDirectPayment(env, user, bookingId) {
   if (!isPlainObject(raw) || typeof raw.found !== "boolean") {
     fail(502, "direct_payment_invalid_response", "The direct payment status could not be loaded.");
   }
-  return directPaymentSummary(raw.found, raw);
+  const result = directPaymentSummary(raw.found, raw);
+  if (result.payment?.provider === "zelle") result.payment.zelleRecipient = zelleRecipient(env);
+  if (result.payment?.provider === "venmo_manual") {
+    const recipient = venmoRecipient(env);
+    if (recipient) Object.assign(result.payment, { venmoRecipient: recipient, paymentLink: `https://venmo.com/u/${recipient}` });
+  }
+  return result;
 }
 
 async function attachDirectPaymentStatus(env, user, rows) {
   const candidates = rows.filter((row) =>
-    row?.isOwnRequest === true && row.payment_method === "cash_app" &&
+    row?.isOwnRequest === true && ["cash_app", "zelle", "venmo_manual"].includes(row.payment_method) &&
     row.status === "pending" && row.payment_status === "authorization_pending"
   );
   if (candidates.length === 0) return rows;
@@ -5789,8 +5861,8 @@ async function startDirectPayment(request, env, user, bookingId) {
   if (!validUuid(bookingId)) fail(400, "invalid_booking_id", "The ride request ID is invalid.");
   const body = await readJson(request);
   const provider = body.provider;
-  if (Object.keys(body).some((key) => key !== "provider") || !["paypal", "venmo", "cash_app"].includes(provider)) {
-    fail(400, "invalid_direct_payment", "Choose PayPal, Venmo, or Cash App for this ride.");
+  if (Object.keys(body).some((key) => key !== "provider") || !["paypal", "venmo", "venmo_manual", "cash_app", "zelle"].includes(provider)) {
+    fail(400, "invalid_direct_payment", "Choose a supported direct payment method for this ride.");
   }
   if (!directProviderIsEnabled(env, provider)) fail(503, "payment_method_not_enabled", "This payment method is not available yet.");
   const raw = await supabaseRequest(env, "/rest/v1/rpc/prepare_direct_payment", {
@@ -5799,6 +5871,16 @@ async function startDirectPayment(request, env, user, bookingId) {
   const base = directPaymentSummary(true, raw).payment;
   if (["authorized", "captured", "pending_verification"].includes(base.status)) return { payment: base };
   if (base.status !== "pending") fail(409, "direct_payment_conflict", "Start a new ride request to try this payment method again.");
+  if (provider === "venmo_manual") {
+    const recipient = venmoRecipient(env);
+    if (!recipient) fail(503, "payment_method_not_enabled", "Direct Venmo is not available yet.");
+    return { payment: { ...base, venmoRecipient: recipient, paymentLink: `https://venmo.com/u/${recipient}` } };
+  }
+  if (provider === "zelle") {
+    const recipient = zelleRecipient(env);
+    if (!recipient) fail(503, "payment_method_not_enabled", "Zelle is not available yet.");
+    return { payment: { ...base, zelleRecipient: recipient } };
+  }
   if (provider === "cash_app") {
     const details = cashAppDetails(env);
     if (!details) fail(503, "payment_method_not_enabled", "Cash App is not available yet.");
@@ -5860,19 +5942,19 @@ async function confirmDirectPayment(request, env, user, bookingId) {
   if (payment.status === "authorized" || payment.status === "captured") {
     return { payment, bookingId, duplicate: true };
   }
-  if (payment.provider === "cash_app") {
+  if (["cash_app", "zelle", "venmo_manual"].includes(payment.provider)) {
     const reference = typeof body.reference === "string" ? body.reference.trim() : "";
     if (Object.keys(body).some((key) => key !== "reference") || !/^[A-Za-z0-9._-]{4,80}$/.test(reference)) {
-      fail(400, "invalid_cash_app_reference", "Enter the payment reference from your Cash App receipt.");
+      fail(400, "invalid_payment_reference", "Enter the reference from your payment receipt.");
     }
-    if (!directProviderIsEnabled(env, "cash_app")) fail(503, "payment_method_not_enabled", "Cash App is not available yet.");
-    if (payment.status !== "pending") fail(409, "direct_payment_conflict", "This Cash App payment was already submitted or changed.");
+    if (!directProviderIsEnabled(env, payment.provider)) fail(503, "payment_method_not_enabled", "This payment method is not available yet.");
+    if (payment.status !== "pending") fail(409, "direct_payment_conflict", "This payment was already submitted or changed.");
     const submitted = await supabaseRequest(env, "/rest/v1/rpc/submit_direct_payment_reference", {
       method: "POST", accessToken: user.token,
-      body: { p_booking_id: bookingId, p_provider: "cash_app", p_reference: reference },
+      body: { p_booking_id: bookingId, p_provider: payment.provider, p_reference: reference },
     });
     if (!isPlainObject(submitted) || submitted.status !== "pending_verification") {
-      fail(502, "direct_payment_invalid_response", "The Cash App reference could not be saved.");
+      fail(502, "direct_payment_invalid_response", "The payment reference could not be saved.");
     }
     return { payment: { ...payment, status: "pending_verification", providerReference: reference, receiptCode: submitted.receiptCode }, bookingId };
   }
@@ -6043,7 +6125,7 @@ async function drainDirectSettlements(env) {
 }
 
 async function releaseNonCardPayment(env, bookingId, paymentMethod) {
-  if (!["wallet", "paypal", "venmo", "cash_app"].includes(paymentMethod) || !currentConfig(env)) return;
+  if (!["wallet", "paypal", "venmo", "venmo_manual", "cash_app", "zelle"].includes(paymentMethod) || !currentConfig(env)) return;
   let released;
   try {
     released = await supabaseRequest(env, "/rest/v1/rpc/release_cancelled_booking_funds", {
@@ -6572,14 +6654,14 @@ async function listPendingDirectVerifications(env, user) {
     method: "POST", secretKey: requireSupabaseSecretKey(env), body: {},
   });
   if (!Array.isArray(result) || result.length > 100) {
-    fail(502, "direct_payment_invalid_response", "Pending Cash App payments could not be loaded.");
+    fail(502, "direct_payment_invalid_response", "Pending manual payments could not be loaded.");
   }
   return { verifications: result };
 }
 
 async function verifyCashAppPayment(request, env, user, verificationId) {
   await requireOwnerAccess(env, user);
-  if (!validUuid(verificationId)) fail(400, "invalid_verification_id", "The Cash App verification ID is invalid.");
+  if (!validUuid(verificationId)) fail(400, "invalid_verification_id", "The payment verification ID is invalid.");
   const body = await readJson(request);
   if (Object.keys(body).some((key) => !["kind", "approve"].includes(key)) ||
     !["ride", "wallet_topup"].includes(body.kind) || typeof body.approve !== "boolean") {
@@ -6590,9 +6672,9 @@ async function verifyCashAppPayment(request, env, user, verificationId) {
     body: { p_kind: body.kind, p_id: verificationId, p_approve: body.approve, p_verified_by: user.id },
   });
   if (!isPlainObject(result) || typeof result.resolved !== "boolean") {
-    fail(502, "direct_payment_invalid_response", "The Cash App payment could not be verified.");
+    fail(502, "direct_payment_invalid_response", "The payment could not be verified.");
   }
-  if (!result.resolved) fail(409, "verification_not_pending", "This Cash App payment is no longer waiting for review.");
+  if (!result.resolved) fail(409, "verification_not_pending", "This payment is no longer waiting for review.");
   if (result.kind === "ride" && result.approved === true) {
     await sendBookingPush(env, result.bookingId, "ride_requested", { fareCents: result.amountCents, currency: "USD" });
   }
@@ -6967,7 +7049,7 @@ async function handleStripeWebhook(request, env) {
     }
   }
   if (
-    result.duplicate === false && result.applied === true &&
+    result.duplicate === false && result.applied === true && result.cancel_payment_intent !== true &&
     event.type === "payment_intent.amount_capturable_updated" &&
     validUuid(result.booking_id) &&
     Number.isSafeInteger(fields.p_amount_cents) && fields.p_amount_cents > 0
@@ -7181,6 +7263,40 @@ async function hmacSha256(secret, message) {
   return new Uint8Array(await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(message)));
 }
 
+async function boardingPinToken(secret, pin) {
+  return bytesToBase64Url(await hmacSha256(secret, `steadlane-boarding-token-v1:${pin}`));
+}
+
+async function boardingPinKey(secret) {
+  return crypto.subtle.importKey("raw", await hmacSha256(secret, "steadlane-boarding-encryption-v1"),
+    { name: "AES-GCM" }, false, ["encrypt", "decrypt"]);
+}
+
+async function sealBoardingPin(secret, riderId, pin) {
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const cipher = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv,
+    additionalData: new TextEncoder().encode(`steadlane-boarding-v1:${riderId}`) },
+  await boardingPinKey(secret), new TextEncoder().encode(pin)));
+  const combined = new Uint8Array(iv.length + cipher.length);
+  combined.set(iv);
+  combined.set(cipher, iv.length);
+  return bytesToBase64Url(combined);
+}
+
+async function openBoardingPin(secret, riderId, sealed) {
+  const bytes = base64UrlToBytes(sealed);
+  if (!bytes || bytes.length !== 34) return null;
+  try {
+    const plain = await crypto.subtle.decrypt({ name: "AES-GCM", iv: bytes.slice(0, 12),
+      additionalData: new TextEncoder().encode(`steadlane-boarding-v1:${riderId}`) },
+    await boardingPinKey(secret), bytes.slice(12));
+    const pin = new TextDecoder("utf-8", { fatal: true }).decode(plain);
+    return /^\d{6}$/.test(pin) ? pin : null;
+  } catch {
+    return null;
+  }
+}
+
 function constantTimeBytesEqual(left, right) {
   if (left.length !== right.length) return false;
   let diff = 0;
@@ -7194,12 +7310,6 @@ function tripSafetySecret(env) {
   const fallback = typeof env?.SUPABASE_SECRET_KEY === "string" ? env.SUPABASE_SECRET_KEY.trim() : "";
   if (/^sb_secret_[A-Za-z0-9_-]{12,}$/.test(fallback)) return fallback;
   fail(503, "trip_safety_unavailable", "Trip sharing is not configured yet.");
-}
-
-async function deriveBoardingCode(secret, bookingId) {
-  const digest = await hmacSha256(secret, `steadlane-boarding-v1:${bookingId}`);
-  const value = (((digest[0] << 24) | (digest[1] << 16) | (digest[2] << 8) | digest[3]) >>> 0) % 10000;
-  return String(value).padStart(4, "0");
 }
 
 async function tripShareSigningKey(secret) {
@@ -7369,7 +7479,7 @@ function tripShareUnavailableHtml(message) {
 async function loadAccessibleBooking(env, user, bookingId, { ownerOnly = false } = {}) {
   if (!validUuid(bookingId)) fail(400, "invalid_booking_id", "The ride request ID is invalid.");
   const query = new URLSearchParams({
-    select: "id,assigned_driver_id,pickup_label,destination_label,pickup_at,status,payment_status,payment_method,fare_total_cents,amount_due_cents,loyalty_discount_cents,loyalty_coupon_discount_cents,loyalty_bucks_applied_cents,currency,created_at,completed_at,extra_time_cents,extra_time_paid_at,extra_time_failed,wait_fee_cents,pickup_fee_cents,duration_minutes,distance_miles,stop_count,dispatch_status",
+    select: "id,assigned_driver_id,boarding_pin_required,pickup_label,destination_label,pickup_at,status,payment_status,payment_method,fare_total_cents,amount_due_cents,loyalty_discount_cents,loyalty_coupon_discount_cents,loyalty_bucks_applied_cents,currency,created_at,completed_at,extra_time_cents,extra_time_paid_at,extra_time_failed,wait_fee_cents,pickup_fee_cents,duration_minutes,distance_miles,stop_count,dispatch_status",
     id: `eq.${bookingId}`,
     limit: "1",
   });
@@ -7396,7 +7506,7 @@ async function loadAccessibleBooking(env, user, bookingId, { ownerOnly = false }
 
 async function getUserBookingSafety(env, user, bookingId, origin) {
   const secret = tripSafetySecret(env);
-  const { booking } = await loadAccessibleBooking(env, user, bookingId);
+  const { booking, isOwner } = await loadAccessibleBooking(env, user, bookingId);
   if (!BOOKING_STATUSES.has(booking.status)) {
     fail(502, "booking_invalid_response", "The ride status could not be loaded.");
   }
@@ -7414,9 +7524,19 @@ async function getUserBookingSafety(env, user, bookingId, origin) {
     exp,
     c: sealedRoute,
   });
+  let boardingCode = null;
+  if (isOwner && booking.boarding_pin_required === true && ["assigned", "driver_en_route", "arrived", "in_progress"].includes(booking.status)) {
+    const result = await supabaseRequest(env, "/rest/v1/rpc/get_rider_boarding_pin", {
+      method: "POST", accessToken: user.token, body: { p_booking_id: bookingId },
+    });
+    boardingCode = isPlainObject(result) ? await openBoardingPin(secret, user.id, result.sealedPin) : null;
+    if (!boardingCode) {
+      fail(502, "boarding_pin_unavailable", "The boarding code could not be loaded.");
+    }
+  }
   return {
     safety: {
-      boardingCode: await deriveBoardingCode(secret, bookingId),
+      boardingCode,
       shareUrl: `${origin}/api/trip-share/${token}`,
       shareExpiresAt: new Date(exp * 1000).toISOString(),
     },
@@ -7680,7 +7800,7 @@ async function getOwnerOperations(env, user) {
     ownerBookingsQuery(env, { extra_time_failed: "eq.true", order: "created_at.desc" }, "failed_extra_time"),
     // Both Cash App manual-review reasons stored by cancel_accepted_ride include "refund":
     // "No fee. Cash App refund review required." and "Cancellation fee retained from Cash App payment. Review any remaining balance for refund."
-    ownerBookingsQuery(env, { status: "eq.cancelled", payment_method: "eq.cash_app", cancellation_reason: "ilike.*refund*", order: "created_at.desc" }, "cash_app_refund_review"),
+    ownerBookingsQuery(env, { status: "eq.cancelled", payment_method: "in.(cash_app,zelle,venmo_manual)", cancellation_reason: "ilike.*refund*", order: "created_at.desc" }, "cash_app_refund_review"),
   ]);
   let riskItems = null;
   try {
@@ -8081,7 +8201,10 @@ async function handleApiRequest(request, env) {
       directPaymentsEnabled: directPaymentsAreEnabled(env),
       paypalEnabled: directProviderIsEnabled(env, "paypal"),
       venmoEnabled: directProviderIsEnabled(env, "venmo"),
+      venmoManualEnabled: directProviderIsEnabled(env, "venmo_manual"),
+      venmoRecipient: directProviderIsEnabled(env, "venmo_manual") ? venmoRecipient(env) : null,
       cashAppEnabled: directProviderIsEnabled(env, "cash_app"),
+      zelleEnabled: directProviderIsEnabled(env, "zelle"),
       cashAppCashtag: cashAppDetails(env)?.cashtag || null,
       cashAppPaymentLink: cashAppDetails(env)?.paymentLink || null,
       supportAssistantEnabled: supportTicketsAreEnabled(env),
@@ -8320,7 +8443,7 @@ async function handleApiRequest(request, env) {
   if (verifyCashAppMatch && request.method === "POST") {
     const user = await requireUser(request, env);
     let verificationId;
-    try { verificationId = decodeURIComponent(verifyCashAppMatch[1]); } catch { fail(400, "invalid_verification_id", "The Cash App verification ID is invalid."); }
+    try { verificationId = decodeURIComponent(verifyCashAppMatch[1]); } catch { fail(400, "invalid_verification_id", "The payment verification ID is invalid."); }
     return jsonResponse(await verifyCashAppPayment(request, env, user, verificationId));
   }
 
@@ -8430,6 +8553,11 @@ async function handleApiRequest(request, env) {
     requireFeatureEnabled(env, "DRIVER_PROFILES_ENABLED", "driver_profiles_not_enabled", "Driver profiles are not available yet.");
     const user = await requireUser(request, env);
     return jsonResponse(await clearDriverPhoto(env, user));
+  }
+
+  if (path === "/api/driver/online" && ["GET", "PUT"].includes(request.method)) {
+    const user = await requireUser(request, env);
+    return jsonResponse(await driverOnline(request, user, env));
   }
 
   if (path === "/api/driver/route-estimate" && request.method === "POST") {
@@ -8685,10 +8813,11 @@ async function handleApiRequest(request, env) {
       fail(400, "invalid_booking_id", "The ride request ID is invalid.");
     }
     const body = await readJson(request);
-    if (Object.keys(body).length !== 0) {
-      fail(400, "invalid_payment_intent_request", "A ride payment intent does not accept client supplied fare details.");
+    if (Object.keys(body).some(key => key !== "savedPaymentMethodId") ||
+      (Object.hasOwn(body, "savedPaymentMethodId") && !validUuid(body.savedPaymentMethodId))) {
+      fail(400, "invalid_payment_intent_request", "Select a saved card or use secure card entry.");
     }
-    return jsonResponse(await createBookingPaymentIntent(env, user, bookingId, request), 201);
+    return jsonResponse(await createBookingPaymentIntent(env, user, bookingId, request, body.savedPaymentMethodId ?? null), 201);
   }
 
   if (path === "/api/support" && request.method === "GET") {
