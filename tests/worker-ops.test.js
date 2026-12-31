@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createCipheriv, createHmac } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
 import worker from "../src/worker.js";
@@ -13,6 +14,7 @@ const OWNER_ID = "44444444-4444-4444-8444-444444444444";
 const BOOKING_ID = "55555555-5555-4555-8555-555555555555";
 const ATTEMPT_ID = "66666666-6666-4666-8666-666666666666";
 const APP_ORIGIN = "https://steadlane.example";
+const TRIP_SECRET = "steadlane-test-trip-secret-with-at-least-32-characters";
 const USER_TOKEN = `${"a".repeat(30)}.${"b".repeat(30)}.${"c".repeat(30)}`;
 const DRIVER_TOKEN = `${"d".repeat(30)}.${"e".repeat(30)}.${"f".repeat(30)}`;
 const OTHER_TOKEN = `${"g".repeat(30)}.${"h".repeat(30)}.${"i".repeat(30)}`;
@@ -23,6 +25,7 @@ function makeEnv(overrides = {}) {
     SUPABASE_URL,
     SUPABASE_PUBLISHABLE_KEY: PUBLISHABLE_KEY,
     SUPABASE_SECRET_KEY,
+    TRIP_SHARE_SECRET: TRIP_SECRET,
     GOOGLE_MAPS_API_KEY: "test_google_maps_server_key",
     RESEND_API_KEY: "re_test_steadlane_receipt_key_001",
     ADDRESS_RATE_LIMITER: { limit: async () => ({ success: true }) },
@@ -78,6 +81,7 @@ function bookingRow(overrides = {}) {
     status: "driver_en_route",
     payment_status: "paid",
     payment_method: "card",
+    boarding_pin_required: true,
     fare_total_cents: 1600,
     currency: "USD",
     created_at: new Date().toISOString(),
@@ -117,6 +121,16 @@ function safetyFetchMock(t, { row = bookingRow(), ownerIsAdmin = false, runtime 
           dispatchEvents: [],
         })),
       });
+    }
+    if (url.origin === SUPABASE_URL && url.pathname === "/rest/v1/rpc/get_rider_boarding_pin") {
+      assert.equal(authUserFor(init.headers)?.id, USER_ID, "only the rider may retrieve the PIN");
+      assert.equal(JSON.parse(init.body).p_booking_id, row.id);
+      const key = createHmac("sha256", TRIP_SECRET).update("steadlane-boarding-encryption-v1").digest();
+      const iv = Buffer.alloc(12, 7);
+      const cipher = createCipheriv("aes-256-gcm", key, iv);
+      cipher.setAAD(Buffer.from(`steadlane-boarding-v1:${USER_ID}`));
+      const encrypted = Buffer.concat([cipher.update("123456", "utf8"), cipher.final()]);
+      return jsonResponse({ sealedPin: Buffer.concat([iv, encrypted, cipher.getAuthTag()]).toString("base64url") });
     }
     if (url.origin === SUPABASE_URL && url.pathname === "/rest/v1/rpc/get_booking_push_recipients") {
       assert.equal(new Headers(init.headers).get("apikey"), SUPABASE_SECRET_KEY);
@@ -169,7 +183,7 @@ test("trip safety requires booking access and returns a stable boarding code and
   }), env);
   const passengerPayload = await passenger.json();
   assert.equal(passenger.status, 200, JSON.stringify(passengerPayload));
-  assert.match(passengerPayload.safety.boardingCode, /^\d{4}$/);
+  assert.match(passengerPayload.safety.boardingCode, /^\d{6}$/);
   assert.ok(passengerPayload.safety.shareUrl.startsWith(`${APP_ORIGIN}/api/trip-share/`));
   const expiresIn = Date.parse(passengerPayload.safety.shareExpiresAt) - Date.now();
   assert.ok(expiresIn > 11.5 * 60 * 60 * 1000 && expiresIn <= 12 * 60 * 60 * 1000);
@@ -185,7 +199,7 @@ test("trip safety requires booking access and returns a stable boarding code and
   }), env);
   const driverPayload = await driver.json();
   assert.equal(driver.status, 200, JSON.stringify(driverPayload));
-  assert.equal(driverPayload.safety.boardingCode, passengerPayload.safety.boardingCode);
+  assert.equal(driverPayload.safety.boardingCode, null);
   assert.ok(calls.some((path) => path === "/rest/v1/rpc/get_booking_dispatch_metadata"));
   const bookingCalls = calls.filter((path) => path === "/rest/v1/bookings");
   assert.ok(bookingCalls.length >= 3);
@@ -196,6 +210,18 @@ test("trip safety requires booking access and returns a stable boarding code and
   const otherPayload = await other.json();
   assert.equal(other.status, 403);
   assert.equal(otherPayload.error.code, "booking_access_denied");
+});
+
+test("riders who decline a boarding PIN can still access trip sharing", async (t) => {
+  const calls = safetyFetchMock(t, { row: bookingRow({ boarding_pin_required: false }) });
+  const response = await worker.fetch(apiRequest(`/api/bookings/${BOOKING_ID}/safety`, {
+    headers: { authorization: `Bearer ${USER_TOKEN}` },
+  }), makeEnv());
+  const payload = await response.json();
+  assert.equal(response.status, 200);
+  assert.equal(payload.safety.boardingCode, null);
+  assert.ok(payload.safety.shareUrl.startsWith(`${APP_ORIGIN}/api/trip-share/`));
+  assert.ok(!calls.includes("/rest/v1/rpc/get_rider_boarding_pin"));
 });
 
 test("public trip share page is signed, refreshes, escapes labels and hides private data", async (t) => {
@@ -584,7 +610,7 @@ function operationsFetchMock(t, { ownerIsAdmin = false, failAll = false } = {}) 
           currency: "USD", created_at: "2026-12-27T11:30:00.000Z",
         }]);
       }
-      if (url.searchParams.get("payment_method") === "eq.cash_app") {
+      if (url.searchParams.get("payment_method") === "in.(cash_app,zelle,venmo_manual)") {
         assert.equal(url.searchParams.get("status"), "eq.cancelled");
         const reasonFilter = /^ilike\.\*(.+)\*$/.exec(url.searchParams.get("cancellation_reason") || "");
         assert.ok(reasonFilter, "Cash App refund review uses an ilike filter");

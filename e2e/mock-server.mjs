@@ -420,6 +420,8 @@ function configPayload() {
     directPaymentsEnabled: true,
     paypalEnabled: false,
     venmoEnabled: false,
+    venmoManualEnabled: true,
+    venmoRecipient: "StevenApplegate",
     cashAppEnabled: true,
     cashAppCashtag: "$steadlane",
     cashAppPaymentLink: null,
@@ -599,7 +601,7 @@ async function handleApi(req, res, url) {
     const booking = createdBookings.find((item) => item.id === directPaymentMatch[1]);
     if (!booking) return json(res, 404, { error: { code: "booking_not_found", message: "That ride could not be found." } });
     const body = await readJsonBody(req);
-    if (!body || !["paypal", "venmo", "cash_app"].includes(body.provider) || body.provider !== booking.payment_method) {
+    if (!body || !["paypal", "venmo", "venmo_manual", "cash_app"].includes(body.provider) || body.provider !== booking.payment_method) {
       return json(res, 400, { error: { code: "invalid_direct_payment", message: "Choose PayPal, Venmo, or Cash App for this ride." } });
     }
     let payment = createdDirectPayments.find((item) => item.bookingId === booking.id);
@@ -607,7 +609,7 @@ async function handleApi(req, res, url) {
       payment = {
         bookingId: booking.id, paymentId: randomUUID(), provider: body.provider, status: "pending",
         amountCents: booking.amount_due_cents, receiptCode: "SL-ABCDEFGHIJ",
-        cashtag: "$steadlane", paymentLink: "https://cash.app/$steadlane",
+        ...(body.provider === "venmo_manual" ? { venmoRecipient: "StevenApplegate", paymentLink: "https://venmo.com/u/StevenApplegate" } : { cashtag: "$steadlane", paymentLink: "https://cash.app/$steadlane" }),
       };
       createdDirectPayments.unshift(payment);
     }
@@ -622,7 +624,7 @@ async function handleApi(req, res, url) {
     const payment = createdDirectPayments.find((item) => item.bookingId === directPaymentConfirmMatch[1]);
     if (!payment) return json(res, 404, { error: { code: "booking_not_found", message: "That ride could not be found." } });
     const body = await readJsonBody(req);
-    if (payment.provider === "cash_app") {
+    if (["cash_app", "venmo_manual"].includes(payment.provider)) {
       const reference = typeof body?.reference === "string" ? body.reference.trim() : "";
       if (!/^[A-Za-z0-9._-]{4,80}$/.test(reference)) {
         return json(res, 400, { error: { code: "invalid_reference", message: "Enter the payment reference from your Cash App receipt." } });
@@ -739,7 +741,7 @@ async function handleApi(req, res, url) {
     const body = await readJsonBody(req);
     if (!body || typeof body !== "object" || Array.isArray(body) ||
       typeof body.quoteId !== "string" || typeof body.idempotencyKey !== "string" ||
-      !["card", "cash", "wallet", "paypal", "venmo", "cash_app"].includes(body.paymentMethod)) {
+      !["card", "cash", "wallet", "paypal", "venmo", "venmo_manual", "cash_app"].includes(body.paymentMethod)) {
       return json(res, 400, { error: { code: "invalid_booking", message: "Check the ride request details and try again." } });
     }
     if (body.termsAccepted !== true || body.termsVersion !== "2026-12-28") {

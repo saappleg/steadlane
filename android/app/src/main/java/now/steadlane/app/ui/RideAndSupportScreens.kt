@@ -68,6 +68,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
@@ -157,6 +158,7 @@ internal fun RideDetailScreen(
     var timeIntent by remember(bookingId) { mutableStateOf<PaymentIntentDetails?>(null) }
     var paymentIntent by remember(bookingId) { mutableStateOf<PaymentIntentDetails?>(null) }
     var paymentWorking by rememberSaveable(bookingId) { mutableStateOf(false) }
+    var boardingPin by remember(bookingId) { mutableStateOf("") }
     var assignedDriverProfile by remember(bookingId) { mutableStateOf<DriverDirectoryProfile?>(null) }
     var assignedDriverPhoto by remember(bookingId) { mutableStateOf<ByteArray?>(null) }
     var assignedDriverProfileError by remember(bookingId) { mutableStateOf<String?>(null) }
@@ -549,12 +551,14 @@ internal fun RideDetailScreen(
 
             val passengerSafetyVisible = !driverMode && ride.isOwnRequest == true && ride.status in activeRideStatuses
             val driverSafetyVisible = isAssignedDriver && ride.status in activeRideStatuses
-            if (passengerSafetyVisible || driverSafetyVisible) {
+            if (passengerSafetyVisible) {
                 RideSafetyPanel(
                     graph = graph,
                     bookingId = bookingId,
-                    passenger = passengerSafetyVisible,
+                    passenger = true,
                 )
+            }
+            if (passengerSafetyVisible || driverSafetyVisible) {
                 QuickMessagesPanel(
                     bookingId = bookingId,
                     ownRole = if (driverSafetyVisible) "driver" else "passenger",
@@ -625,6 +629,14 @@ internal fun RideDetailScreen(
                         if (driver.languages.isNotEmpty()) Text(translate(language, "Languages · ${driver.languages.joinToString()}", "Idiomas · ${driver.languages.joinToString()}"), style = MaterialTheme.typography.bodyMedium)
                         if (driver.drivingStory.isNotBlank()) Text(driver.drivingStory, style = MaterialTheme.typography.bodyMedium)
                     }
+                }
+            }
+
+            if (!driverMode && ride.isOwnRequest == true && ride.status in setOf("pending", "requested") &&
+                ride.paymentMethod in setOf("paypal", "venmo", "venmo_manual", "cash_app", "zelle") &&
+                ride.paymentStatus !in setOf("authorized", "captured", "paid")) {
+                key(ride.id, ride.paymentMethod) {
+                    DirectRideCheckout(graph, ride.id, ride.paymentMethod ?: "") { refreshRide() }
                 }
             }
 
@@ -806,6 +818,18 @@ internal fun RideDetailScreen(
                 }
 
                 if (graph.config.rideLifecycleEnabled && lifecycleNext != null) {
+                    if (lifecycleNext == "in_progress" && ride.boardingPinRequired) {
+                        Text(translate(language, "Ask the rider for their six-digit boarding PIN before starting.", "Pide al pasajero su PIN de abordaje de seis dígitos antes de iniciar."))
+                        OutlinedTextField(
+                            value = boardingPin,
+                            onValueChange = { boardingPin = it.filter(Char::isDigit).take(6); actionError = null },
+                            label = { Text(translate(language, "Rider boarding PIN", "PIN del pasajero")) },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                            visualTransformation = PasswordVisualTransformation(),
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
                     Button(
                         onClick = {
                             working = true
@@ -818,7 +842,8 @@ internal fun RideDetailScreen(
                                         locationClearFailed = !DriverLocationService.stopWithClear(context, graph.api, ride.id)
                                         sharing = false
                                     }
-                                    val updated = graph.api.updateLifecycle(ride.id, lifecycleNext)
+                                    val updated = graph.api.updateLifecycle(ride.id, lifecycleNext, boardingPin.takeIf { lifecycleNext == "in_progress" && ride.boardingPinRequired })
+                                    boardingPin = ""
                                     booking = updated
                                     if (updated.status in setOf("completed", "cancelled")) {
                                         DriverLocationService.stopLocal(context)
@@ -837,7 +862,7 @@ internal fun RideDetailScreen(
                                 }
                             }
                         },
-                        enabled = !working,
+                        enabled = !working && (lifecycleNext != "in_progress" || !ride.boardingPinRequired || boardingPin.length == 6),
                         modifier = Modifier.fillMaxWidth().height(52.dp),
                     ) { Text(if (working) translate(language, "Updating ride…", "Actualizando viaje…") else lifecycleLabel ?: translate(language, "Update ride", "Actualizar viaje")) }
                     if (ride.status == "assigned") {
@@ -1370,19 +1395,21 @@ private fun RideSafetyPanel(
     LaunchedEffect(bookingId) { loadSafety() }
 
     SolidPanel {
-        Text(translate(language, "Boarding code", "Código de abordaje"), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
         safety?.let { value ->
+            value.boardingCode?.let { code ->
+            Text(translate(language, "Boarding code", "Código de abordaje"), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
             Text(
-                value.boardingCode,
+                code,
                 style = MaterialTheme.typography.displaySmall,
                 modifier = Modifier.semantics {
-                    contentDescription = translate(language, "Boarding code ${value.boardingCode.toCharArray().joinToString(" ")}", "Código de abordaje ${value.boardingCode.toCharArray().joinToString(" ")}")
+                    contentDescription = translate(language, "Boarding code ${code.toCharArray().joinToString(" ")}", "Código de abordaje ${code.toCharArray().joinToString(" ")}")
                 },
             )
             Text(
                 if (passenger) translate(language, "Show this code to your driver before boarding.", "Muestra este código a tu conductor antes de subir.") else translate(language, "Ask the rider for this code before starting.", "Pide este código al pasajero antes de iniciar."),
                 style = MaterialTheme.typography.bodyMedium,
             )
+            }
             if (passenger) {
                 OutlinedButton(
                     onClick = {

@@ -664,7 +664,7 @@ test.describe("owner Cash App payments", () => {
     await expect(page.locator("#owner-cash-app-status")).toHaveText("Cash App wallet top-up approved. The wallet was credited.");
     await expect(list).toBeHidden();
     await expect(page.locator("#owner-cash-app-empty")).toBeVisible();
-    await expect(page.locator("#owner-cash-app-empty")).toHaveText("No pending Cash App payments need review.");
+    await expect(page.locator("#owner-cash-app-empty")).toHaveText("No pending payments need review.");
     expect(dialogs).toHaveLength(2);
     expect(dialogs[0]).toContain("CA-REF-1234");
     expect(dialogs[1]).toContain("CA-TOPUP-1");
@@ -861,6 +861,12 @@ test.describe("Steadlane Rewards", () => {
     await expect(page.locator("#terms-agree")).not.toBeChecked();
     await expect(page.locator("#terms-agree")).toBeVisible();
     await expect(page.locator("#request-ride-button")).toBeDisabled();
+    await page.locator("#boarding-pin-opt-in").check();
+    const boardingPin = page.locator("#boarding-pin-value");
+    await expect(boardingPin).toHaveAttribute("type", "password");
+    await boardingPin.fill("123");
+    expect(await boardingPin.evaluate((input) => input.checkValidity())).toBe(false);
+    await boardingPin.fill("123456");
     await page.locator("#terms-agree").check();
     await expect(page.locator("#request-ride-button")).toBeEnabled();
     const [bookingRequest, bookingResponse] = await Promise.all([
@@ -870,13 +876,14 @@ test.describe("Steadlane Rewards", () => {
     ]);
     expect(bookingRequest.postDataJSON()).toMatchObject({
       paymentMethod: "wallet", loyaltyBucksCents: 500, couponCode: "SAVE10",
-      termsAccepted: true, termsVersion: "2026-12-28",
+      termsAccepted: true, termsVersion: "2026-12-28", boardingPinRequired: true, boardingPin: "123456",
     });
     expect(bookingResponse.status()).toBe(201);
     await expect(page.locator("#booking-status")).toBeVisible();
     await expect(page.locator("#booking-status-message")).toContainText("Rewards saved $6.99; amount due $12.91.");
     await expect(page.locator("#loyalty-booking-summary")).toBeHidden();
     await expect(page.locator("#terms-agree")).not.toBeChecked();
+    await expect(boardingPin).toHaveValue("");
     await expectNoHorizontalOverflow(page);
     expect(errors).toEqual([]);
   });
@@ -986,6 +993,32 @@ test.describe("Steadlane Rewards", () => {
     expect(dialogMessage).toBe("Cancel for free? Steadlane will review your Cash App payment for a refund. Applied Steadlane Bucks and any coupon will not be returned.");
     await expect(page.locator("#booking-status-message")).toHaveText("Ride cancelled. Steadlane will review your Cash App payment for a refund.");
     await expect(activeItem.locator("[data-history-status]")).toHaveText("Cancelled");
+    await expectNoHorizontalOverflow(page);
+    expect(errors).toEqual([]);
+  });
+
+  test("direct Venmo waits for owner verification after the rider submits a reference", async ({ page, request }) => {
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await allowRideNotifications(page);
+    await seedSession(page);
+    const errors = collectErrors(page);
+    expect((await request.post("/api/e2e/reset")).ok()).toBe(true);
+    await page.goto("/");
+    await expect(page.locator("#app-shell")).toHaveAttribute("data-auth-state", "signed-in");
+    await openBookableQuote(page);
+    await page.locator("#payment-method").selectOption("venmo_manual");
+    await page.locator("#terms-agree").check();
+    await page.locator("#request-ride-button").click();
+    const dialog = page.locator("#external-payment-dialog");
+    await expect(dialog).toBeVisible();
+    await expect(page.locator("#external-payment-link")).toHaveAttribute("href", "https://venmo.com/u/StevenApplegate");
+    await expect(page.locator("#external-payment-instructions")).toContainText("mark it as a purchase");
+    await page.locator("#external-payment-reference").fill("VENMO-RIDE-5678");
+    await page.locator("#external-payment-confirm").click();
+    await expect(page.locator("#external-payment-status")).toHaveText("Venmo reference saved. Steadlane will verify the payment before drivers see the ride.");
+    await expect(page.locator("#booking-requested-heading")).toHaveText("Verification pending");
+    await page.locator("#external-payment-confirm").click();
+    await expect(dialog).toBeHidden();
     await expectNoHorizontalOverflow(page);
     expect(errors).toEqual([]);
   });
@@ -1297,4 +1330,45 @@ test.describe("Steadlane Rewards", () => {
     await expectNoHorizontalOverflow(page);
     expect(errors.filter((message) => !/Failed to load resource.*404/.test(message))).toEqual([]);
   });
+});
+
+test("driver changes online availability and enters an opted-in rider PIN", async ({ page }) => {
+  await seedSession(page);
+  let online = false;
+  await page.route("**/api/driver/online", async (route) => {
+    if (route.request().method() === "PUT") online = route.request().postDataJSON().online;
+    await route.fulfill({ json: { online } });
+  });
+  await page.route("**/api/me", async (route) => {
+    const response = await route.fetch();
+    const data = await response.json();
+    data.profile.role = "driver";
+    await route.fulfill({ response, json: data });
+  });
+  await page.route(/\/api\/bookings\?limit=50$/, async (route) => {
+    const response = await route.fetch();
+    const data = await response.json();
+    const base = data.bookings.find((booking) => booking.status === "driver_en_route");
+    data.bookings.push({
+      ...base, id: DRIVER_REQUEST_BOOKING_ID, isOwnRequest: false, assigned_driver_id: OWNER_ID,
+      pickup_label: "PIN pickup", status: "arrived", boarding_pin_required: true,
+    });
+    await route.fulfill({ response, json: data });
+  });
+  await page.route(`**/api/bookings/${DRIVER_REQUEST_BOOKING_ID}/lifecycle`, async (route) => {
+    await route.fulfill({ json: { booking: { id: DRIVER_REQUEST_BOOKING_ID, status: "in_progress", boarding_pin_required: true } } });
+  });
+  await page.goto("/");
+  const onlineButton = page.locator("#driver-online-button");
+  await expect(onlineButton).toHaveText("Go online");
+  await onlineButton.click();
+  await expect(onlineButton).toHaveAttribute("aria-pressed", "true");
+  const row = page.locator("#driver-list [data-driver-request]").filter({ hasText: "PIN pickup" });
+  await expect(row.locator("[data-driver-boarding-pin]")).toBeVisible();
+  await row.locator("[data-driver-boarding-pin]").fill("123456");
+  const [request] = await Promise.all([
+    page.waitForRequest((request) => request.url().endsWith(`/api/bookings/${DRIVER_REQUEST_BOOKING_ID}/lifecycle`) && request.method() === "POST"),
+    row.locator("[data-driver-lifecycle]").click(),
+  ]);
+  expect(request.postDataJSON()).toEqual({ status: "in_progress", pin: "123456" });
 });

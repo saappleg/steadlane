@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.AlertDialog
@@ -43,6 +44,8 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -1048,8 +1051,11 @@ private fun CustomerDispatchRequestSection(
     var requestRunning by remember(quote.id) { mutableStateOf(false) }
     var paymentIntent by remember(quote.id) { mutableStateOf<PaymentIntentDetails?>(null) }
     var paymentBookingId by rememberSaveable(quote.id) { mutableStateOf<String?>(null) }
+    var paymentChoice by remember(quote.id) { mutableStateOf(PaymentChoice()) }
     var requestError by remember(quote.id) { mutableStateOf<String?>(null) }
     var termsAccepted by rememberSaveable(quote.id) { mutableStateOf(false) }
+    var boardingPinRequired by rememberSaveable(quote.id) { mutableStateOf(false) }
+    var chosenBoardingPin by remember(quote.id) { mutableStateOf("") }
     var idempotencyKey by rememberSaveable(quote.id) { mutableStateOf(UUID.randomUUID().toString()) }
 
     suspend fun loadDirectory() {
@@ -1303,12 +1309,32 @@ private fun CustomerDispatchRequestSection(
             )
             Text(
                 trNow(
-                    "Your card is authorized before your driver receives the request. You are charged when your driver accepts.",
-                    "Tu tarjeta se autoriza antes de que tu conductor reciba la solicitud. Se te cobra cuando tu conductor acepta.",
+                    "Your driver receives the request after payment is authorized or the transfer is verified. Cash requires a saved backup card.",
+                    "Tu conductor recibe la solicitud después de autorizar el pago o verificar la transferencia. El efectivo requiere una tarjeta de respaldo guardada.",
                 ),
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+            PaymentMethodPicker(graph, paymentChoice) { paymentChoice = it }
+            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Checkbox(checked = boardingPinRequired, onCheckedChange = {
+                    boardingPinRequired = it
+                    if (!it) chosenBoardingPin = ""
+                })
+                Text(trNow("Require a boarding PIN for this ride (optional)", "Solicitar un PIN de abordaje para este viaje (opcional)"), modifier = Modifier.weight(1f))
+            }
+            if (boardingPinRequired) {
+                OutlinedTextField(
+                    value = chosenBoardingPin,
+                    onValueChange = { chosenBoardingPin = it.filter { digit -> digit in '0'..'9' }.take(6) },
+                    label = { Text(trNow("Choose a six-digit boarding PIN", "Elige un PIN de abordaje de seis dígitos")) },
+                    supportingText = { Text(trNow("Share it with your driver at pickup.", "Compártelo con tu conductor al recogerte.")) },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                    visualTransformation = PasswordVisualTransformation(),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
             if (!quoteIsCurrent) {
                 Text(
                     trNow(
@@ -1345,6 +1371,8 @@ private fun CustomerDispatchRequestSection(
                     requestError = trNow("Get a current, complete route estimate before requesting this ride.", "Obtén una estimación de ruta actual y completa antes de solicitar este viaje.")
                 } else if (!termsAccepted) {
                     requestError = trNow("Agree to the Service terms before requesting this ride.", "Acepta los Términos del servicio antes de solicitar este viaje.")
+                } else if (boardingPinRequired && chosenBoardingPin.length != 6) {
+                    requestError = trNow("Enter six digits for your boarding PIN.", "Ingresa seis dígitos para tu PIN de abordaje.")
                 } else {
                     requestRunning = true
                     requestError = null
@@ -1353,16 +1381,23 @@ private fun CustomerDispatchRequestSection(
                             val booking = graph.api.createBooking(
                                 quoteId = quote.id,
                                 idempotencyKey = idempotencyKey,
-                                paymentMethod = "card",
+                                paymentMethod = paymentChoice.method,
                                 requestedDriverId = selectedDriverId,
                                 termsAccepted = termsAccepted,
                                 termsVersion = SteadlaneApi.BOOKING_TERMS_VERSION,
+                                boardingPinRequired = boardingPinRequired,
+                                boardingPin = chosenBoardingPin.takeIf { boardingPinRequired },
                             )
+                            chosenBoardingPin = ""
                             idempotencyKey = UUID.randomUUID().toString()
                             termsAccepted = false
                             paymentBookingId = booking.id
+                            if (paymentChoice.method != "card") {
+                                onOpenRide(booking.id)
+                                return@launch
+                            }
                             try {
-                                paymentIntent = graph.api.createBookingPaymentIntent(booking.id)
+                                paymentIntent = graph.api.createBookingPaymentIntent(booking.id, paymentChoice.savedCardId)
                                 requestError = null
                             } catch (cause: Exception) {
                                 requestError = trNow("Your ride request was created, but card authorization could not be started. Open its details and retry there; do not send another request.", "Tu solicitud de viaje se creó, pero no se pudo iniciar la autorización de la tarjeta. Abre sus detalles y reintenta allí; no envíes otra solicitud.")
@@ -1384,8 +1419,14 @@ private fun CustomerDispatchRequestSection(
                 TextButton(onClick = { onOpenRide(rideId) }, modifier = Modifier.height(48.dp)) { Text(trNow("Open ride request", "Abrir solicitud de viaje")) }
             }
             paymentIntent?.let { details ->
+                if (details.savedCardStatus == "requires_capture" || details.savedCardStatus == "succeeded") {
+                    LaunchedEffect(details.paymentIntentId) {
+                        paymentIntent = null
+                        paymentBookingId?.let(onOpenRide)
+                    }
+                } else {
                 Text(if (graph.config.stripeTestMode == true) trNow("Test mode · Use a Stripe test card.", "Modo de prueba · Usa una tarjeta de prueba de Stripe.") else trNow("Confirm the card hold in Stripe.", "Confirma la retención de la tarjeta en Stripe."), style = MaterialTheme.typography.bodyMedium)
-                StripePaymentSheet(details) { result ->
+                val handleResult: (NativePaymentOutcome) -> Unit = { result ->
                 paymentIntent = null
                 when (result) {
                     NativePaymentOutcome.Completed -> {
@@ -1421,6 +1462,9 @@ private fun CustomerDispatchRequestSection(
                     NativePaymentOutcome.Cancelled -> requestError = trNow("Card authorization was canceled. The request is still awaiting payment; open its details to continue.", "La autorización de la tarjeta se canceló. La solicitud sigue esperando el pago; abre sus detalles para continuar.")
                     NativePaymentOutcome.Failed -> requestError = trNow("Card authorization could not be confirmed. Open the ride details to retry safely.", "No se pudo confirmar la autorización de la tarjeta. Abre los detalles del viaje para reintentar de forma segura.")
                 }
+                }
+                if (details.savedCardStatus == "requires_action") StripeSavedCardAction(details, handleResult)
+                else StripePaymentSheet(details, handleResult)
                 }
             }
         }

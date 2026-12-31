@@ -1235,3 +1235,92 @@ test("booking API reports localized validation errors in Spanish and stays Engli
     /Choose a preset quick message\./,
   );
 });
+
+test("saved card authorization validates ownership selection response and Zelle references remain pending", async (t) => {
+  installBrowserWindow(t);
+  const calls = [];
+  const cardId = DRIVER_ID;
+  const payment = {
+    paymentIntentId: "pi_saved123", clientSecret: "pi_saved123_secret_example",
+    publishableKey: "pk_test_abcdefghijklmnopqrstuvwxyz", amountCents: 2000, currency: "usd", testMode: true,
+    savedPaymentMethodSelected: true, status: "requires_action",
+  };
+  installFetchMock(t, async (input, init) => {
+    const path = new URL(input).pathname;
+    const body = JSON.parse(init.body);
+    calls.push({ path, body });
+    if (path.endsWith("/payment-intent")) return jsonResponse({ payment });
+    const direct = {
+      paymentId: EVENT_ID, provider: "zelle", status: path.endsWith("/confirm") ? "pending_verification" : "pending",
+      amountCents: 2000, receiptCode: "SL-ABCDEFGHIJ", zelleRecipient: "payments@example.test",
+    };
+    return jsonResponse({ payment: direct });
+  });
+  const api = createBookingApi({ getAccessToken: async () => "token" });
+  const saved = await api.createBookingPaymentIntent({ bookingId: BOOKING_ID, savedPaymentMethodId: cardId });
+  assert.equal(saved.payment.savedPaymentMethodSelected, true);
+  assert.equal(saved.payment.status, "requires_action");
+  assert.deepEqual(calls[0].body, { savedPaymentMethodId: cardId });
+  const started = await api.startDirectPayment({ bookingId: BOOKING_ID, provider: "zelle" });
+  assert.equal(started.payment.zelleRecipient, "payments@example.test");
+  const confirmed = await api.confirmDirectPayment({ bookingId: BOOKING_ID, reference: "BANK1234" });
+  assert.equal(confirmed.payment.status, "pending_verification");
+  assert.deepEqual(calls[2].body, { reference: "BANK1234" });
+  await assert.rejects(() => api.createBookingPaymentIntent({ bookingId: BOOKING_ID, savedPaymentMethodId: "invalid" }));
+  payment.savedPaymentMethodSelected = false;
+  await assert.rejects(() => api.createBookingPaymentIntent({ bookingId: BOOKING_ID, savedPaymentMethodId: cardId }));
+});
+
+test("driver availability and optional boarding PIN use the confirmed API contract", async (t) => {
+  installBrowserWindow(t);
+  const calls = [];
+  installFetchMock(t, async (input, init = {}) => {
+    const path = new URL(input).pathname;
+    const body = init.body ? JSON.parse(init.body) : null;
+    calls.push({ path, method: init.method || "GET", body });
+    if (path === "/api/driver/online") return jsonResponse({ online: body?.online ?? false });
+    if (path === "/api/bookings") return jsonResponse({ booking: { id: BOOKING_ID, status: "requested", boarding_pin_required: true } });
+    return jsonResponse({ booking: { id: BOOKING_ID, status: "in_progress", boarding_pin_required: true } });
+  });
+  const api = createBookingApi({ getAccessToken: async () => "android-test-token" }, { origin: ORIGIN });
+  assert.deepEqual(await api.getDriverOnline(), { online: false });
+  assert.deepEqual(await api.setDriverOnline({ online: true }), { online: true });
+  await assert.rejects(api.updateBookingLifecycle({ bookingId: BOOKING_ID, status: "in_progress", pin: "123" }), /six-digit/);
+  const started = await api.updateBookingLifecycle({ bookingId: BOOKING_ID, status: "in_progress", pin: "123456" });
+  assert.equal(started.booking.boardingPinRequired, true);
+  const booking = await api.createBooking({ quoteId: EVENT_ID, idempotencyKey: EVENT_ID, paymentMethod: "card", termsAccepted: true, termsVersion: "2026-12-31", boardingPinRequired: true, boardingPin: "123456" });
+  assert.equal(booking.booking.boardingPinRequired, true);
+  assert.deepEqual(calls.map(({ path, method }) => [path, method]), [
+    ["/api/driver/online", "GET"], ["/api/driver/online", "PUT"],
+    [`/api/bookings/${BOOKING_ID}/lifecycle`, "POST"], ["/api/bookings", "POST"],
+  ]);
+  assert.deepEqual(calls[2].body, { status: "in_progress", pin: "123456" });
+  assert.equal(calls[3].body.boardingPinRequired, true);
+  assert.equal(calls[3].body.boardingPin, "123456");
+  await assert.rejects(api.createBooking({ quoteId: EVENT_ID, idempotencyKey: EVENT_ID, paymentMethod: "card", termsAccepted: true, termsVersion: "2026-12-31", boardingPinRequired: true, boardingPin: "123" }), /six digits/);
+});
+
+test("direct Venmo verifies the recipient link and keeps submitted references pending", async (t) => {
+  installBrowserWindow(t);
+  const calls = [];
+  const direct = {
+    paymentId: EVENT_ID, provider: "venmo_manual", status: "pending",
+    amountCents: 2000, receiptCode: "SL-ABCDEFGHIJ", venmoRecipient: "StevenApplegate",
+    paymentLink: "https://venmo.com/u/StevenApplegate",
+  };
+  installFetchMock(t, async (input, init) => {
+    const path = new URL(input).pathname;
+    calls.push({ path, body: JSON.parse(init.body) });
+    return jsonResponse({ payment: { ...direct, status: path.endsWith("/confirm") ? "pending_verification" : "pending" } });
+  });
+  const api = createBookingApi({ getAccessToken: async () => "token" });
+  const started = await api.startDirectPayment({ bookingId: BOOKING_ID, provider: "venmo_manual" });
+  assert.equal(started.payment.venmoRecipient, "StevenApplegate");
+  const confirmed = await api.confirmDirectPayment({ bookingId: BOOKING_ID, reference: "VENMO1234" });
+  assert.equal(confirmed.payment.status, "pending_verification");
+  assert.deepEqual(calls[1].body, { reference: "VENMO1234" });
+  direct.paymentLink = "https://venmo.com.evil.example/u/StevenApplegate";
+  await assert.rejects(() => api.startDirectPayment({ bookingId: BOOKING_ID, provider: "venmo_manual" }));
+  direct.paymentLink = "https://venmo.com/u/AnotherRecipient";
+  await assert.rejects(() => api.startDirectPayment({ bookingId: BOOKING_ID, provider: "venmo_manual" }));
+});

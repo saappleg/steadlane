@@ -123,6 +123,7 @@ try {
     select public.set_driver_availability((select jsonb_agg(jsonb_build_object(
       'day_of_week', d, 'start_time', '00:00', 'end_time', '24:00'))
       from generate_series(1,7) d));
+    select public.set_driver_online(true);
     reset role;
     insert into public.ride_quotes(id,passenger_id,pickup_label,pickup_latitude,pickup_longitude,
       destination_label,destination_latitude,destination_longitude,pickup_at,passenger_count,
@@ -919,6 +920,80 @@ try {
   await asUser(rider);
   await assert.rejects(rpc('list_payment_risk_events', 20), /permission denied/i);
   await assert.rejects(rpc('record_stripe_payment_risk_event', ...disputeArgs('evt_dprehearse3', 'charge.dispute.updated', 'won')), /permission denied/i);
+
+  // Zelle requires a reference and an owner review before the driver can accept.
+  const zelleQuote = await mkQuote(70);
+  await asUser(rider);
+  const zelleBooking = (await rpc('create_booking_with_dispatch', zelleQuote, crypto.randomUUID(), 'zelle', null)).booking;
+  const zellePayment = await rpc('prepare_direct_payment', zelleBooking.id, 'zelle');
+  assert.equal(zellePayment.status, 'pending');
+  assert.equal((await rpc('submit_direct_payment_reference', zelleBooking.id, 'zelle', 'ZELLE-RECEIPT-1')).status, 'pending_verification');
+  await asUser(driver);
+  await assert.rejects(rpc('respond_to_booking', zelleBooking.id, 'accept'), /payment is not ready/i);
+  await db.exec('reset role; set role service_role');
+  const zelleReview = await rpc('resolve_cash_app_verification', 'ride', zellePayment.paymentId, true, driver);
+  assert.equal(zelleReview.approved, true);
+  assert.equal(zelleReview.provider, 'zelle');
+  await asUser(driver);
+  assert.equal((await rpc('respond_to_booking', zelleBooking.id, 'accept')).status, 'assigned');
+  for (const status of ['driver_en_route', 'arrived', 'in_progress', 'completed']) {
+    await rpc('update_booking_lifecycle', zelleBooking.id, status);
+  }
+  await db.exec('reset role');
+  assert.equal((await rows(`select payment_status from public.bookings where id='${zelleBooking.id}'`))[0].payment_status, 'paid');
+
+  // Direct Venmo requires owner verification, then completes as a manual receipt.
+  const venmoQuote = await mkQuote(72);
+  await asUser(rider);
+  const venmoBooking = (await rpc('create_booking_with_dispatch', venmoQuote, crypto.randomUUID(), 'venmo_manual', null)).booking;
+  const venmoPayment = await rpc('prepare_direct_payment', venmoBooking.id, 'venmo_manual');
+  assert.equal(venmoPayment.status, 'pending');
+  assert.equal((await rpc('submit_direct_payment_reference', venmoBooking.id, 'venmo_manual', 'VENMO-RECEIPT-1')).status, 'pending_verification');
+  await asUser(driver);
+  await assert.rejects(rpc('respond_to_booking', venmoBooking.id, 'accept'), /payment is not ready/i);
+  await db.exec('reset role; set role service_role');
+  const venmoReview = await rpc('resolve_cash_app_verification', 'ride', venmoPayment.paymentId, true, driver);
+  assert.equal(venmoReview.approved, true);
+  assert.equal(venmoReview.provider, 'venmo_manual');
+  await asUser(driver);
+  assert.equal((await rpc('respond_to_booking', venmoBooking.id, 'accept')).status, 'assigned');
+  for (const status of ['driver_en_route', 'arrived', 'in_progress', 'completed']) {
+    await rpc('update_booking_lifecycle', venmoBooking.id, status);
+  }
+  await db.exec('reset role');
+  assert.equal((await rows(`select payment_status from public.bookings where id='${venmoBooking.id}'`))[0].payment_status, 'paid');
+
+  // Boarding PIN is optional, private to the rider, and enforced only on opt-in rides.
+  const pinQuote = await mkQuote(71);
+  const pinKey = crypto.randomUUID();
+  const pinToken = Buffer.alloc(32, 1).toString('base64url');
+  const wrongPinToken = Buffer.alloc(32, 2).toString('base64url');
+  const sealedPin = Buffer.alloc(34, 3).toString('base64url');
+  await asUser(rider);
+  const pinBooking = (await rpc('create_booking_with_dispatch', pinQuote, pinKey, 'cash', null, 0, null, true, pinToken, sealedPin)).booking;
+  assert.equal(pinBooking.boarding_pin_required, true);
+  const retry = (await rpc('create_booking_with_dispatch', pinQuote, pinKey, 'cash', null, 0, null, true,
+    pinToken, Buffer.alloc(34, 4).toString('base64url'))).booking;
+  assert.equal(retry.id, pinBooking.id);
+  await assert.rejects(rpc('create_booking_with_dispatch', pinQuote, pinKey, 'cash', null, 0, null, true,
+    wrongPinToken, sealedPin), /different boarding options/i);
+  await asUser(driver);
+  assert.equal((await rpc('set_driver_online', false)).online, false);
+  await assert.rejects(rpc('respond_to_booking', pinBooking.id, 'accept'), /offline|available|candidate|not found/i);
+  assert.equal((await rpc('set_driver_online', true)).online, true);
+  await rpc('respond_to_booking', pinBooking.id, 'accept');
+  await rpc('update_booking_lifecycle', pinBooking.id, 'driver_en_route');
+  await rpc('update_booking_lifecycle', pinBooking.id, 'arrived');
+  await assert.rejects(rpc('get_rider_boarding_pin', pinBooking.id), /unavailable|permission/i);
+  await asUser(rider);
+  const { sealedPin: returnedPin } = await rpc('get_rider_boarding_pin', pinBooking.id);
+  assert.equal(returnedPin, sealedPin);
+  await asUser(driver);
+  const rejectedPin = await rpc('update_booking_lifecycle', pinBooking.id, 'in_progress', wrongPinToken);
+  assert.equal(rejectedPin.pinVerified, false);
+  assert.equal(rejectedPin.attemptsRemaining, 4);
+  assert.equal((await rpc('update_booking_lifecycle', pinBooking.id, 'in_progress', pinToken)).status, 'in_progress');
+  await rpc('update_booking_lifecycle', pinBooking.id, 'completed');
 
   console.log("Passed migrations, gates, permissions, support, booking, simulated payment, eight cancellation cases, ride completion, Stripe fee earnings, Steadlane Rewards, discounted card, Cash App, and PayPal rides, discounted driver earnings, checkout terms proof, and payment risk events.");
 } catch (error) {

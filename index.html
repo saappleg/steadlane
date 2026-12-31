@@ -28,8 +28,8 @@
     <link rel="manifest" href="./manifest.webmanifest">
     <link rel="icon" type="image/svg+xml" href="./assets/steadlane-icon.svg">
     <link rel="apple-touch-icon" href="./assets/steadlane-icon.svg">
-    <link rel="stylesheet" href="./src/styles.css?v=35">
-    <script type="module" src="./src/app.js?v=51"></script>
+    <link rel="stylesheet" href="./src/styles.css?v=36">
+    <script type="module" src="./src/app.js?v=53"></script>
   </head>
   <body>
     <a class="skip-link" href="#main-content">Skip to main content</a>
@@ -258,18 +258,18 @@
         </details>
 
         <details id="owner-cash-app-manager" class="owner-account-manager" hidden>
-          <summary>Cash App payment review</summary>
+          <summary>Cash App, Venmo and Zelle payment review</summary>
           <div class="owner-account-manager__body">
-            <p class="owner-account-manager__description">Check the Cash App receipt reference before you approve. Approved ride payments release the ride to drivers. Approved wallet top-ups credit the wallet. Rejected payments are marked failed and cannot be undone.</p>
+            <p class="owner-account-manager__description">Verify the amount and reference in the receiving account before approving. Approved ride payments release the ride to drivers. Approved wallet top-ups credit the wallet. Rejections cannot be undone.</p>
             <div class="owner-operations__top">
               <button id="owner-cash-app-refresh" class="button button--quiet" type="button">Refresh pending payments</button>
               <p class="input-hint">Updated <time id="owner-cash-app-generated">not yet</time></p>
             </div>
-            <p id="owner-cash-app-loading" class="state-message state-message--loading" role="status" hidden>Loading pending Cash App payments…</p>
-            <p id="owner-cash-app-empty" class="state-message" role="status" hidden>No pending Cash App payments need review.</p>
+            <p id="owner-cash-app-loading" class="state-message state-message--loading" role="status" hidden>Loading pending payments…</p>
+            <p id="owner-cash-app-empty" class="state-message" role="status" hidden>No pending payments need review.</p>
             <p id="owner-cash-app-error" class="state-message state-message--error" role="alert" hidden></p>
             <p id="owner-cash-app-status" class="form-status" role="status" aria-live="polite" hidden></p>
-            <ul id="owner-cash-app-list" class="owner-operations__list owner-cash-app__list" aria-label="Pending Cash App payments" aria-busy="false" hidden></ul>
+            <ul id="owner-cash-app-list" class="owner-operations__list owner-cash-app__list" aria-label="Pending direct payments" aria-busy="false" hidden></ul>
           </div>
         </details>
 
@@ -922,6 +922,14 @@
                   </dl>
 
                   <p class="quote-note">Fare uses the route and rates returned for this trip. The ride is not confirmed until a driver accepts.</p>
+                  <div id="boarding-pin-option"><label class="toggle-row"><input id="boarding-pin-opt-in" type="checkbox"><span>Require a boarding PIN for this ride</span></label>
+                  <p class="input-hint">If enabled, share the six-digit PIN with your driver before the ride starts.</p>
+                    <div class="form-field" id="boarding-pin-field" hidden>
+                      <label for="boarding-pin-value">Choose a six-digit boarding PIN</label>
+                      <input id="boarding-pin-value" type="password" inputmode="numeric" autocomplete="new-password" minlength="6" maxlength="6" pattern="[0-9]{6}" aria-describedby="boarding-pin-help" disabled>
+                      <p id="boarding-pin-help" class="input-hint">Enter exactly six digits.</p>
+                    </div>
+                  </div>
                   <div class="form-field payment-method-field">
                     <label for="payment-method">Payment method</label>
                     <select id="payment-method" name="paymentMethod" aria-describedby="payment-method-note" aria-required="true" required>
@@ -930,8 +938,15 @@
                       <option id="payment-method-wallet" value="wallet" hidden>Steadlane Wallet</option>
                       <option id="payment-method-paypal" value="paypal" hidden>PayPal</option>
                       <option id="payment-method-venmo" value="venmo" hidden>Venmo</option>
+                      <option id="payment-method-venmo-manual" value="venmo_manual" hidden>Venmo · direct transfer</option>
                       <option id="payment-method-cash-app" value="cash_app" hidden>Cash App</option>
+                      <option id="payment-method-zelle" value="zelle" hidden>Zelle</option>
                     </select>
+                  </div>
+                  <div id="saved-card-field" class="form-field" hidden>
+                    <label for="saved-card-select">Card for this ride</label>
+                    <select id="saved-card-select"><option value="">Enter a new card</option></select>
+                    <p class="input-hint">Selecting a saved card authorizes a hold when you request the ride. Stripe may ask for authentication.</p>
                   </div>
                   <p id="payment-method-note" class="input-hint" role="status" aria-live="polite">Card payments are closed in this preview. No ride request or payment will be placed.</p>
                   <section id="loyalty-booking-panel" class="loyalty-booking" aria-labelledby="loyalty-booking-heading" hidden>
@@ -985,12 +1000,12 @@
                     <p id="wallet-status" class="form-status" role="status" aria-live="polite" hidden></p>
                     <p id="wallet-error" class="form-error" role="alert" hidden></p>
                     <div class="wallet-backup">
-                      <h4>Backup card for cash rides</h4>
-                      <p class="input-hint">Cash rides need a verified backup card for late cancellation fees.</p>
-                      <p id="backup-methods-empty" class="input-hint">No backup card saved.</p>
+                      <h4>Saved cards</h4>
+                      <p class="input-hint">Use a saved card for rides or as the backup for cash rides and late cancellation fees.</p>
+                      <p id="backup-methods-empty" class="input-hint">No cards saved.</p>
                       <ul id="backup-methods-list" class="backup-methods-list"></ul>
                       <p id="backup-methods-error" class="form-error" role="alert" hidden></p>
-                      <button id="add-backup-card-button" class="button button--quiet" type="button">Add backup card</button>
+                      <button id="add-backup-card-button" class="button button--quiet" type="button">Save a card</button>
                     </div>
                   </section>
                   <p id="unpriced-stop-note" class="state-message state-message--warning" hidden>Stop pricing is incomplete. This subtotal is for planning only, and this route cannot be requested yet.</p>
@@ -1538,6 +1553,7 @@
                 <h2 id="driver-queue-heading" tabindex="-1">Offers and rides</h2>
                 <button id="driver-alerts-button" class="button button--quiet driver-alerts-button" type="button" aria-pressed="false" hidden>Turn on new-ride alerts</button>
               </div>
+              <div class="driver-safety"><h3>Ride availability</h3><p id="driver-online-status" class="form-status" role="status" aria-live="polite">Loading ride availability…</p><button id="driver-online-button" class="button button--quiet" type="button" aria-pressed="false" disabled>Go online</button></div>
               <p id="driver-loading" class="state-message state-message--loading" role="status" hidden>Loading requests…</p>
               <p id="driver-empty" class="state-message driver-empty" hidden>No active rides or new requests.</p>
               <p id="driver-error" class="state-message state-message--error" role="alert" hidden>We couldn’t load requests. Try again.</p>
@@ -1850,11 +1866,10 @@
                 <div class="map-shell driver-request-map-shell" data-driver-request-map-shell hidden>
                   <div data-driver-offer-route-map class="route-map driver-request-map" role="region" aria-label="Road route from your current location to the pickup"></div>
                 </div>
-                <section class="driver-safety" data-driver-safety hidden aria-label="Boarding code">
-                  <h4>Boarding code</h4>
-                  <p class="boarding-code" data-driver-boarding-code aria-label="Boarding code"></p>
-                  <p class="input-hint">Ask the rider for this code before starting.</p>
-                  <p class="form-error" data-driver-safety-error role="alert" hidden></p>
+                <section class="driver-safety" data-driver-safety hidden aria-label="Boarding PIN">
+                  <h4>Boarding PIN</h4>
+                  <label>Rider's six-digit PIN <input data-driver-boarding-pin type="text" inputmode="numeric" autocomplete="off" maxlength="6" pattern="[0-9]{6}" required></label>
+                  <p class="input-hint">Ask the rider for their PIN before starting.</p>
                 </section>
                 <section class="ride-messages driver-messages" data-driver-messages hidden aria-label="Quick messages">
                   <h4>Quick messages</h4>
@@ -2091,15 +2106,15 @@
 
         <dialog id="backup-card-dialog" class="payment-dialog" aria-labelledby="backup-card-heading" aria-describedby="backup-card-description">
           <div class="payment-dialog__content">
-            <p class="step-label">Backup payment method</p>
-            <h2 id="backup-card-heading">Add a backup card</h2>
-            <p id="backup-card-description">Steadlane saves this card with Stripe for cash ride cancellation fees. No charge is made now.</p>
+            <p class="step-label">Saved payment method</p>
+            <h2 id="backup-card-heading">Save a card</h2>
+            <p id="backup-card-description">Steadlane saves this card with Stripe for future rides and cash ride cancellation fees. No charge is made now.</p>
             <form id="backup-card-form">
               <div id="backup-card-element" class="payment-element" aria-label="Backup card details"></div>
               <p id="backup-card-status" class="form-status" role="status" aria-live="polite" hidden></p>
               <p id="backup-card-error" class="form-error" role="alert" hidden></p>
               <div class="request-actions">
-                <button id="backup-card-submit" class="button button--primary" type="submit" disabled>Save backup card</button>
+                <button id="backup-card-submit" class="button button--primary" type="submit" disabled>Save card</button>
                 <button id="backup-card-cancel" class="button button--quiet" type="button">Close</button>
               </div>
             </form>
@@ -2119,7 +2134,7 @@
             </div>
             <form id="external-payment-form">
               <div id="external-reference-field" class="form-field" hidden>
-                <label for="external-payment-reference">Cash App payment reference</label>
+                <label for="external-payment-reference">Payment reference</label>
                 <input id="external-payment-reference" name="reference" type="text" autocomplete="off" maxlength="80" placeholder="Example: 7A3B9C2D">
               </div>
               <p id="external-payment-status" class="form-status" role="status" aria-live="polite" hidden></p>

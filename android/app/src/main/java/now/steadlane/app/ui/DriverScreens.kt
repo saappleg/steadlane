@@ -213,6 +213,73 @@ internal fun DriverQueueScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val refreshMutex = remember { Mutex() }
+    var driverOnline by remember(profileId) { mutableStateOf<Boolean?>(null) }
+    var onlineBusy by remember(profileId) { mutableStateOf(false) }
+    var onlineError by remember(profileId) { mutableStateOf<String?>(null) }
+    var onlineRefresh by remember(profileId) { mutableStateOf(0) }
+
+    LaunchedEffect(lifecycleOwner, graph.api, profileId, onlineRefresh) {
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            try {
+                driverOnline = graph.api.getDriverOnline()
+                onlineError = null
+            } catch (cause: CancellationException) { throw cause }
+            catch (cause: Exception) { driverOnline = null; onlineError = cause.message ?: "Availability could not be checked." }
+            while (isActive) {
+                delay(60_000)
+                if (driverOnline == true && !onlineBusy) {
+                    try { driverOnline = graph.api.setDriverOnline(true); onlineError = null }
+                    catch (cause: CancellationException) { throw cause }
+                    catch (cause: Exception) {
+                        driverOnline = null
+                        onlineError = cause.message ?: "Online status could not be renewed."
+                    }
+                }
+            }
+        }
+    }
+
+    fun changeOnline(next: Boolean) {
+        if (onlineBusy) return
+        onlineBusy = true
+        onlineError = null
+        scope.launch {
+            try { driverOnline = graph.api.setDriverOnline(next) }
+            catch (cause: CancellationException) { throw cause }
+            catch (cause: Exception) {
+                driverOnline = null
+                onlineError = cause.message ?: "Availability could not be changed."
+            } finally { onlineBusy = false }
+        }
+    }
+
+    val onlineControl: @Composable () -> Unit = {
+        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                when (driverOnline) {
+                    true -> tr("Online · accepting offers", "En línea · acepta ofertas")
+                    false -> tr("Offline · not accepting offers", "Desconectado · sin ofertas")
+                    null -> tr("Availability unverified", "Disponibilidad sin verificar")
+                },
+                modifier = Modifier.weight(1f), style = MaterialTheme.typography.labelLarge,
+            )
+            TextButton(enabled = !onlineBusy, onClick = {
+                val current = driverOnline
+                if (current == null) onlineRefresh++ else changeOnline(!current)
+            }) {
+                Text(when (driverOnline) {
+                    true -> tr("Go offline", "Desconectarse")
+                    false -> tr("Go online", "Conectarse")
+                    null -> tr("Retry", "Reintentar")
+                })
+            }
+        }
+        onlineError?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+        if (driverOnline == true) Text(
+            tr("Keep driver home open to renew online status.", "Mantén abierto el inicio del conductor para renovar tu estado en línea."),
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
 
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
@@ -637,6 +704,7 @@ internal fun DriverQueueScreen(
                                 onRefresh = ::refresh,
                                 onEditProfile = if (graph.config.driverProfilesEnabled) onOpenDriverProfile else null,
                                 compact = landscape,
+                                onlineControl = onlineControl,
                             )
                         }
                         if (!portraitSheetCollapsed) {
@@ -716,6 +784,7 @@ internal fun DriverQueueScreen(
                                 onRefresh = ::refresh,
                                 onEditProfile = if (graph.config.driverProfilesEnabled) onOpenDriverProfile else null,
                                 compact = landscape,
+                                onlineControl = onlineControl,
                             )
                         }
                         if (!portraitSheetCollapsed) {
@@ -1159,6 +1228,7 @@ private fun DriverSheetHeader(
     onRefresh: () -> Unit,
     onEditProfile: (() -> Unit)?,
     compact: Boolean = false,
+    onlineControl: @Composable () -> Unit,
 ) {
     Column(
         modifier = Modifier
@@ -1204,6 +1274,7 @@ private fun DriverSheetHeader(
                 }
             }
         }
+        onlineControl()
     }
 }
 
@@ -2333,7 +2404,7 @@ internal fun DriverAvailabilityScreen(graph: AppGraph) {
         ScreenHeading(
             tr("Driver", "Conductor"),
             tr("Weekly schedule", "Horario semanal"),
-            tr("Saved windows use America/New_York local time. They do not switch you online right now.", "Los horarios guardados usan la hora local de America/New_York. No te conectan en línea en este momento."),
+            tr("Saved windows use America/New_York local time. Use driver home to go online or offline.", "Los horarios guardados usan la hora local de America/New_York. Usa el inicio del conductor para conectarte o desconectarte."),
         )
         if (loading && !loaded) LoadingMessage(tr("Loading saved days…", "Cargando días guardados…"))
         loadError?.let { ErrorMessage(it, ::load) }

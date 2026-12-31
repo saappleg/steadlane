@@ -267,15 +267,15 @@ test("every public page has one accessible language selector with native languag
 
 test("web asset versions and service worker precache match the release", async () => {
   const [index, sw, oldSw] = await Promise.all([pageSource("index.html"), pageSource("service-worker.js"), pageSource("privacy.html")]);
-  assert.match(index, /<script type="module" src="\.\/src\/app\.js\?v=51"><\/script>/);
-  assert.match(index, /href="\.\/src\/styles\.css\?v=35"/);
-  assert.match(oldSw, /href="\.\/src\/styles\.css\?v=35"/);
-  assert.ok(sw.includes('const CACHE_NAME = "steadlane-shell-v52";'));
+  assert.match(index, /<script type="module" src="\.\/src\/app\.js\?v=53"><\/script>/);
+  assert.match(index, /href="\.\/src\/styles\.css\?v=36"/);
+  assert.match(oldSw, /href="\.\/src\/styles\.css\?v=36"/);
+  assert.ok(sw.includes('const CACHE_NAME = "steadlane-shell-v54";'));
   for (const asset of [
-    '"/src/app.js?v=51"',
-    '"/src/booking-api.js?v=33"',
+    '"/src/app.js?v=53"',
+    '"/src/booking-api.js?v=35"',
     '"/src/map.js?v=35"',
-    '"/src/styles.css?v=35"',
+    '"/src/styles.css?v=36"',
     '"/src/i18n.js"',
     '"/src/translations.js"',
     '"/src/i18n-page.js"',
@@ -284,9 +284,9 @@ test("web asset versions and service worker precache match the release", async (
   }
   for (const page of PUBLIC_PAGES) {
     const html = await pageSource(page);
-    assert.match(html, /\/src\/styles\.css\?v=35"/, `${page} uses styles.css v35`);
+    assert.match(html, /\/src\/styles\.css\?v=36"/, `${page} uses styles.css v36`);
   }
-  assert.match(await pageSource("404.html"), /href="\/src\/styles\.css\?v=35"/);
+  assert.match(await pageSource("404.html"), /href="\/src\/styles\.css\?v=36"/);
 });
 
 test("every browser module loaded by the app shell is public in .assetsignore", async () => {
