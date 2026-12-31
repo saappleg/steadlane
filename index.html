@@ -29,7 +29,7 @@
     <link rel="icon" type="image/svg+xml" href="./assets/steadlane-icon.svg">
     <link rel="apple-touch-icon" href="./assets/steadlane-icon.svg">
     <link rel="stylesheet" href="./src/styles.css?v=36">
-    <script type="module" src="./src/app.js?v=53"></script>
+    <script type="module" src="./src/app.js?v=54"></script>
   </head>
   <body>
     <a class="skip-link" href="#main-content">Skip to main content</a>
@@ -1320,6 +1320,8 @@
                       <button class="button button--quiet" type="submit" data-rating-submit>Send rating</button>
                     </form>
                   </section>
+                  <button class="button button--quiet" type="button" data-block-participant hidden>Block this driver</button>
+                  <p data-block-status role="status" hidden></p>
                   <section class="ride-tip" data-ride-tip hidden aria-label="Optional tip for your completed ride">
                     <p class="ride-tip__heading">Leave an optional tip</p>
                     <p class="input-hint">This option appears after the ride is complete. The full tip goes to your driver.</p>
@@ -1866,6 +1868,17 @@
                 <div class="map-shell driver-request-map-shell" data-driver-request-map-shell hidden>
                   <div data-driver-offer-route-map class="route-map driver-request-map" role="region" aria-label="Road route from your current location to the pickup"></div>
                 </div>
+                <section class="ride-feedback" data-rider-feedback hidden>
+                  <form data-rider-rating-form>
+                    <fieldset class="rating-fieldset"><legend>Rate your rider</legend>
+                      <label>Stars <select name="rating" required><option value="">Choose stars</option><option value="1">1</option><option value="2">2</option><option value="3">3</option><option value="4">4</option><option value="5">5</option></select></label>
+                    </fieldset>
+                    <label class="form-field">Private comment <textarea name="comment" maxlength="1000" rows="3"></textarea></label>
+                    <button class="button button--quiet" type="submit">Send rating</button>
+                  </form>
+                  <button class="button button--quiet" type="button" data-block-participant>Block this rider</button>
+                  <p data-block-status role="status" hidden></p>
+                </section>
                 <section class="driver-safety" data-driver-safety hidden aria-label="Boarding PIN">
                   <h4>Boarding PIN</h4>
                   <label>Rider's six-digit PIN <input data-driver-boarding-pin type="text" inputmode="numeric" autocomplete="off" maxlength="6" pattern="[0-9]{6}" required></label>

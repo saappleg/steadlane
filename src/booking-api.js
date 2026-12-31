@@ -1630,6 +1630,30 @@ export function createBookingApi(authClient, { weeklyBookingsEnabled = false, li
       return { tip: { amountCents: tip.amountCents, status: tip.status, createdAt: tip.createdAt, currency: "USD" } };
     },
 
+    async getRiderRating({ bookingId }) {
+      if (!isUuid(bookingId)) throw new TypeError("Invalid booking ID.");
+      const result = await request(`/api/bookings/${encodeURIComponent(bookingId)}/rider-rating`);
+      if (result?.rating !== null && (!Number.isInteger(result?.rating?.stars) || result.rating.stars < 1 || result.rating.stars > 5)) throw new Error("Invalid rider rating response.");
+      return result;
+    },
+
+    async submitRiderRating({ bookingId, rating, comment = "" }) {
+      if (!isUuid(bookingId) || !Number.isInteger(rating) || rating < 1 || rating > 5 ||
+        typeof comment !== "string" || comment.trim().length > 1000) throw new TypeError("Invalid rider rating.");
+      const result = await request(`/api/bookings/${encodeURIComponent(bookingId)}/rider-rating`, {
+        method: "POST", body: { rating, ...(comment.trim() ? { comment: comment.trim() } : {}) },
+      });
+      if (result?.rating?.stars !== rating) throw new Error("Rider rating was not confirmed.");
+      return result;
+    },
+
+    async blockParticipant({ bookingId }) {
+      if (!isUuid(bookingId)) throw new TypeError("Invalid booking ID.");
+      const result = await request(`/api/bookings/${encodeURIComponent(bookingId)}/block`, { method: "POST", body: {} });
+      if (result?.blocked !== true) throw new Error("Block was not confirmed.");
+      return result;
+    },
+
     async submitRideRating({ bookingId, stars, comment = "" }) {
       if (!isUuid(bookingId) || !Number.isInteger(stars) || stars < 1 || stars > 5 || typeof comment !== "string" || comment.trim().length > 1000) {
         throw new TypeError(t("Choose a one-to-five-star rating and an optional comment up to 1,000 characters.", "Elige una calificación de una a cinco estrellas y un comentario opcional de hasta 1,000 caracteres."));

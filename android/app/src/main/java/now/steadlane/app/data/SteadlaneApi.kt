@@ -842,6 +842,47 @@ class SteadlaneApi internal constructor(
         )
     }
 
+    suspend fun getRiderRating(bookingId: String): RideRating? {
+        requireUuid(bookingId)
+        val payload = request("/api/bookings/$bookingId/rider-rating")
+        if (payload["rating"] is JsonNull) return null
+        return parseRiderRating(requiredObject(payload, "rating"))
+    }
+
+    suspend fun submitRiderRating(bookingId: String, stars: Int, comment: String?): RideRating {
+        requireUuid(bookingId)
+        require(stars in 1..5) { "Choose a rating from one to five stars." }
+        val safeComment = comment?.replace("\r\n", "\n")?.replace('\r', '\n')?.trim()?.takeIf(String::isNotEmpty)
+        require(safeComment == null || (safeComment.length <= 1_000 &&
+            safeComment.none { (it.code < 0x20 && it != '\n' && it != '\t') || it.code == 0x7f })) {
+            "Comments can contain up to 1,000 characters."
+        }
+        val payload = request("/api/bookings/$bookingId/rider-rating", buildJsonObject {
+            put("rating", stars)
+            if (safeComment != null) put("comment", safeComment)
+        })
+        return parseRiderRating(requiredObject(payload, "rating"))
+    }
+
+    private fun parseRiderRating(rating: JsonObject): RideRating {
+        val stars = rating.intOrNull("stars")?.takeIf { it in 1..5 }
+            ?: throw IllegalStateException("Steadlane did not confirm the rider rating.")
+        val createdAt = rating.stringOrNull("createdAt")
+            ?: throw IllegalStateException("Steadlane did not confirm the rider rating.")
+        if (runCatching { Instant.parse(createdAt) }.isFailure) {
+            throw IllegalStateException("Steadlane returned an invalid rating time.")
+        }
+        return RideRating(stars, null, createdAt)
+    }
+
+    suspend fun blockRideParticipant(bookingId: String) {
+        requireUuid(bookingId)
+        val payload = request("/api/bookings/$bookingId/block", buildJsonObject {})
+        if (payload["blocked"]?.jsonPrimitive?.booleanOrNull != true) {
+            throw IllegalStateException("Steadlane did not confirm the block.")
+        }
+    }
+
     suspend fun submitRideRating(bookingId: String, stars: Int, comment: String?): RideRating {
         requireUuid(bookingId)
         require(stars in 1..5) { "Choose a rating from one to five stars." }
