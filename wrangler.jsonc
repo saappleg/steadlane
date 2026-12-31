@@ -26,6 +26,8 @@
     "WALLET_ENABLED": "true",
     "CASH_RIDES_ENABLED": "true",
     "DIRECT_PAYMENTS_ENABLED": "true",
+    "CASH_APP_CASHTAG": "$steadlane",
+    "ZELLE_RECIPIENT": "5133025418",
     "VENMO_RECIPIENT": "StevenApplegate",
     "PAYPAL_VENMO_ENABLED": "true",
     "LOYALTY_ENABLED": "true",
